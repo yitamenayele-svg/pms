@@ -1,0 +1,158 @@
+@{
+    string? appPrimary = null, appAccent = null, appTheme = null, appDensity = null, appPageSize = null, appName = null;
+    try
+    {
+        var svc = Context.RequestServices.GetService<EPMS.Web.Services.SettingsService>();
+        if (svc is not null)
+        {
+            appPrimary = await svc.GetRawAsync("Appearance.PrimaryColor");
+            appAccent = await svc.GetRawAsync("Appearance.AccentColor");
+            appTheme = await svc.GetRawAsync("Appearance.Theme");
+            appDensity = await svc.GetRawAsync("Appearance.TableDensity");
+            appPageSize = await svc.GetRawAsync("Application.DefaultPageSize");
+            appName = await svc.GetRawAsync("Application.Name");
+        }
+    }
+    catch { }
+
+    var isDark = string.Equals(appTheme, "DARK", StringComparison.OrdinalIgnoreCase);
+    var densityClass = string.Equals(appDensity, "COMPACT", StringComparison.OrdinalIgnoreCase) ? "density-compact"
+        : string.Equals(appDensity, "SPACIOUS", StringComparison.OrdinalIgnoreCase) ? "density-spacious" : "";
+
+    var currentCulture = System.Globalization.CultureInfo.CurrentUICulture.Name;
+}
+<!DOCTYPE html>
+<html lang="@System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName" dir="@(EPMS.Web.Services.UiStrings.IsRtl ? "rtl" : "ltr")" data-theme="@(isDark ? "dark" : "light")">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@ViewData["Title"] — EPMS BSC</title>
+    <link rel="stylesheet" href="~/lib/devextreme/css/dx.common.css" />
+    <link id="epmsDxThemeCss"
+          rel="stylesheet"
+          href="@(isDark ? Url.Content("~/lib/devextreme/css/dx.dark.css") : Url.Content("~/lib/devextreme/css/dx.light.css"))"
+          data-light-href="@Url.Content("~/lib/devextreme/css/dx.light.css")"
+          data-dark-href="@Url.Content("~/lib/devextreme/css/dx.dark.css")" />
+    <link rel="stylesheet" href="~/css/site.css" />
+    <style>
+        :root {
+            @if (!string.IsNullOrWhiteSpace(appPrimary)) { <text>--epms-teal: @appPrimary; --epms-teal-dark: @appPrimary;</text> }
+            @if (!string.IsNullOrWhiteSpace(appAccent)) { <text>--epms-accent: @appAccent;</text> }
+        }
+    </style>
+    <script>
+        (function () {
+            var t = localStorage.getItem('epms.theme');
+            if (t === 'dark' || t === 'light') {
+                document.documentElement.setAttribute('data-theme', t);
+                var l = document.getElementById('epmsDxThemeCss');
+                if (l) l.href = t === 'dark' ? l.getAttribute('data-dark-href') : l.getAttribute('data-light-href');
+            }
+        })();
+        window.epmsSettings = {
+            pageSize: @(!string.IsNullOrWhiteSpace(appPageSize) ? appPageSize : "20"),
+            defaultTheme: '@(isDark ? "dark" : "light")',
+            appName: @(appName is null ? "null" : System.Text.Json.JsonSerializer.Serialize(appName))
+        };
+    </script>
+    <link rel="manifest" href="~/manifest.webmanifest" />
+    <meta name="theme-color" content="#16a34a" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+</head>
+<body class="@densityClass">
+    <a class="epms-skip" href="#epmsMain">@EPMS.Web.Services.UiStrings.Get("skip")</a>
+    @Html.AntiForgeryToken()
+    @if (User.Identity?.IsAuthenticated == true)
+    {
+        <div id="epmsShell" class="epms-shell">
+            <div id="epmsSidebarBackdrop" class="epms-sidebar-backdrop" aria-hidden="true"></div>
+            <aside class="epms-sidebar" aria-label="Sidebar">
+                <a href="/Dashboard/Executive" class="epms-brand">
+                    <span class="brand-full">
+                        <span class="brand-accent">EPMS</span><span class="brand-rest">BSC</span>
+                    </span>
+                    <span class="brand-mini">
+                        <span class="brand-accent">EP</span><span class="brand-rest">MS</span>
+                    </span>
+                </a>
+                <partial name="_SidebarNav" />
+            </aside>
+            <div class="epms-main">
+                <header class="epms-topbar">
+                    <button id="epmsSidebarToggle" type="button" class="epms-icon-btn" title="Toggle navigation" aria-label="Toggle navigation">
+                        <i class="dx-icon menu"></i>
+                    </button>
+                    <nav class="epms-crumbs" aria-label="Breadcrumb">
+                        <a href="/Dashboard/Executive">Dashboard</a>
+                        <span id="epmsCrumbModuleSep" class="sep" hidden>&rsaquo;</span>
+                        <span id="epmsCrumbModule" hidden></span>
+                        <span class="sep">&rsaquo;</span>
+                        <b>@ViewData["Title"]</b>
+                    </nav>
+                    <span class="spacer"></span>
+                    <div id="epmsSearchWrap" class="epms-search-wrap">
+                        <i class="dx-icon search epms-search-ico" aria-hidden="true"></i>
+                        <input id="epmsGlobalSearch" type="search" placeholder="@EPMS.Web.Services.UiStrings.Get("topbar.search")" aria-label="@EPMS.Web.Services.UiStrings.Get("topbar.search")" autocomplete="off" />
+                        <span class="epms-kbd" aria-hidden="true">Ctrl+K</span>
+                        <div id="epmsSearchResults" class="epms-search-results" hidden></div>
+                    </div>
+                    <span class="lang-switch" aria-label="@EPMS.Web.Services.UiStrings.Get("topbar.language")">
+                        <a class="@(currentCulture.StartsWith("en") ? "active" : "")" href="/Account/SetLanguage?culture=en-US&amp;returnUrl=@Uri.EscapeDataString(Context.Request.Path + Context.Request.QueryString)">EN</a>
+                        <a class="@(currentCulture.StartsWith("am") ? "active" : "")" href="/Account/SetLanguage?culture=am-ET&amp;returnUrl=@Uri.EscapeDataString(Context.Request.Path + Context.Request.QueryString)">አማርኛ</a>
+                        <a class="@(currentCulture.StartsWith("ar") ? "active" : "")" href="/Account/SetLanguage?culture=ar-EG&amp;returnUrl=@Uri.EscapeDataString(Context.Request.Path + Context.Request.QueryString)">العربية</a>
+                    </span>
+                    <button id="epmsThemeToggle" type="button" class="epms-icon-btn" title="Switch Light / Dark Theme" aria-label="Switch Light / Dark Theme">
+                        <i id="epmsThemeIcon" class="dx-icon @(isDark ? "sun" : "moon")"></i>
+                    </button>
+                    <div id="epmsNotifWrap" class="epms-notif-wrap">
+                        <button id="epmsNotifToggle" type="button" class="epms-icon-btn" title="@EPMS.Web.Services.UiStrings.Get("topbar.notifications")" aria-label="@EPMS.Web.Services.UiStrings.Get("topbar.notifications")">
+                            <i class="dx-icon bell"></i>
+                            <span id="epmsBellBadge" class="epms-bell-badge" hidden>0</span>
+                        </button>
+                        <div id="epmsNotifPopover" class="epms-notif-popover" hidden>
+                            <div class="epms-notif-head">
+                                <span>Notifications</span>
+                                <a href="/Workflow/Notifications" style="font-size:12px;color:var(--epms-teal);text-decoration:none">View all</a>
+                            </div>
+                            <div id="epmsNotifList" class="epms-notif-list"></div>
+                            <div class="epms-notif-foot"><a href="/Workflow/Notifications">Open Notifications Centre</a></div>
+                        </div>
+                    </div>
+                    <a href="/Account/EnableAuthenticator" class="userchip" title="Account Security &amp; MFA">
+                        <span class="epms-avatar">@(new string((User.Identity?.Name ?? "?").Split('@')[0].Take(2).ToArray()).ToUpperInvariant())</span>
+                        <span>@User.Identity?.Name</span>
+                    </a>
+                    <form method="post" action="/Account/Logout" style="margin:0">
+                        @Html.AntiForgeryToken()
+                        <button type="submit" class="dx-button dx-button-normal dx-button-mode-contained" style="border-radius:7px">
+                            <span class="dx-button-content"><i class="dx-icon runner"></i><span class="dx-button-text">@EPMS.Web.Services.UiStrings.Get("topbar.signout")</span></span>
+                        </button>
+                    </form>
+                </header>
+                <main class="epms-content" id="epmsMain" tabindex="-1">
+                    @RenderBody()
+                </main>
+                <footer class="epms-footer">
+                    <span>@EPMS.Web.Services.UiStrings.Get("footer")</span>
+                    <span>ASP.NET Core 11 · DevExtreme 26.1.6</span>
+                </footer>
+            </div>
+        </div>
+    }
+    else
+    {
+        @RenderBody()
+    }
+
+    <script src="~/lib/devextreme/js/jquery.min.js"></script>
+    <script src="~/lib/devextreme/js/dx.all.js"></script>
+    <script src="~/js/site.js"></script>
+    <script>
+        if (window.epms) {
+            window.epms.initShell();
+            window.epms.bindGlobalSearch('#epmsGlobalSearch');
+        }
+    </script>
+    @RenderSection("Scripts", required: false)
+</body>
+</html>

@@ -1,0 +1,101 @@
+@{
+    ViewData["Title"] = "Scorecard Preview Sandbox";
+    ViewData["PageTitle"] = "Scorecard Preview — What-If Sandbox";
+    ViewData["PageSub"] = "Simulate KPI scoring behavior against the enterprise calculation engine without persisting changes. Inspect provisional vs. conservative floor scores and completeness gates side-by-side.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card green"><div class="label">Provisional Score</div><div class="value epms-tabular" id="pProv">—</div><div class="delta">Weighted mean over reported KPIs</div></div>
+    <div class="kpi-card amber"><div class="label">Conservative Floor</div><div class="value epms-tabular" id="pCons">—</div><div class="delta">Missing KPIs treated as 0%</div></div>
+    <div class="kpi-card blue"><div class="label">Completeness</div><div class="value epms-tabular" id="pComp">—</div><div class="delta" id="pBlock">Add KPI lines and evaluate</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Simulate KPI Line</h3>
+        <span class="epms-muted" style="font-size:12.5px">Weights automatically normalize during evaluation</span>
+    </div>
+    <div class="epms-toolbar">
+        <div id="fCode"></div><div id="fType"></div><div id="fTarget"></div><div id="fActual"></div><div id="fWeight"></div>
+        <div id="fReported"></div><div id="btnLine"></div><div id="btnClear"></div><div id="btnEval"></div>
+    </div>
+    <div id="linesGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var lines = [];
+    var types = ['HIGHER_IS_BETTER', 'LOWER_IS_BETTER', 'EXACT_TARGET', 'MILESTONE_BASED', 'BINARY_COMPLETION', 'QUALITATIVE_RUBRIC'];
+    $('#fCode').dxTextBox({ placeholder: 'KPI Code', width: 150 });
+    $('#fType').dxSelectBox({ dataSource: types, value: types[0], width: 200 });
+    $('#fTarget').dxNumberBox({ placeholder: 'Target', value: 100, width: 110, showSpinButtons: true });
+    $('#fActual').dxNumberBox({ placeholder: 'Actual', value: 100, width: 110, showSpinButtons: true });
+    $('#fWeight').dxNumberBox({ placeholder: 'Weight %', value: 20, min: 0, max: 100, width: 110, showSpinButtons: true });
+    $('#fReported').dxCheckBox({ text: 'Reported', value: true });
+
+    var dlg = $('#linesGrid').dxDataGrid({
+        dataSource: lines,
+        showBorders: true,
+        rowAlternationEnabled: true,
+        editing: { mode: 'cell', allowUpdating: true, allowDeleting: true },
+        columns: [
+            { dataField: 'code', caption: 'KPI Code', width: 140 },
+            { dataField: 'kpiType', caption: 'KPI Type', width: 190, lookup: { dataSource: types } },
+            { dataField: 'target', caption: 'Target', dataType: 'number', alignment: 'right', width: 110 },
+            { dataField: 'actual', caption: 'Actual', dataType: 'number', alignment: 'right', width: 110 },
+            { dataField: 'weightPct', caption: 'Weight %', dataType: 'number', alignment: 'right', width: 110 },
+            { dataField: 'isReported', caption: 'Reported', dataType: 'boolean', width: 100 }
+        ]
+    }).dxDataGrid('instance');
+
+    $('#btnLine').dxButton({
+        text: 'Add Line', icon: 'add', type: 'normal',
+        onClick: function () {
+            lines.push({
+                code: $('#fCode').dxTextBox('instance').option('value') || ('KPI-' + (lines.length + 1)),
+                kpiType: $('#fType').dxSelectBox('instance').option('value'),
+                target: $('#fTarget').dxNumberBox('instance').option('value'),
+                actual: $('#fActual').dxNumberBox('instance').option('value'),
+                weightPct: $('#fWeight').dxNumberBox('instance').option('value') || 20,
+                isReported: $('#fReported').dxCheckBox('instance').option('value'),
+                isApplicable: true, capPct: 120
+            });
+            dlg.refresh();
+        }
+    });
+
+    $('#btnClear').dxButton({
+        text: 'Reset Lines', icon: 'trash',
+        onClick: function () {
+            lines.length = 0;
+            $('#pProv, #pCons, #pComp').text('—');
+            $('#pBlock').text('Add KPI lines and evaluate');
+            dlg.refresh();
+        }
+    });
+
+    lines.push({ code: 'KPI-01', kpiType: 'HIGHER_IS_BETTER', target: 100, actual: 100, weightPct: 20, isReported: true, isApplicable: true, capPct: 120 });
+    for (var i = 2; i <= 5; i++) lines.push({ code: 'KPI-0' + i, kpiType: 'HIGHER_IS_BETTER', target: 100, actual: null, weightPct: 20, isReported: false, isApplicable: true, capPct: 120 });
+    dlg.refresh();
+
+    $('#btnEval').dxButton({
+        text: 'Evaluate Sandbox', icon: 'formulas', type: 'success',
+        onClick: function () {
+            if (!lines.length) { window.epms.toast('Add at least one KPI line first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/scoring/evaluate-preview', { lines: lines, gatePct: 100 })
+                .done(function (d) {
+                    $('#pProv').text(d.provisional != null ? d.provisional.toFixed(2) + '%' : '—');
+                    $('#pCons').text(d.conservative != null ? d.conservative.toFixed(2) + '%' : '—');
+                    $('#pComp').text(d.completeness.toFixed(0) + '%');
+                    $('#pBlock').text(d.canFinalize ? 'Finalizable · Rating ' + d.rating + '/5' : 'Blocked: ' + d.blockReason);
+                    window.epms.toast('Sandbox evaluated.');
+                })
+                .fail(function (xhr) { window.epms.toast('Evaluation failed: ' + window.epms.apiError(xhr), 'error'); });
+        }
+    });
+})();
+</script>
+}

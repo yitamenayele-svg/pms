@@ -1,0 +1,83 @@
+@{
+    ViewData["Title"] = "Payroll & IFMIS Export";
+    ViewData["PageTitle"] = "Payroll & IFMIS Export";
+    ViewData["PageSub"] = "Export approved merit increases and bonus awards as IFMIS/payroll-ready CSV feeds with connector status monitoring.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Compensation Reviews", "/Admin/Compensation") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card green"><div class="label">Approved Ready for Payroll</div><div class="value epms-tabular" id="kPayAppr">—</div></div>
+    <div class="kpi-card amber"><div class="label">Awaiting Approval</div><div class="value epms-tabular" id="kPayCalc">—</div></div>
+    <div class="kpi-card blue"><div class="label">IFMIS Connectors</div><div class="value epms-tabular" id="kPayIfmis">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Payroll Export Controls</h3>
+        <span id="ifmisBanner" class="badge grey">Checking IFMIS registry…</span>
+    </div>
+    <div class="epms-toolbar">
+        <div id="fPayPeriod"></div>
+        <div id="btnExp"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Compensation Reviews (Payroll Feed)</h3>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {};
+    var periodBox = $('#fPayPeriod').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 240, placeholder: 'Select Fiscal Period', searchEnabled: true }).dxSelectBox('instance');
+
+    $.when(window.epms.lookupItems('periods'), window.epms.lookupItems('employees'), $.getJSON('/api/data/CompensationReview', { skip: 0, take: 1000 }))
+        .done(function (pRes, eRes, rRes) {
+            var ps = pRes[0] || [];
+            periodBox.option({ dataSource: ps, value: ps.length ? ps[0].id : null });
+            (eRes[0] || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+            var rows = (rRes[0] && rRes[0].data) ? rRes[0].data : [];
+            var appr = rows.filter(function (r) { return String(r.status || '').toUpperCase() === 'APPROVED'; }).length;
+            $('#kPayAppr').text(appr);
+            $('#kPayCalc').text(rows.length - appr);
+            grid.refresh();
+        });
+
+    $.getJSON('/api/v1/payroll/ifmis-config').done(function (d) {
+        var list = Array.isArray(d) ? d : [];
+        $('#kPayIfmis').text(list.length);
+        $('#ifmisBanner')
+            .removeClass('grey').addClass(list.length ? 'green' : 'amber')
+            .text(list.length ? ('Connected: ' + list.map(function (x) { return x.systemCode; }).join(', ')) : 'No IFMIS Connector Registered');
+    }).fail(function () { $('#kPayIfmis').text('0'); $('#ifmisBanner').text('Requires Integrations Manage role'); });
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/CompensationReview', keyField: 'compensationId', exportFileName: 'Payroll_Feed', filterRow: true,
+        columns: [
+            { dataField: 'employeeId', caption: 'Employee', minWidth: 180, calculateDisplayValue: function (r) { return empMap[r.employeeId] || r.employeeId; } },
+            { dataField: 'finalScore', caption: 'Score %', width: 115, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'currentSalary', caption: 'Current Salary', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'recommendedSalary', caption: 'Rec. Salary', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'meritPct', caption: 'Merit %', width: 90, alignment: 'right' },
+            { dataField: 'bonusAmount', caption: 'Bonus Amount', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+        ]
+    });
+
+    $('#btnExp').dxButton({
+        text: 'Download Payroll CSV', icon: 'download', type: 'success',
+        onClick: function () {
+            var pid = periodBox.option('value');
+            if (!pid) { window.epms.toast('Select a fiscal period first.', 'warning'); return; }
+            location.href = '/api/v1/payroll/export?periodId=' + encodeURIComponent(pid);
+        }
+    });
+})();
+</script>
+}

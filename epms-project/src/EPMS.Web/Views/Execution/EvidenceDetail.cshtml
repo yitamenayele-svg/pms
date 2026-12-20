@@ -1,0 +1,71 @@
+@{
+    ViewData["Title"] = "Evidence Custody & Legal Holds";
+    ViewData["PageTitle"] = "Evidence Custody & Legal Holds";
+    ViewData["PageSub"] = "Inspect cryptographic custody events, download archived artifacts, and monitor active legal holds protecting audit evidence.";
+    ViewData["ToolbarSlots"] = new[] { "btnDl" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Evidence Documents</h3></div>
+    <div id="grid"></div>
+</div>
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Active Legal Holds</h3></div>
+    <div id="grid2"></div>
+</div>
+
+@section Scripts {
+<script>
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/evidence', keyField: 'evidenceId', exportFileName: 'Evidence_Documents', filterRow: true,
+        columns: [
+            { dataField: 'originalFileName', caption: 'File Name' },
+            { dataField: 'tamperStatus', caption: 'Integrity', width: 130, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'uploadedBy', caption: 'Uploaded By', width: 150 },
+            { dataField: 'uploadedAtUtc', caption: 'Uploaded At', dataType: 'datetime', width: 165, sortOrder: 'desc' },
+            { dataField: 'sha256Hash', caption: 'SHA-256 Digest', width: 185 }
+        ]
+    });
+    var grid2 = window.epms.grid('#grid2', {
+        url: '/api/data/legalholds', keyField: 'legalHoldId', exportFileName: 'Legal_Holds',
+        columns: [
+            { dataField: 'subjectType', caption: 'Subject Type', width: 120 },
+            { dataField: 'subjectId', caption: 'Subject ID', width: 230 },
+            { dataField: 'reason', caption: 'Legal Hold Reason' },
+            { dataField: 'placedBy', caption: 'Placed By', width: 145 },
+            { dataField: 'placedAtUtc', caption: 'Placed At', dataType: 'datetime', width: 165, sortOrder: 'desc' }
+        ]
+    });
+
+    $('#btnDl').dxButton({
+        text: 'Download Selected', icon: 'download',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
+            location.href = '/api/v1/evidence/' + r.evidenceId + '/download';
+        }
+    });
+
+    $('#btnHold').dxButton({
+        text: 'Place Legal Hold', icon: 'lock', type: 'danger',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Place Legal Hold on Evidence',
+                url: '/api/v1/audit/legal-holds',
+                data: { subjectType: 'EVIDENCE', subjectId: r.evidenceId },
+                fields: [
+                    { name: 'subjectType', label: 'Subject Type', required: true, readOnly: true },
+                    { name: 'subjectId', label: 'Evidence ID', required: true, readOnly: true },
+                    { name: 'reason', label: 'Legal Hold Reason', type: 'textarea', required: true }
+                ],
+                onSaved: function () { grid2.refresh(); }
+            });
+        }
+    });
+</script>
+}

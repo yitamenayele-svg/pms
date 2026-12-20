@@ -1,0 +1,178 @@
+@{
+    ViewData["Title"] = "KPI Detail, Formula Versions & Measurement Config";
+    ViewData["PageTitle"] = "KPI Detail & Formula Governance";
+    ViewData["PageSub"] = "Configure independent measurement windows, cadence rules, weighted milestones, and versioned scoring formulas per KPI.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <h3>Measurement Configuration</h3>
+    <div class="epms-toolbar">
+        <div id="fKpiPersp"></div>
+        <div id="fKpi"></div>
+        <div id="btnLoadCfg"></div>
+    </div>
+    <div id="cfgStatus" style="margin:8px 0 12px;color:var(--epms-muted);font-size:13px">Select a KPI to inspect and update its measurement rules.</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
+        <div><label>Measurement Frequency</label><div id="fFreq"></div><div id="freqHint" style="font-size:12px;color:var(--epms-muted);margin-top:4px"></div></div>
+        <div><label>Target Start</label><div id="fTargetStart"></div></div>
+        <div><label>Target Completion</label><div id="fTargetEnd"></div></div>
+        <div><label>Measurement Start</label><div id="fMeasStart"></div></div>
+        <div><label>Measurement End</label><div id="fMeasEnd"></div></div>
+    </div>
+    <div class="epms-toolbar" style="margin-top:12px"><div id="btnSaveCfg"></div></div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Formula Versions</h3>
+            <div id="btnAddFormula"></div>
+        </div>
+        <div id="formulaGrid"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Weighted Milestones</h3>
+            <div id="btnBonusPreview"></div>
+        </div>
+        <div id="milestoneGrid"></div>
+        <hr style="border:none;border-top:1px solid var(--epms-border);margin:14px 0" />
+        <h3 style="margin:0 0 8px">Early-Completion Bonus Preview</h3>
+        <div class="epms-toolbar"><div id="fDue"></div><div id="fCompleted"></div><div id="btnBonus"></div></div>
+        <div id="bonusOut" style="font-size:13px"></div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+    var params = new URLSearchParams(location.search);
+    var currentKpiId = params.get('id') || params.get('kpiId') || null;
+    var fGrid = null, mGrid = null;
+
+    var frequencies = ['', 'DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'SEMIANNUAL', 'ANNUAL', 'MILESTONE_BASED', 'CUSTOM_RANGE', 'EVENT_BASED'];
+    var hints = {
+        '': 'Standard cadence derived from the KPI accumulation method.',
+        'DAILY': 'Daily measurement aggregated using the KPI accumulation rule.',
+        'WEEKLY': 'Weekly target tracking.',
+        'MONTHLY': 'Standard monthly measurement.',
+        'QUARTERLY': 'Quarterly performance window.',
+        'SEMIANNUAL': 'Semi-annual evaluation period.',
+        'ANNUAL': 'Annual target tracked with in-year milestones.',
+        'MILESTONE_BASED': 'Achievement computed from weighted milestones summing to 100%.',
+        'CUSTOM_RANGE': 'Custom date-bounded measurement window.',
+        'EVENT_BASED': 'Single event-completion milestone.'
+    };
+
+    var freqBox = $('#fFreq').dxSelectBox({ dataSource: frequencies, value: '', width: '100%', onValueChanged: function (e) { $('#freqHint').text(hints[e.value] || ''); } });
+    function dateBox(id) { return $('#' + id).dxDateBox({ type: 'datetime', width: '100%', displayFormat: 'yyyy-MM-dd HH:mm' }); }
+    var dTs = dateBox('fTargetStart'), dTe = dateBox('fTargetEnd'), dMs = dateBox('fMeasStart'), dMe = dateBox('fMeasEnd');
+
+    function loadKpi(id) {
+        if (!id) return;
+        currentKpiId = id;
+        $.getJSON('/api/v1/kpis/' + id + '/measurement-config').done(function (d) {
+            freqBox.dxSelectBox('instance').option('value', d.measurementFrequency || '');
+            dTs.dxDateBox('instance').option('value', d.targetStartDateUtc ? new Date(d.targetStartDateUtc) : null);
+            dTe.dxDateBox('instance').option('value', d.targetCompletionDateUtc ? new Date(d.targetCompletionDateUtc) : null);
+            dMs.dxDateBox('instance').option('value', d.measurementStartDateUtc ? new Date(d.measurementStartDateUtc) : null);
+            dMe.dxDateBox('instance').option('value', d.measurementEndDateUtc ? new Date(d.measurementEndDateUtc) : null);
+            $('#cfgStatus').html('<b>' + window.epms.esc(d.kpiCode) + '</b> · ' + window.epms.esc(d.nameEn) + ' · Direction: ' + window.epms.esc(d.direction) + ' · Weight: <b>' + d.weightPct + '%</b> · Floor/Cap: ' + d.floorPct + '%/' + d.capPct + '%'
+                + (d.expectedProgressPct !== null ? ' · Expected: <b>' + Number(d.expectedProgressPct).toFixed(1) + '%</b>' : '')
+                + (d.isOverdue ? ' · <span class="badge red">OVERDUE</span>' : ''));
+        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+
+        $.getJSON('/api/v1/kpis/' + id + '/formula-versions').done(function (rows) {
+            if (!fGrid) fGrid = window.epms.grid('#formulaGrid', { data: rows || [], keyField: 'formulaVersionId', columns: [
+                { dataField: 'versionNo', caption: 'Ver', width: 65 },
+                { dataField: 'direction', caption: 'Direction', width: 140 },
+                { dataField: 'accumulationMethod', caption: 'Accumulation', width: 140 },
+                { dataField: 'expressionText', caption: 'Formula' },
+                { dataField: 'capPct', caption: 'Cap %', width: 80 }
+            ] });
+            else fGrid.option('dataSource', rows || []);
+        });
+
+        $.getJSON('/api/v1/kpis/' + id + '/milestones').done(function (rows) {
+            if (!mGrid) mGrid = window.epms.grid('#milestoneGrid', { data: rows || [], keyField: 'milestoneId', columns: [
+                { dataField: 'titleEn', caption: 'Milestone' },
+                { dataField: 'weightPct', caption: 'Weight %', width: 90 },
+                { dataField: 'dueDateUtc', caption: 'Due', dataType: 'date', width: 110 },
+                { dataField: 'completionFactorPct', caption: 'Completion %', width: 110 }
+            ] });
+            else mGrid.option('dataSource', rows || []);
+        });
+    }
+
+    $.when(window.epms.lookupItems('perspectives'), window.epms.lookupItems('kpis')).done(function (pRes, kRes) {
+        var persps = pRes[0] || [];
+        var allKpis = kRes[0] || [];
+        var kpiSelInst = null;
+        $('#fKpiPersp').dxSelectBox({
+            dataSource: [{ id: null, label: 'All Perspectives' }].concat(persps),
+            displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 220, value: null,
+            placeholder: 'Filter Perspective',
+            onValueChanged: function (e) {
+                var filtered = e.value ? allKpis.filter(function (k) { return k.perspectiveId === e.value; }) : allKpis;
+                if (kpiSelInst) kpiSelInst.option({ dataSource: filtered, value: filtered.length ? filtered[0].id : null });
+            }
+        });
+        if (!currentKpiId && allKpis.length) currentKpiId = allKpis[0].id;
+        kpiSelInst = $('#fKpi').dxSelectBox({
+            dataSource: allKpis, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 340, value: currentKpiId,
+            onValueChanged: function (e) { loadKpi(e.value); }
+        }).dxSelectBox('instance');
+        if (currentKpiId) loadKpi(currentKpiId);
+    });
+
+    $('#btnLoadCfg').dxButton({ text: 'Reload', icon: 'refresh', onClick: function () { loadKpi(currentKpiId); } });
+    $('#btnSaveCfg').dxButton({
+        text: 'Save Measurement Configuration', icon: 'save', type: 'success', onClick: function () {
+            if (!currentKpiId) { window.epms.toast('Select a KPI first.', 'warning'); return; }
+            function val(box) { var v = box.dxDateBox('instance').option('value'); return v ? new Date(v).toISOString() : null; }
+            window.epms.putJson('/api/v1/kpis/' + currentKpiId + '/measurement-config', {
+                measurementFrequency: freqBox.dxSelectBox('instance').option('value') || null,
+                targetStartDateUtc: val(dTs), targetCompletionDateUtc: val(dTe),
+                measurementStartDateUtc: val(dMs), measurementEndDateUtc: val(dMe)
+            }).done(function () { window.epms.toast('Measurement configuration saved.'); loadKpi(currentKpiId); })
+              .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    $('#btnAddFormula').dxButton({
+        text: 'New Formula Version', icon: 'add', type: 'success', onClick: function () {
+            if (!currentKpiId) { window.epms.toast('Select a KPI first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'New KPI Formula Version', url: '/api/v1/kpis/' + currentKpiId + '/formula-versions',
+                data: { direction: 'HIGHER_IS_BETTER', accumulationMethod: 'PERIOD_RATE', floorPct: 0, capPct: 120 },
+                fields: [
+                    { name: 'direction', label: 'Direction', type: 'select', required: true, items: ['HIGHER_IS_BETTER', 'LOWER_IS_BETTER', 'BAND_TOLERANCE', 'BINARY'].map(function (x) { return { id: x, text: x }; }) },
+                    { name: 'accumulationMethod', label: 'Accumulation', type: 'select', required: true, items: ['CUMULATIVE_SUM', 'PERIOD_RATE', 'POINT_IN_TIME', 'LATEST_VALUE'].map(function (x) { return { id: x, text: x }; }) },
+                    { name: 'floorPct', label: 'Floor %', type: 'number', min: 0, max: 100 },
+                    { name: 'capPct', label: 'Cap %', type: 'number', min: 100, max: 300 },
+                    { name: 'expressionText', label: 'Expression (e.g. (Actual / Target) * 100)', colSpan: 2 }
+                ],
+                onSaved: function () { loadKpi(currentKpiId); }
+            });
+        }
+    });
+
+    dateBox('fDue'); dateBox('fCompleted');
+    $('#btnBonus').dxButton({
+        text: 'Preview Early Bonus', icon: 'check', onClick: function () {
+            var due = $('#fDue').dxDateBox('instance').option('value');
+            var done = $('#fCompleted').dxDateBox('instance').option('value');
+            if (!due) { window.epms.toast('Enter a due date.', 'warning'); return; }
+            window.epms.postJson('/api/v1/performance/early-bonus/preview', {
+                dueDateUtc: new Date(due).toISOString(),
+                completedAtUtc: done ? new Date(done).toISOString() : null
+            }).done(function (d) {
+                $('#bonusOut').html('Policy: ' + (d.enabled ? 'enabled (' + d.pctPerDay + '%/day, max ' + d.maxPct + '%)' : '<b>disabled</b>')
+                    + ' · Bonus: <b>' + d.bonusPct + '%</b> · Variance: ' + (d.varianceDays === null ? 'pending' : d.varianceDays + ' day(s)')
+                    + (d.isOverdue ? ' · <span class="badge red">OVERDUE</span>' : ''));
+            });
+        }
+    });
+</script>
+}

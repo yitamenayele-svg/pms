@@ -1,0 +1,391 @@
+@{
+    ViewData["Title"] = "Risk Register, Matrix & Assumptions";
+    ViewData["PageTitle"] = "Strategic Risks, 5×5 Matrix & Assumptions";
+    ViewData["PageSub"] = "Manage enterprise risks with server-computed exposure scores (Likelihood × Impact), link risks to strategic KPIs, validate assumptions, and govern cause-effect hypotheses.";
+    ViewData["ToolbarSlots"] = new[] { "fCycle" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Open Risks</div><div class="value" id="kOpen">—</div><div class="delta">Active risk register</div></div>
+    <div class="kpi-card red"><div class="label">Critical (&ge; 15)</div><div class="value" id="kCrit">—</div><div class="delta">Immediate executive mitigation</div></div>
+    <div class="kpi-card amber"><div class="label">High (10 &ndash; 14)</div><div class="value" id="kHigh">—</div><div class="delta">Active monitoring</div></div>
+    <div class="kpi-card green"><div class="label">Moderate / Low</div><div class="value" id="kLow">—</div><div class="delta">Controlled exposure</div></div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <h3 style="margin-top:0">5 &times; 5 Risk Exposure Matrix</h3>
+        <div id="matrixHost"></div>
+    </div>
+    <div class="epms-card">
+        <h3 style="margin-top:0">Linked KPI Impact Monitor</h3>
+        <div class="epms-toolbar">
+            <div id="btnLinkKpi"></div>
+            <div id="btnUnlinkKpi"></div>
+        </div>
+        <div id="linkedKpiGrid"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="btnRiskNew"></div>
+        <div id="btnRiskEdit"></div>
+        <div id="btnRiskDel"></div>
+    </div>
+    <h3 style="margin-top:0">Strategic Risk Register</h3>
+    <div id="riskGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="btnAssumpNew"></div>
+        <div id="btnAssumpEdit"></div>
+        <div id="btnAssumpDel"></div>
+    </div>
+    <h3 style="margin-top:0">Planning Assumptions</h3>
+    <div id="assumpGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="btnHypoNew"></div>
+        <div id="btnHypoEdit"></div>
+        <div id="btnHypoDel"></div>
+    </div>
+    <h3 style="margin-top:0">Cause &rarr; Effect Hypotheses</h3>
+    <div id="hypoGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var cycleId = null;
+    var selectedRisk = null;
+
+    function gridInst(sel) { return $(sel).data('dxDataGrid'); }
+
+    function renderMatrix(m) {
+        $('#kOpen').text(m.totalOpen || 0);
+        $('#kCrit').text(m.criticalCount || 0);
+        $('#kHigh').text(m.highCount || 0);
+        $('#kLow').text((m.moderateCount || 0) + (m.lowCount || 0));
+
+        var host = $('#matrixHost').empty();
+        var byKey = {};
+        (m.cells || []).forEach(function (c) { byKey[c.likelihood + ':' + c.impact] = c; });
+        var tbl = $('<table class="epms-risk-matrix">');
+        var tb = $('<tbody>').appendTo(tbl);
+        for (var l = 5; l >= 1; l--) {
+            var tr = $('<tr>').appendTo(tb);
+            tr.append($('<th class="axis-y">').text('L' + l));
+            for (var imp = 1; imp <= 5; imp++) {
+                var c = byKey[l + ':' + imp] || { score: l * imp, severity: 'LOW', count: 0, riskCodes: [] };
+                var td = $('<td class="band-' + String(c.severity || 'LOW').toLowerCase() + '">');
+                td.append($('<div class="rm-score">').text(c.score));
+                if (c.count > 0) td.append($('<div class="rm-count">').text(c.count + ' (' + c.riskCodes.join(', ') + ')'));
+                tr.append(td);
+            }
+        }
+        var ft = $('<tr>').appendTo(tb).append($('<th>'));
+        for (var imp = 1; imp <= 5; imp++) ft.append($('<th class="axis-x">').text('I' + imp));
+        host.append(tbl);
+    }
+
+    function renderLinkedKpis(risk) {
+        selectedRisk = risk || null;
+        $('#linkedKpiGrid').dxDataGrid({
+            dataSource: risk ? (risk.linkedKpis || []) : [],
+            keyExpr: 'linkId',
+            showBorders: true,
+            selection: { mode: 'single' },
+            paging: { pageSize: 5 },
+            columns: [
+                { dataField: 'kpiCode', caption: 'KPI Code', width: 110 },
+                { dataField: 'kpiName', caption: 'KPI Name' },
+                { dataField: 'impactSeverity', caption: 'Impact', width: 110, cellTemplate: function (c, o) { c.html(window.epms.riskBadge(o.value)); } },
+                { dataField: 'mitigationNote', caption: 'Mitigation Note' }
+            ]
+        });
+    }
+
+    function loadAll() {
+        var qs = cycleId ? ('?cycleId=' + encodeURIComponent(cycleId)) : '';
+        $.getJSON('/api/v1/risks/matrix' + qs).done(renderMatrix);
+        $.getJSON('/api/v1/risks' + qs).done(function (rows) {
+            $('#riskGrid').dxDataGrid({
+                dataSource: rows || [],
+                keyExpr: 'riskId',
+                showBorders: true,
+                rowAlternationEnabled: true,
+                selection: { mode: 'single' },
+                paging: { pageSize: 8 },
+                onSelectionChanged: function (e) { renderLinkedKpis(e.selectedRowsData[0]); },
+                columns: [
+                    { dataField: 'riskCode', caption: 'Code', width: 95 },
+                    { dataField: 'category', caption: 'Category', width: 115 },
+                    { dataField: 'descriptionEn', caption: 'Risk Description' },
+                    { dataField: 'ownerUnitName', caption: 'Unit', width: 140 },
+                    { dataField: 'likelihood', caption: 'L', width: 55 },
+                    { dataField: 'impact', caption: 'I', width: 55 },
+                    { dataField: 'exposureScore', caption: 'Score', width: 75, sortOrder: 'desc' },
+                    { dataField: 'severityBand', caption: 'Band', width: 105, cellTemplate: function (c, o) { c.html(window.epms.riskBadge(o.value)); } },
+                    { dataField: 'status', caption: 'Status', width: 105, cellTemplate: function (c, o) { c.html(window.epms.statusBadge(o.value)); } }
+                ]
+            });
+            if (rows && rows.length) renderLinkedKpis(rows[0]);
+            else renderLinkedKpis(null);
+        });
+
+        $.getJSON('/api/v1/assumptions').done(function (rows) {
+            $('#assumpGrid').dxDataGrid({
+                dataSource: rows || [],
+                keyExpr: 'assumptionId',
+                showBorders: true,
+                rowAlternationEnabled: true,
+                selection: { mode: 'single' },
+                paging: { pageSize: 8 },
+                columns: [
+                    { dataField: 'statementEn', caption: 'Assumption Statement' },
+                    { dataField: 'basis', caption: 'Basis' },
+                    { dataField: 'validationStatus', caption: 'Validation', width: 130, cellTemplate: function (c, o) { c.html(window.epms.statusBadge(o.value)); } },
+                    { dataField: 'reviewDateUtc', caption: 'Review Date', dataType: 'date', width: 120 }
+                ]
+            });
+        });
+
+        $.getJSON('/api/v1/hypotheses').done(function (rows) {
+            $('#hypoGrid').dxDataGrid({
+                dataSource: rows || [],
+                keyExpr: 'hypothesisId',
+                showBorders: true,
+                rowAlternationEnabled: true,
+                selection: { mode: 'single' },
+                paging: { pageSize: 8 },
+                columns: [
+                    { dataField: 'statementEn', caption: 'Hypothesis (Parent Cause -> Child Effect)' },
+                    { dataField: 'assumptionText', caption: 'Underlying Assumption' },
+                    { dataField: 'confidencePct', caption: 'Confidence %', width: 120 },
+                    { dataField: 'evidenceStatus', caption: 'Evidence', width: 130, cellTemplate: function (c, o) { c.html(window.epms.statusBadge(o.value)); } }
+                ]
+            });
+        });
+    }
+
+    function openRiskModal(existing) {
+        $.when(window.epms.lookupItems('cycles'), window.epms.lookupItems('units'), window.epms.lookupItems('employees'), window.epms.lookupItems('objectives'))
+            .done(function (cRes, uRes, eRes, oRes) {
+                var cycles = (cRes[0] || []).map(function (c) { return { id: c.id, text: c.label }; });
+                var units = (uRes[0] || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; });
+                var emps = (eRes[0] || []).map(function (e) { return { id: e.id, text: e.code + ' — ' + e.label }; });
+                var objs = (oRes[0] || []).map(function (o) { return { id: o.id, text: o.code + ' — ' + o.label }; });
+                window.epms.openCrud({
+                    title: existing ? ('Edit Risk ' + existing.riskCode) : 'New Strategic Risk',
+                    url: existing ? ('/api/v1/risks/' + existing.riskId) : '/api/v1/risks',
+                    method: existing ? 'PUT' : 'POST',
+                    data: existing || { cycleId: cycleId, category: 'STRATEGIC', likelihood: 3, impact: 3, status: 'OPEN' },
+                    fields: [
+                        { name: 'riskCode', label: 'Risk Code', required: true },
+                        { name: 'category', label: 'Category', type: 'select', required: true, items: ['STRATEGIC', 'OPERATIONAL', 'FINANCIAL', 'COMPLIANCE', 'PEOPLE'].map(function (s) { return { id: s, text: s }; }) },
+                        { name: 'cycleId', label: 'Planning Cycle', type: 'select', items: cycles },
+                        { name: 'ownerUnitId', label: 'Owner Unit', type: 'select', items: units },
+                        { name: 'ownerEmployeeId', label: 'Risk Owner', type: 'select', items: emps },
+                        { name: 'objectiveId', label: 'Related Objective', type: 'select', items: objs },
+                        { name: 'descriptionEn', label: 'Risk Description', type: 'textarea', required: true },
+                        { name: 'likelihood', label: 'Likelihood (1-5)', type: 'number', required: true },
+                        { name: 'impact', label: 'Impact (1-5)', type: 'number', required: true },
+                        { name: 'status', label: 'Status', type: 'select', items: ['OPEN', 'MITIGATING', 'MONITORING', 'CLOSED'].map(function (s) { return { id: s, text: s }; }) },
+                        { name: 'mitigationPlan', label: 'Mitigation Plan', type: 'textarea' },
+                        { name: 'reviewDateUtc', label: 'Review Date', type: 'date' }
+                    ],
+                    onSaved: loadAll
+                });
+            });
+    }
+
+    $('#btnRiskNew').dxButton({ text: 'New Risk', icon: 'add', type: 'success', onClick: function () { openRiskModal(null); } });
+    $('#btnRiskEdit').dxButton({
+        text: 'Edit Risk', icon: 'edit',
+        onClick: function () {
+            var r = gridInst('#riskGrid').getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a risk row first.', 'warning'); return; }
+            openRiskModal(r);
+        }
+    });
+    $('#btnRiskDel').dxButton({
+        text: 'Delete Risk', icon: 'trash', type: 'danger',
+        onClick: function () {
+            var r = gridInst('#riskGrid').getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a risk row first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Strategic Risk', 'Delete risk ' + r.riskCode + ' and unlink its KPIs?', function () {
+                window.epms.postJson('/api/v1/risks/' + r.riskId, {}, 'DELETE').done(function () {
+                    window.epms.toast('Risk deleted.');
+                    loadAll();
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    $('#btnLinkKpi').dxButton({
+        text: 'Link KPI to Risk', icon: 'link', type: 'default',
+        onClick: function () {
+            var r = selectedRisk || (gridInst('#riskGrid') ? gridInst('#riskGrid').getSelectedRowsData()[0] : null);
+            if (!r) { window.epms.toast('Select a risk in the Risk Register first.', 'warning'); return; }
+            window.epms.lookupItems('kpis').done(function (kpis) {
+                var items = (kpis || []).map(function (k) { return { id: k.id, text: k.code + ' — ' + k.label }; });
+                window.epms.openCrud({
+                    title: 'Link KPI to ' + r.riskCode,
+                    url: '/api/v1/risks/' + r.riskId + '/kpis/00000000-0000-0000-0000-000000000000',
+                    fields: [
+                        { name: 'kpiId', label: 'Affected KPI', type: 'select', required: true, items: items },
+                        { name: 'impactSeverity', label: 'Impact Severity', type: 'select', required: true, items: ['CRITICAL', 'HIGH', 'MODERATE', 'LOW'].map(function (s) { return { id: s, text: s }; }) },
+                        { name: 'mitigationNote', label: 'Mitigation Note', type: 'textarea' }
+                    ],
+                    data: { impactSeverity: 'HIGH' },
+                    transform: function (d) { return d; },
+                    onSaved: function () { loadAll(); }
+                });
+            });
+        }
+    });
+
+    // Override Link KPI submission to route to selected kpiId cleanly:
+    $('#btnLinkKpi').dxButton('instance').option('onClick', function () {
+        var r = selectedRisk || (gridInst('#riskGrid') ? gridInst('#riskGrid').getSelectedRowsData()[0] : null);
+        if (!r) { window.epms.toast('Select a risk in the Risk Register first.', 'warning'); return; }
+        window.epms.lookupItems('kpis').done(function (kpis) {
+            var items = (kpis || []).map(function (k) { return { id: k.id, text: k.code + ' — ' + k.label }; });
+            if (!items.length) { window.epms.toast('No KPIs available.', 'warning'); return; }
+            var pop = $('<div>').appendTo('body').dxPopup({
+                title: 'Link KPI to ' + r.riskCode, width: 460, height: 'auto', showCloseButton: true,
+                contentTemplate: function (el) {
+                    var f = $('<div>').appendTo(el).dxForm({
+                        formData: { kpiId: items[0].id, impactSeverity: 'HIGH', mitigationNote: '' },
+                        items: [
+                            { dataField: 'kpiId', label: { text: 'Affected KPI' }, editorType: 'dxSelectBox', editorOptions: { items: items, displayExpr: 'text', valueExpr: 'id', searchEnabled: true }, isRequired: true },
+                            { dataField: 'impactSeverity', label: { text: 'Impact Severity' }, editorType: 'dxSelectBox', editorOptions: { items: ['CRITICAL', 'HIGH', 'MODERATE', 'LOW'] }, isRequired: true },
+                            { dataField: 'mitigationNote', label: { text: 'Mitigation Note' }, editorType: 'dxTextArea' }
+                        ]
+                    }).dxForm('instance');
+                    $('<div style="margin-top:14px;text-align:right">').appendTo(el).dxButton({
+                        text: 'Link KPI', icon: 'link', type: 'success',
+                        onClick: function () {
+                            var fd = f.option('formData');
+                            window.epms.postJson('/api/v1/risks/' + r.riskId + '/kpis/' + fd.kpiId, { impactSeverity: fd.impactSeverity, mitigationNote: fd.mitigationNote })
+                                .done(function () { pop.hide(); pop.dispose(); window.epms.toast('KPI linked to risk.'); loadAll(); })
+                                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        }
+                    });
+                },
+                onHidden: function () { pop.dispose(); }
+            }).dxPopup('instance');
+            pop.show();
+        });
+    });
+
+    $('#btnUnlinkKpi').dxButton({
+        text: 'Unlink KPI', icon: 'remove',
+        onClick: function () {
+            var r = selectedRisk;
+            var lg = gridInst('#linkedKpiGrid');
+            var lk = lg ? lg.getSelectedRowsData()[0] : null;
+            if (!r || !lk) { window.epms.toast('Select a linked KPI row first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/risks/' + r.riskId + '/kpis/' + lk.kpiId, {}, 'DELETE').done(function () {
+                window.epms.toast('KPI unlinked.');
+                loadAll();
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    function openAssumpModal(existing) {
+        window.epms.openCrud({
+            title: existing ? 'Edit Assumption' : 'New Planning Assumption',
+            url: existing ? ('/api/v1/assumptions/' + existing.assumptionId) : '/api/v1/assumptions',
+            method: existing ? 'PUT' : 'POST',
+            data: existing || { validationStatus: 'UNTESTED' },
+            fields: [
+                { name: 'statementEn', label: 'Assumption Statement', type: 'textarea', required: true },
+                { name: 'basis', label: 'Evidence / Basis' },
+                { name: 'validationStatus', label: 'Validation Status', type: 'select', items: ['UNTESTED', 'PLAUSIBLE', 'VALIDATED', 'INVALIDATED'].map(function (s) { return { id: s, text: s }; }) },
+                { name: 'reviewDateUtc', label: 'Review Date', type: 'date' }
+            ],
+            onSaved: loadAll
+        });
+    }
+
+    $('#btnAssumpNew').dxButton({ text: 'New Assumption', icon: 'add', type: 'success', onClick: function () { openAssumpModal(null); } });
+    $('#btnAssumpEdit').dxButton({
+        text: 'Edit Assumption', icon: 'edit',
+        onClick: function () {
+            var r = gridInst('#assumpGrid').getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an assumption first.', 'warning'); return; }
+            openAssumpModal(r);
+        }
+    });
+    $('#btnAssumpDel').dxButton({
+        text: 'Delete Assumption', icon: 'trash', type: 'danger',
+        onClick: function () {
+            var r = gridInst('#assumpGrid').getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an assumption first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Assumption', 'Remove this planning assumption?', function () {
+                window.epms.postJson('/api/v1/assumptions/' + r.assumptionId, {}, 'DELETE').done(function () { window.epms.toast('Assumption deleted.'); loadAll(); });
+            });
+        }
+    });
+
+    function openHypoModal(existing) {
+        window.epms.lookupItems('objectives').done(function (objs) {
+            var items = (objs || []).map(function (o) { return { id: o.id, text: o.code + ' — ' + o.label }; });
+            window.epms.openCrud({
+                title: existing ? 'Edit Cause-Effect Hypothesis' : 'New Cause-Effect Hypothesis',
+                url: existing ? ('/api/v1/hypotheses/' + existing.hypothesisId) : '/api/v1/hypotheses',
+                method: existing ? 'PUT' : 'POST',
+                data: existing || { confidencePct: 60, evidenceStatus: 'UNTESTED' },
+                fields: [
+                    { name: 'parentObjectiveId', label: 'Parent Cause Objective', type: 'select', required: true, items: items },
+                    { name: 'childObjectiveId', label: 'Child Effect Objective', type: 'select', required: true, items: items },
+                    { name: 'statementEn', label: 'Hypothesis Statement', type: 'textarea', required: true },
+                    { name: 'assumptionText', label: 'Underlying Assumption' },
+                    { name: 'confidencePct', label: 'Confidence %', type: 'number' },
+                    { name: 'evidenceStatus', label: 'Evidence Status', type: 'select', items: ['UNTESTED', 'SUPPORTED', 'CONTRADICTED'].map(function (s) { return { id: s, text: s }; }) }
+                ],
+                onSaved: loadAll
+            });
+        });
+    }
+
+    $('#btnHypoNew').dxButton({ text: 'New Hypothesis', icon: 'add', type: 'success', onClick: function () { openHypoModal(null); } });
+    $('#btnHypoEdit').dxButton({
+        text: 'Edit Hypothesis', icon: 'edit',
+        onClick: function () {
+            var r = gridInst('#hypoGrid').getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a hypothesis first.', 'warning'); return; }
+            openHypoModal(r);
+        }
+    });
+    $('#btnHypoDel').dxButton({
+        text: 'Delete Hypothesis', icon: 'trash', type: 'danger',
+        onClick: function () {
+            var r = gridInst('#hypoGrid').getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a hypothesis first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Hypothesis', 'Remove this cause-effect hypothesis?', function () {
+                window.epms.postJson('/api/v1/hypotheses/' + r.hypothesisId, {}, 'DELETE').done(function () { window.epms.toast('Hypothesis deleted.'); loadAll(); });
+            });
+        }
+    });
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        var ds = [{ id: null, label: 'All Cycles' }].concat(cycles || []);
+        $('#fCycle').dxSelectBox({
+            dataSource: ds, valueExpr: 'id', displayExpr: 'label', value: null, width: 200,
+            onValueChanged: function (e) { cycleId = e.value; loadAll(); }
+        });
+        loadAll();
+    });
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', onClick: loadAll });
+})();
+</script>
+}

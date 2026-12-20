@@ -1,0 +1,162 @@
+@{
+    ViewData["Title"] = "Calibration Board";
+    ViewData["PageTitle"] = "Performance Calibration Board";
+    ViewData["PageSub"] = "Moderate score distribution across units, record audited calibration adjustments (bounded to ±30 points with mandatory justification), and lock finalized sessions.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Sessions</div><div class="value epms-tabular" id="kCalTotal">—</div></div>
+    <div class="kpi-card amber"><div class="label">Open / Active</div><div class="value epms-tabular" id="kCalOpen">—</div></div>
+    <div class="kpi-card green"><div class="label">Locked / Sealed</div><div class="value epms-tabular" id="kCalLocked">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Calibration Sessions</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnAdd"></div>
+            <div id="btnAdj"></div>
+            <div id="btnLock"></div>
+            <div id="btnDist"></div>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Score Band Distribution Preview</h3>
+    </div>
+    <div id="distChart"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    function refreshStats() {
+        $.getJSON('/api/data/calibration', { skip: 0, take: 1000 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var locked = rows.filter(function (r) { return String(r.status || '').toUpperCase() === 'LOCKED'; }).length;
+            $('#kCalTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kCalLocked').text(locked);
+            $('#kCalOpen').text(rows.length - locked);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/calibration', keyField: 'sessionId', exportFileName: 'Calibration_Sessions', filterRow: true,
+        columns: [
+            { dataField: 'title', caption: 'Session Title', minWidth: 220 },
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'moderatorUserId', caption: 'Moderator', width: 170 },
+            { dataField: 'lockedAtUtc', caption: 'Locked At', dataType: 'datetime', width: 165 }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Calibration Session', [
+                { label: 'Title', value: r.title },
+                { label: 'Status', html: window.epms.statusBadge(r.status) },
+                { label: 'Moderator', value: r.moderatorUserId },
+                { label: 'Locked At', value: r.lockedAtUtc ? new Date(r.lockedAtUtc).toLocaleString() : 'Not locked' }
+            ]);
+        }
+    });
+
+    $('#btnAdd').dxButton({
+        text: 'New Calibration Session', icon: 'add', type: 'success',
+        onClick: function () {
+            $.when(window.epms.lookupItems('cycles'), window.epms.lookupItems('periods'), window.epms.lookupItems('units'))
+                .done(function (cRes, pRes, uRes) {
+                    var cycles = (cRes[0] || []).map(function (c) { return { id: c.id, text: c.label }; });
+                    var periods = (pRes[0] || []).map(function (p) { return { id: p.id, text: (p.code ? p.code + ' — ' : '') + p.label }; });
+                    var units = (uRes[0] || []).map(function (u) { return { id: u.id, text: (u.code ? u.code + ' — ' : '') + u.label }; });
+                    window.epms.openCrud({
+                        title: 'New Calibration Session',
+                        url: '/api/v1/calibration/sessions',
+                        fields: [
+                            { name: 'title', label: 'Session Title', required: true, maxLength: 180 },
+                            { name: 'cycleId', label: 'Planning Cycle', type: 'select', required: true, items: cycles },
+                            { name: 'periodId', label: 'Fiscal Period', type: 'select', required: true, items: periods },
+                            { name: 'scopeUnitId', label: 'Scope Unit (Optional)', type: 'select', items: units }
+                        ],
+                        onSaved: function () { grid.refresh(); refreshStats(); }
+                    });
+                });
+        }
+    });
+
+    $('#btnAdj').dxButton({
+        text: 'Record Adjustment', icon: 'equalizer',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a calibration session first.', 'warning'); return; }
+            if (String(r.status || '').toUpperCase() === 'LOCKED') {
+                window.epms.toast('This calibration session is LOCKED and no longer accepts adjustments.', 'warning');
+                return;
+            }
+            window.epms.lookupItems('employees').done(function (emps) {
+                var items = (emps || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+                window.epms.openCrud({
+                    title: 'Calibration Adjustment (' + r.title + ')',
+                    intro: 'Governance policy caps calibration adjustments to ±30.0 percentage points with mandatory audit justification.',
+                    url: '/api/v1/calibration/sessions/' + r.sessionId + '/adjustments',
+                    fields: [
+                        { name: 'subjectId', label: 'Employee', type: 'select', required: true, items: items },
+                        { name: 'preCalibrationScore', label: 'Pre-Calibration Score %', type: 'number', required: true, min: 0, max: 120 },
+                        { name: 'adjustmentDeltaPct', label: 'Adjustment Delta % (±30 max)', type: 'number', required: true, min: -30, max: 30 },
+                        { name: 'justification', label: 'Mandatory Justification', type: 'textarea', required: true }
+                    ],
+                    data: { subjectType: 'EMPLOYEE', preCalibrationScore: 80, adjustmentDeltaPct: 0 },
+                    onSaved: function () { grid.refresh(); if (r.periodId) loadDist(r.periodId); }
+                });
+            });
+        }
+    });
+
+    $('#btnLock').dxButton({
+        text: 'Lock Session', icon: 'lock',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a calibration session first.', 'warning'); return; }
+            window.epms.confirmAction('Lock Calibration Session', 'Lock "' + r.title + '"? Further adjustments will be blocked.', function () {
+                window.epms.postJson('/api/v1/calibration/sessions/' + r.sessionId + '/lock', {}).done(function () {
+                    window.epms.toast('Calibration session locked.');
+                    grid.refresh();
+                    refreshStats();
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    function loadDist(periodId) {
+        if (!periodId) return;
+        $.getJSON('/api/v1/calibration/distribution?periodId=' + encodeURIComponent(periodId)).done(function (d) {
+            window.epms.chart('#distChart', {
+                dataSource: d.bands || [],
+                height: 260,
+                commonSeriesSettings: { argumentField: 'band', type: 'bar', color: '#16a34a' },
+                series: [{ valueField: 'count', name: 'Scorecards' }],
+                valueAxis: { title: { text: 'Count' } },
+                legend: { visible: false },
+                tooltip: { enabled: true }
+            });
+        });
+    }
+
+    $('#btnDist').dxButton({
+        text: 'Load Distribution Chart', icon: 'chart',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (r && r.periodId) { loadDist(r.periodId); return; }
+            window.epms.pickLookup('periods', 'Select Fiscal Period').done(loadDist);
+        }
+    });
+
+    window.epms.lookupItems('periods').done(function (p) { if (p && p.length) loadDist(p[0].id); });
+    refreshStats();
+})();
+</script>
+}

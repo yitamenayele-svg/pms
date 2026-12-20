@@ -1,0 +1,38 @@
+@* Reusable EPMS Page Header Partial
+   Accepts ViewData keys: PageTitle, PageSub, ToolbarSlots (string[] of element IDs), HeaderLinks ((string Text, string Href)[]) *@
+@{
+    var title = ViewData["PageTitle"] as string ?? ViewData["Title"] as string ?? "EPMS";
+    var sub = ViewData["PageSub"] as string;
+    var slots = ViewData["ToolbarSlots"] as IEnumerable<string>;
+    var links = ViewData["HeaderLinks"] as IEnumerable<(string Text, string Href)>;
+}
+<div class="epms-page-head">
+    <div>
+        <h1 class="epms-page-title">@title</h1>
+        @if (!string.IsNullOrWhiteSpace(sub))
+        {
+            <p class="epms-page-sub">@sub</p>
+        }
+    </div>
+    @if (slots is not null || links is not null)
+    {
+        <div class="epms-head-actions">
+            @if (links is not null)
+            {
+                foreach (var link in links)
+                {
+                    <a href="@link.Href" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none;padding:7px 14px;border-radius:8px">@link.Text</a>
+                }
+            }
+            @if (slots is not null)
+            {
+                <div class="epms-toolbar" style="margin:0">
+                    @foreach (var slotId in slots)
+                    {
+                        <div id="@slotId"></div>
+                    }
+                </div>
+            }
+        </div>
+    }
+</div>

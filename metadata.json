@@ -1,0 +1,6 @@
+{
+  "name": "EPMS Enterprise UI/UX Redesign",
+  "description": "Redesigned EPMS & Balanced Scorecard enterprise presentation layer, DevExpress 26.1.6 components, and optimized ASP.NET Core queries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

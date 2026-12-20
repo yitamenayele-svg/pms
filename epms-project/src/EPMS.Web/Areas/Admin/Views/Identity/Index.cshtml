@@ -1,0 +1,103 @@
+@{
+    ViewData["Title"] = "Identity — SSO, SAML & SCIM";
+    ViewData["PageTitle"] = "Identity — SSO, SAML & SCIM 2.0";
+    ViewData["PageSub"] = "Enterprise federation across OpenID Connect (OIDC), SAML 2.0 identity providers, SCIM 2.0 provisioning, and AspNetUserLink org-scope bindings.";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("vOidc", "OIDC Single Sign-On", "dOidc", "Loading configuration…", "mint"),
+        ("vSaml", "SAML 2.0 Federation", "dSaml", "Loading configuration…", "blue"),
+        ("vScim", "SCIM 2.0 Endpoint", "dScim", "Loading configuration…", "aqua")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>User-to-Employee &amp; Org Scope Links (AspNetUserLink)</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <a href="/Admin/Roles" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none;padding:7px 14px;border-radius:8px">Roles &amp; Permissions</a>
+            <a href="/Admin/Policies" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none;padding:7px 14px;border-radius:8px">SCIM / SAML Policies</a>
+        </div>
+    </div>
+    <div id="linkGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Identity &amp; SCIM Federation Feeds</h3>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var usersLookup = [], empsLookup = [];
+    $.when($.getJSON('/api/v1/admin/users'), window.epms.lookupItems('employees')).done(function (uRes, eRes) {
+        usersLookup = uRes[0] || [];
+        empsLookup = eRes[0] || [];
+    });
+
+    window.epms.crudGrid('#linkGrid', {
+        url: '/api/data/userlinks',
+        keyField: 'linkId',
+        entityLabel: 'User Identity Link',
+        endpoint: '/api/v1/crud/AspNetUserLink',
+        exportFileName: 'Identity_User_Links',
+        displayName: function (r) { return r.userId; },
+        defaultData: { scopeLevelStageMax: 7, authorizedOrgPathPrefix: 'ENT/', isDelegationContext: false },
+        fields: function () {
+            return [
+                { name: 'userId', label: 'Identity User', type: 'select', required: true, items: usersLookup.map(function (u) { return { id: u.userId, text: u.email }; }) },
+                { name: 'employeeId', label: 'Employee Profile', type: 'select', items: empsLookup.map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; }) },
+                { name: 'authorizedOrgPathPrefix', label: 'Org Path Prefix', placeholder: 'ENT/' },
+                { name: 'scopeLevelStageMax', label: 'Max Scope Level (1-7)', type: 'number', min: 1, max: 7 },
+                { name: 'isDelegationContext', label: 'Delegation Context', type: 'checkbox' }
+            ];
+        },
+        columns: [
+            { dataField: 'userId', caption: 'User Account', minWidth: 200, calculateDisplayValue: function (r) { var u = usersLookup.find(function (x) { return x.userId === r.userId; }); return u ? u.email : r.userId; } },
+            { dataField: 'employeeId', caption: 'Linked Employee', minWidth: 190, calculateDisplayValue: function (r) { var e = empsLookup.find(function (x) { return x.id === r.employeeId; }); return e ? e.label : (r.employeeId || '—'); } },
+            { dataField: 'authorizedOrgPathPrefix', caption: 'Authorized Org Path', width: 170 },
+            { dataField: 'scopeLevelStageMax', caption: 'Max Stage', width: 100, alignment: 'right' },
+            { dataField: 'isDelegationContext', caption: 'Delegation', dataType: 'boolean', width: 105 }
+        ]
+    });
+
+    window.epms.crudGrid('#grid', {
+        url: '/api/data/IntegrationRegistry',
+        keyField: 'integrationId',
+        entityLabel: 'Identity Feed',
+        endpoint: '/api/v1/crud/IntegrationRegistry',
+        exportFileName: 'Identity_Connectors',
+        defaultData: { isEnabled: true, authScheme: 'OIDC' },
+        fields: [
+            { name: 'systemCode', label: 'System Code', required: true },
+            { name: 'displayName', label: 'Connector Name', required: true },
+            { name: 'baseUrl', label: 'Federation URL', required: true },
+            { name: 'authScheme', label: 'Protocol', type: 'select', items: ['OIDC', 'SAML2', 'SCIM2'].map(function (s) { return { id: s, text: s }; }) },
+            { name: 'isEnabled', label: 'Enabled', type: 'checkbox' }
+        ],
+        columns: [
+            { dataField: 'systemCode', caption: 'System Code', width: 150 },
+            { dataField: 'displayName', caption: 'Connector Name', minWidth: 200 },
+            { dataField: 'baseUrl', caption: 'Endpoint URL', minWidth: 200 },
+            { dataField: 'isEnabled', caption: 'Enabled', dataType: 'boolean', width: 95 },
+            { dataField: 'lastSyncStatus', caption: 'Last Sync', width: 130, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value || 'IDLE')); } },
+            { dataField: 'lastSyncAtUtc', caption: 'Last Sync At', dataType: 'datetime', width: 165 }
+        ]
+    });
+
+    $.getJSON('/api/v1/admin/identity/settings').done(function (d) {
+        $('#vOidc').text(d.oidc && d.oidc.enabled ? 'Available' : 'Disabled');
+        $('#dOidc').text((d.oidc && d.oidc.note) || '—');
+        $('#vSaml').text('IdP Mapped');
+        $('#dSaml').text((d.saml && d.saml.note) || '—');
+        $('#vScim').text((d.scim && d.scim.endpoint) ? d.scim.endpoint : '/scim/v2/Users');
+        $('#dScim').text((d.scim && d.scim.note) || '—');
+    });
+})();
+</script>
+}

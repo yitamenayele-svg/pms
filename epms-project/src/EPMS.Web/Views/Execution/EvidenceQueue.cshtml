@@ -1,0 +1,67 @@
+@{
+    ViewData["Title"] = "Evidence Verification Queue";
+    ViewData["PageTitle"] = "Evidence Verification Queue";
+    ViewData["PageSub"] = "Verify uploaded supporting evidence by re-computing cryptographic SHA-256 file digests and enforcing segregation of duties.";
+    ViewData["ToolbarSlots"] = new[] { "btnVerify", "btnDownload" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="epms-card">
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/evidence', keyField: 'evidenceId', exportFileName: 'Evidence_Queue', filterRow: true,
+        columns: [
+            { dataField: 'originalFileName', caption: 'File Name' },
+            { dataField: 'mimeType', caption: 'MIME Type', width: 145 },
+            { dataField: 'fileSizeBytes', caption: 'Size (Bytes)', width: 115, alignment: 'right', format: '#,##0' },
+            { dataField: 'tamperStatus', caption: 'Integrity Status', width: 135, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'uploadedBy', caption: 'Uploaded By', width: 150 },
+            { dataField: 'uploadedAtUtc', caption: 'Uploaded At', dataType: 'datetime', width: 165, sortOrder: 'desc' },
+            { dataField: 'sha256Hash', caption: 'SHA-256 Digest', width: 180 }
+        ]
+    });
+
+    $('#btnVerify').dxButton({
+        text: 'Verify Selected (Re-Hash)', icon: 'check', type: 'success',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/evidence/' + r.evidenceId + '/verify', {}).done(function (res) {
+                window.epms.toast('Verification result: ' + res.tamperStatus, res.tamperStatus === 'VERIFIED' ? 'success' : 'error');
+                grid.refresh();
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    $('#btnDownload').dxButton({
+        text: 'Download File', icon: 'download', type: 'normal',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
+            location.href = '/api/v1/evidence/' + r.evidenceId + '/download';
+        }
+    });
+
+    $('#btnCustody').dxButton({
+        text: 'View Custody Log', icon: 'info', type: 'normal',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
+            $.getJSON('/api/v1/audit/evidence-custody/' + r.evidenceId).done(function (logs) {
+                window.epms.openDetail('Evidence Custody Log — ' + (r.originalFileName || ''), [
+                    { label: 'File Name', value: r.originalFileName },
+                    { label: 'SHA-256 Digest', value: r.sha256Hash },
+                    { label: 'Tamper Status', html: window.epms.statusBadge(r.tamperStatus) },
+                    { label: 'Custody Events', value: (logs || []).map(function (l) { return l.eventType + ' by ' + l.actorUserId + ' at ' + new Date(l.createdAtUtc).toLocaleString(); }).join(' | ') || 'No custody events' }
+                ]);
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+</script>
+}

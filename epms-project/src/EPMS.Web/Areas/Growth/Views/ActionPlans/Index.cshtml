@@ -1,0 +1,94 @@
+@{
+    ViewData["Title"] = "Action Plans & Deliverables";
+    ViewData["PageTitle"] = "Action Plans & Deliverables";
+    ViewData["PageSub"] = "Manage operational action plans linked to initiatives and KPIs. Plan completion rolls up automatically from individual action items.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fPlan"></div>
+        <div id="btnPlan"></div>
+        <div id="btnItem"></div>
+        <div id="btnItemUpd"></div>
+    </div>
+    <div id="planMeta" style="color:var(--epms-muted);font-size:13px;margin-bottom:10px"></div>
+    <div id="itemGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+    function loadPlans(selectId) {
+        $.getJSON('/api/v1/action-plans').done(function (plans) {
+            var activeId = selectId || (plans && plans.length ? plans[0].actionPlanId : null);
+            $('#fPlan').dxSelectBox({
+                dataSource: plans, displayExpr: 'titleEn', valueExpr: 'actionPlanId', searchEnabled: true,
+                placeholder: 'Select action plan', width: 380, value: activeId,
+                onValueChanged: function (e) { if (e.value) loadItems(e.value); }
+            });
+            if (activeId) loadItems(activeId);
+        });
+    }
+
+    function loadItems(planId) {
+        $.getJSON('/api/v1/action-plans').done(function (plans) {
+            var p = (plans || []).find(function (x) { return x.actionPlanId === planId; });
+            if (p) $('#planMeta').html('<b>' + window.epms.esc(p.titleEn) + '</b> · ' + window.epms.statusBadge(p.status) + ' · Progress: <b>' + p.progressPct + '%</b> · Budget: ' + p.budgetAmount + (p.endDateUtc ? ' · Ends ' + p.endDateUtc.slice(0, 10) : ''));
+        });
+        $.getJSON('/api/v1/action-plans/' + planId + '/items').done(function (items) {
+            $('#itemGrid').dxDataGrid({
+                dataSource: items, showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 15 }, keyExpr: 'itemId',
+                selection: { mode: 'single' },
+                columns: [
+                    { dataField: 'titleEn', caption: 'Action Item' },
+                    { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 120 },
+                    { dataField: 'completionPct', caption: 'Complete %', width: 110, alignment: 'right' },
+                    { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+                    { dataField: 'note', caption: 'Notes' }
+                ]
+            });
+        });
+    }
+
+    function selPlan() { return $('#fPlan').dxSelectBox('instance') ? $('#fPlan').dxSelectBox('instance').option('value') : null; }
+    function selItem() { var g = $('#itemGrid').dxDataGrid('instance'); var s = g ? g.getSelectedRowsData() : []; return s.length ? s[0] : null; }
+
+    $('#btnPlan').dxButton({ text: 'New Plan', icon: 'add', type: 'success', onClick: function () {
+        window.epms.lookupItems('initiatives').done(function (inits) {
+            window.epms.openCrud({ title: 'New Action Plan', url: '/api/v1/action-plans',
+                fields: [ { name: 'titleEn', label: 'Title (EN)', required: true, colSpan: 2 },
+                          { name: 'initiativeId', label: 'Linked Initiative', type: 'select', items: (inits || []).map(function (i) { return { id: i.id, text: i.label }; }) },
+                          { name: 'budgetAmount', label: 'Budget', type: 'number' },
+                          { name: 'startDateUtc', label: 'Start Date', type: 'date' }, { name: 'endDateUtc', label: 'End Date', type: 'date' },
+                          { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 } ],
+                onSaved: function (d) { loadPlans(d && d.actionPlanId); } });
+        });
+    }});
+    $('#btnItem').dxButton({ text: 'Add Item', icon: 'add', onClick: function () {
+        var pid = selPlan(); if (!pid) { window.epms.toast('Select a plan first.', 'warning'); return; }
+        window.epms.lookupItems('employees').done(function (emps) {
+            window.epms.openCrud({ title: 'New Action Item', url: '/api/v1/action-plans/' + pid + '/items',
+                fields: [ { name: 'titleEn', label: 'Title (EN)', required: true, colSpan: 2 },
+                          { name: 'assignedToEmployeeId', label: 'Assignee', type: 'select', items: (emps || []).map(function (e) { return { id: e.id, text: e.label }; }) },
+                          { name: 'dueDateUtc', label: 'Due Date', type: 'date' },
+                          { name: 'completionPct', label: 'Complete %', type: 'number', min: 0, max: 100 },
+                          { name: 'status', label: 'Status', type: 'select', items: ['OPEN','IN_PROGRESS','COMPLETED','BLOCKED'].map(function (s) { return { id: s, text: s }; }) },
+                          { name: 'note', label: 'Notes', type: 'textarea', colSpan: 2 } ],
+                onSaved: function () { loadItems(pid); } });
+        });
+    }});
+    $('#btnItemUpd').dxButton({ text: 'Update Selected Item', icon: 'edit', onClick: function () {
+        var pid = selPlan(), item = selItem();
+        if (!pid || !item) { window.epms.toast('Select a plan and an item row first.', 'warning'); return; }
+        window.epms.openCrud({ title: 'Update Action Item', url: '/api/v1/action-plans/' + pid + '/items/' + item.itemId, method: 'PUT',
+            data: { titleEn: item.titleEn, completionPct: item.completionPct, status: item.status, note: item.note || '', dueDateUtc: item.dueDateUtc, assignedToEmployeeId: item.assignedToEmployeeId },
+            fields: [ { name: 'titleEn', label: 'Title (EN)', required: true, colSpan: 2 }, { name: 'dueDateUtc', label: 'Due Date', type: 'date' },
+                      { name: 'completionPct', label: 'Complete %', type: 'number', min: 0, max: 100 },
+                      { name: 'status', label: 'Status', type: 'select', items: ['OPEN','IN_PROGRESS','COMPLETED','BLOCKED'].map(function (s) { return { id: s, text: s }; }) },
+                      { name: 'note', label: 'Notes', type: 'textarea', colSpan: 2 } ],
+            onSaved: function () { loadItems(pid); } });
+    }});
+    loadPlans();
+</script>
+}

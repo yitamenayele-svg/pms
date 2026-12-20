@@ -1,0 +1,235 @@
+@{
+    ViewData["Title"] = "Talent, Succession & Analytics Hub";
+    ViewData["PageTitle"] = "Talent, Succession & Analytics Hub";
+    ViewData["PageSub"] = "Unified leadership workspace for 9-Box Talent Calibration, Succession Planning, Probation Reviews, and People Analytics & DEI.";
+    ViewData["ToolbarSlots"] = new[] { "fPeriod", "btnLoad" };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Assessed Talent</div><div class="value epms-tabular" id="kNbTotal">—</div><div class="delta">Selected fiscal period</div></div>
+    <div class="kpi-card green"><div class="label">High Potential (Box 7–9)</div><div class="value epms-tabular" id="kNbHighPot">—</div><div class="delta">Leadership pipeline</div></div>
+    <div class="kpi-card"><div class="label">Core &amp; High Perf (Box 5–6)</div><div class="value epms-tabular" id="kNbCore">—</div><div class="delta">Strong contributors</div></div>
+    <div class="kpi-card red"><div class="label">Underperformer (Box 1)</div><div class="value epms-tabular" id="kNbLow">—</div><div class="delta">Needs coaching / PIP</div></div>
+</div>
+
+<div class="epms-card">
+    <div id="talentHubTabs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var qsTab = (new URLSearchParams(location.search).get('tab') || '').toLowerCase();
+    var initialIndex = qsTab === 'succession' ? 1 : qsTab === 'probation' ? 2 : qsTab === 'analytics' ? 3 : 0;
+
+    var labels = { 1: 'Underperformer', 2: 'Steady Contributor', 3: 'Expert', 4: 'Question Mark', 5: 'Core Talent', 6: 'High Performer', 7: 'Enigma', 8: 'Emerging Leader', 9: 'Future Leader' };
+    var cellColors = { 9: '#16a34a', 8: '#2e8b74', 6: '#e8a33d', 5: '#18794e', 3: '#175cd3', 2: '#58697a', 1: '#b42318', 4: '#d97706', 7: '#6b4fbb' };
+    var empMap = {}, empItems = [], periodItems = [];
+    var succGrid = null, probGrid = null, attrGrid = null;
+
+    var periodBox = $('#fPeriod').dxSelectBox({
+        dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 250, placeholder: 'Select Fiscal Period', searchEnabled: true,
+        onValueChanged: function (e) { if (e.value) loadBoard(e.value); }
+    }).dxSelectBox('instance');
+
+    function empName(id) { return id ? (empMap[id] || String(id).slice(0, 8) + '…') : '—'; }
+
+    function openBoxEmployees(b, row) {
+        var ids = (row && row.employees) || [];
+        window.epms.openDetail('Box ' + b + ' — ' + labels[b], function (el) {
+            $('<div class="epms-callout" style="margin-bottom:12px">').text((row ? row.count : 0) + ' employee(s) placed in ' + labels[b] + '.').appendTo(el);
+            if (!ids.length) { $('<div class="epms-empty">').text('No employees placed in this talent tier for the selected period.').appendTo(el); return; }
+            var data = ids.map(function (id, idx) { return { num: idx + 1, employeeId: id, name: empName(id) }; });
+            $('<div>').appendTo(el).dxDataGrid({
+                dataSource: data, keyExpr: 'employeeId', showBorders: true, paging: { pageSize: 10 },
+                columns: [{ dataField: 'num', caption: '#', width: 55, alignment: 'center' }, { dataField: 'name', caption: 'Employee' }]
+            });
+        }, 540);
+    }
+
+    function loadBoard(pid) {
+        if (!pid) return;
+        $.getJSON('/api/v1/talent/nine-box?periodId=' + encodeURIComponent(pid)).done(function (rows) {
+            var byBox = {}, total = 0, highPot = 0, core = 0, low = 0;
+            (rows || []).forEach(function (r) {
+                byBox[r.box] = r;
+                total += r.count || 0;
+                if (r.box >= 7) highPot += r.count || 0;
+                if (r.box === 5 || r.box === 6) core += r.count || 0;
+                if (r.box === 1) low += r.count || 0;
+            });
+            $('#kNbTotal').text(total);
+            $('#kNbHighPot').text(highPot);
+            $('#kNbCore').text(core);
+            $('#kNbLow').text(low);
+
+            var board = $('#hubNineBoxBoard');
+            if (!board.length) return;
+            board.empty();
+            [7, 8, 9, 4, 5, 6, 1, 2, 3].forEach(function (b) {
+                var r = byBox[b];
+                var count = r ? r.count : 0;
+                var cell = $('<div tabindex="0" role="button" class="epms-ninebox-cell">').css({ borderColor: cellColors[b] });
+                cell.append($('<div style="font-weight:700;font-size:13.5px">').css('color', cellColors[b]).text('Box ' + b + ' · ' + labels[b]));
+                cell.append($('<div class="epms-tabular" style="font-size:21px;font-weight:700;margin:6px 0">').text(count + ' employee' + (count === 1 ? '' : 's')));
+                if (r && r.employees && r.employees.length) {
+                    var preview = r.employees.slice(0, 2).map(empName).join(', ') + (r.count > 2 ? ' +' + (r.count - 2) + ' more' : '');
+                    cell.append($('<div style="font-size:12px;color:var(--epms-muted)">').text(preview));
+                } else {
+                    cell.append($('<div style="font-size:12px;color:var(--epms-muted)">').text('No placements yet'));
+                }
+                cell.on('click', function () { openBoxEmployees(b, r); });
+                board.append(cell);
+            });
+        });
+    }
+
+    $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('periods')).done(function (eRes, pRes) {
+        (eRes[0] || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+        empItems = (eRes[0] || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+        periodItems = (pRes[0] || []).map(function (p) { return { id: p.id, text: (p.code ? p.code + ' — ' : '') + p.label }; });
+
+        var periods = pRes[0] || [];
+        periodBox.option('dataSource', periods);
+
+        window.epms.tabs('#talentHubTabs', [
+            {
+                title: '9-Box Talent Grid',
+                icon: 'grid',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'New Talent Review', icon: 'add', type: 'success',
+                        onClick: function () {
+                            window.epms.openCrud({
+                                title: 'Record 9-Box Talent Review', url: '/api/v1/talent/reviews',
+                                data: { periodId: periodBox.option('value'), performanceScore: 85, potentialScore: 75, riskOfLoss: 'LOW' },
+                                fields: [
+                                    { name: 'employeeId', label: 'Employee', type: 'select', required: true, items: empItems },
+                                    { name: 'periodId', label: 'Fiscal Period', type: 'select', required: true, items: periodItems },
+                                    { name: 'performanceScore', label: 'Performance Score (0–115)', type: 'number', min: 0, max: 115, required: true },
+                                    { name: 'potentialScore', label: 'Potential Score (0–100)', type: 'number', min: 0, max: 100, required: true },
+                                    { name: 'riskOfLoss', label: 'Retention Risk', type: 'select', items: ['LOW', 'MEDIUM', 'HIGH'].map(function (s) { return { id: s, text: s }; }) },
+                                    { name: 'notes', label: 'Calibration Notes', type: 'textarea', colSpan: 2 }
+                                ],
+                                onSaved: function () { loadBoard(periodBox.option('value')); }
+                            });
+                        }
+                    });
+                    $('<div id="hubNineBoxBoard" class="epms-ninebox-grid">').appendTo(el);
+                    $('<div class="epms-ninebox-axis"><span>&larr; Lower Performance (&lt;70)</span><span>Moderate (70–89)</span><span>High (&ge;90) &rarr;</span></div>').appendTo(el);
+                }
+            },
+            {
+                title: 'Succession Planning',
+                icon: 'user',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'Add Successor', icon: 'add', type: 'success',
+                        onClick: function () {
+                            window.epms.openCrud({
+                                title: 'Add Succession Bench Candidate', url: '/api/v1/talent/succession',
+                                data: { readiness: 'READY_1_2Y' },
+                                fields: [
+                                    { name: 'successorEmployeeId', label: 'Candidate', type: 'select', required: true, items: empItems },
+                                    { name: 'readiness', label: 'Readiness', type: 'select', required: true, items: ['READY_NOW', 'READY_1_2Y', 'READY_3_PLUS'].map(function (s) { return { id: s, text: s }; }) },
+                                    { name: 'notes', label: 'Development Notes', type: 'textarea', colSpan: 2 }
+                                ],
+                                onSaved: function () { if (succGrid) succGrid.refresh(); }
+                            });
+                        }
+                    });
+                    $('<div id="hubSuccessionGrid">').appendTo(el);
+                    succGrid = window.epms.grid('#hubSuccessionGrid', {
+                        url: '/api/data/SuccessionPlan',
+                        keyField: 'planId',
+                        exportFileName: 'EPMS_Succession',
+                        columns: [
+                            { dataField: 'positionId', caption: 'Position ID', width: 200 },
+                            { dataField: 'successorEmployeeId', caption: 'Successor', minWidth: 200, calculateDisplayValue: function (r) { return empName(r.successorEmployeeId); } },
+                            { dataField: 'readiness', caption: 'Readiness', width: 140, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                            { dataField: 'notes', caption: 'Notes', minWidth: 180 }
+                        ]
+                    });
+                }
+            },
+            {
+                title: 'Probation Reviews',
+                icon: 'event',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'Generate Due Reviews', icon: 'runner', type: 'default',
+                        onClick: function () {
+                            window.epms.postJson('/api/v1/probation/generate', {})
+                                .done(function (d) { window.epms.toast('Generated ' + ((d && d.created) || 0) + ' review(s).'); if (probGrid) probGrid.refresh(); })
+                                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        }
+                    });
+                    $('<div id="hubProbationGrid">').appendTo(el);
+                    probGrid = window.epms.grid('#hubProbationGrid', {
+                        url: '/api/data/ProbationReview',
+                        keyField: 'reviewId',
+                        exportFileName: 'EPMS_Probation',
+                        columns: [
+                            { dataField: 'employeeId', caption: 'Employee', minWidth: 200, calculateDisplayValue: function (r) { return empName(r.employeeId); } },
+                            { dataField: 'milestone', caption: 'Milestone', width: 120 },
+                            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                            { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'datetime', width: 155 }
+                        ]
+                    });
+                }
+            },
+            {
+                title: 'People Analytics & DEI',
+                icon: 'chart',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'Run Attrition Model', icon: 'runner', type: 'success',
+                        onClick: function () {
+                            window.epms.postJson('/api/v1/analytics/attrition/run', {})
+                                .done(function () { window.epms.toast('Attrition predictions refreshed.'); if (attrGrid) attrGrid.refresh(); })
+                                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        }
+                    });
+                    $('<div id="hubDeiBox" class="epms-callout" style="margin-bottom:10px">').text('Loading DEI & equity indicators...').appendTo(el);
+                    $.getJSON('/api/v1/analytics/dei').done(function (dei) {
+                        $('#hubDeiBox').text('DEI Summary: ' + JSON.stringify(dei));
+                    }).fail(function () { $('#hubDeiBox').text('DEI metrics restricted or not yet computed.'); });
+                    $('<div id="hubAttritionGrid">').appendTo(el);
+                    attrGrid = window.epms.grid('#hubAttritionGrid', {
+                        url: '/api/data/AttritionPrediction',
+                        keyField: 'predictionId',
+                        exportFileName: 'EPMS_Attrition_Predictions',
+                        columns: [
+                            { dataField: 'employeeId', caption: 'Employee', minWidth: 200, calculateDisplayValue: function (r) { return empName(r.employeeId); } },
+                            { dataField: 'riskScorePct', caption: 'Risk Score %', width: 125, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(100 - Number(i.value || 0))); } },
+                            { dataField: 'riskBand', caption: 'Band', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                            { dataField: 'computedAtUtc', caption: 'Computed', dataType: 'datetime', width: 160, sortOrder: 'desc' }
+                        ]
+                    });
+                }
+            }
+        ], { selectedIndex: initialIndex });
+
+        if (periods.length) {
+            periodBox.option('value', periods[0].id);
+            loadBoard(periods[0].id);
+        }
+    });
+
+    $('#btnLoad').dxButton({
+        text: 'Refresh Matrix', icon: 'refresh', type: 'default',
+        onClick: function () {
+            var pid = periodBox.option('value');
+            if (!pid) { window.epms.toast('Select a fiscal period first.', 'warning'); return; }
+            loadBoard(pid);
+        }
+    });
+})();
+</script>
+}

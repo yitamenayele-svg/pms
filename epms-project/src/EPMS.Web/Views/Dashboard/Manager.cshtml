@@ -1,0 +1,106 @@
+@{
+    ViewData["Title"] = "Manager Dashboard";
+    ViewData["PageTitle"] = "Manager Operations Dashboard";
+    ViewData["PageSub"] = "Team task velocity, department unit comparison, pending evidence approvals, and direct-report check-in oversight.";
+    ViewData["ToolbarSlots"] = new[] { "fCycle", "btnEvidence", "btnActuals", "btnTeamCheckIns" };
+    ViewData["Kpis"] = new (string, string, string, string, string)[]
+    {
+        ("kEmp", "Employees in Scope", "", "Active personnel scope", ""),
+        ("kTop", "Top Unit Score", "", "Latest unit snapshot", "green"),
+        ("kUnits", "Units Scored", "", "Consolidated units", "amber"),
+        ("kTeamChecks", "Team Check-Ins", "", "Direct reports updates", "blue")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>Department Score Comparison</h3></div>
+        <div id="deptChart"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>Direct Reports Check-Ins</h3></div>
+        <div id="teamCheckInsGrid"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Team Operational Tasks</h3>
+        <a href="/Execution/Tasks" style="font-size:12.5px;color:var(--epms-teal);font-weight:600;text-decoration:none">Manage Tasks &rarr;</a>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var cycleId = null;
+
+    function loadSummary() {
+        var q = cycleId ? '?cycleId=' + encodeURIComponent(cycleId) : '';
+        $.getJSON('/api/v1/dashboards/executive' + q).done(function (d) {
+            $('#kEmp').text(d.totalEmployees || 0);
+            $('#kUnits').text((d.topUnits || []).length);
+            if ((d.topUnits || []).length) {
+                $('#kTop').text(d.topUnits[0].finalScore.toFixed(2) + '%');
+            } else {
+                $('#kTop').text('—');
+            }
+        });
+        $.getJSON('/api/v1/dashboards/executive/summary' + q).done(function (d) {
+            window.epms.chart('#deptChart', {
+                dataSource: (d.departmentPerformance || []).slice(0, 12), height: 270,
+                commonSeriesSettings: { argumentField: 'department', type: 'bar', color: '#16a34a' },
+                series: [{ valueField: 'avgScore', name: 'Unit Score %' }],
+                argumentAxis: { label: { rotationAngle: -20, overlappingBehavior: 'rotate' } },
+                valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
+                legend: { visible: false }
+            });
+        });
+    }
+
+    $.getJSON('/api/v1/checkins/team?pageSize=20').done(function (rows) {
+        var list = Array.isArray(rows) ? rows : [];
+        $('#kTeamChecks').text(list.length);
+        $('#teamCheckInsGrid').dxDataGrid({
+            dataSource: list, keyExpr: 'checkInId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+            columns: [
+                { dataField: 'employeeId', caption: 'Employee ID', width: 160 },
+                { dataField: 'accomplishments', caption: 'Accomplishments' },
+                { dataField: 'blockers', caption: 'Blockers' },
+                { dataField: 'energyScore', caption: 'Energy', width: 75, alignment: 'right' }
+            ]
+        });
+    });
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        cycleId = cycles && cycles.length ? cycles[0].id : null;
+        $('#fCycle').dxSelectBox({
+            dataSource: cycles || [], valueExpr: 'id', displayExpr: 'label', value: cycleId, width: 190,
+            onValueChanged: function (e) { cycleId = e.value; loadSummary(); }
+        });
+        loadSummary();
+    });
+
+    window.epms.grid('#grid', {
+        url: '/api/data/tasks', keyField: 'taskId', exportFileName: 'Team_Tasks', filterRow: true,
+        columns: [
+            { dataField: 'title', caption: 'Deliverable' },
+            { dataField: 'priority', caption: 'Priority', width: 100, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 115 },
+            { dataField: 'isUnplanned', caption: 'Ad-Hoc', dataType: 'boolean', width: 85 }
+        ]
+    });
+
+    window.epms.bindButtons([
+        { id: 'btnEvidence', text: 'Verify Evidence', icon: 'check', type: 'default', href: '/Execution/EvidenceQueue' },
+        { id: 'btnActuals', text: 'Unit Actuals', icon: 'edit', href: '/Execution/Actuals' },
+        { id: 'btnTeamCheckIns', text: '1:1 Check-Ins', icon: 'comment', href: '/Growth/CheckIns' }
+    ]);
+})();
+</script>
+}

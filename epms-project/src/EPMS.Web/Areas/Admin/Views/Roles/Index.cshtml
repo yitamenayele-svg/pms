@@ -1,0 +1,1041 @@
+@{
+    ViewData["Title"] = "Roles, Permissions & Access Control";
+    ViewData["PageTitle"] = "Roles, Permissions & Access Control Matrices";
+    ViewData["PageSub"] = "Enterprise RBAC workbench: scope-tiered Role × Permission matrix, Separation of Duties (SoD) conflict analysis, Effective Access simulator, Role Diff comparison, Org RLS scoping, and Field-Level security matrices.";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("kRoles", "Enterprise Roles", "kRolesSub", "Built-in & custom", "mint"),
+        ("kPerms", "Permission Catalog", "kPermsSub", "Across modules", "blue"),
+        ("kGrants", "Scoped Grants", "kGrantsSub", "Matrix bindings", "aqua"),
+        ("kSod", "SoD Conflicts", "kSodSub", "Toxic-pair scan", "amber"),
+        ("kPolicies", "RLS & Field Guards", "kPoliciesSub", "Row & column rules", "lavender")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div id="rbacTabs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var rolesData = [], permissionsData = [], rolePermissionsData = [], usersData = [], roleScopesData = [], rlsData = [], fieldPoliciesData = [], alertRulesData = [];
+    var unitsLookup = [], employeesLookup = [];
+    var selectedRole = null, dirtyRoles = {};
+    var roleGridInst, userGridInst, scopeCrud, rlsCrud, fieldCrud, alertCrud;
+
+    var SCOPE_TIERS = ['GLOBAL', 'ORG_SUBTREE', 'OWN_UNIT', 'SELF_ONLY'];
+
+    // Enterprise Separation-of-Duties (SoD) toxic permission pair rules matched to SeedData permission codes
+    var SOD_RULES = [
+        {
+            id: 'SOD-01',
+            name: 'Self-Approval of Performance Actuals',
+            permA: 'actuals.enter',
+            permB: 'evidence.verify',
+            severity: 'HIGH',
+            rationale: 'Submitters of KPI actuals should not verify their own supporting evidence unless explicitly scoped to subordinate teams.'
+        },
+        {
+            id: 'SOD-02',
+            name: 'Plan Design vs. Snapshot Finalization',
+            permA: 'planning.configure',
+            permB: 'scoring.finalize',
+            severity: 'HIGH',
+            rationale: 'Plan architects modifying KPI weights/targets should be segregated from period lock and finalization authority.'
+        },
+        {
+            id: 'SOD-03',
+            name: 'Compensation Authority vs. Score Calibration',
+            permA: 'compensation.manage',
+            permB: 'calibration.moderate',
+            severity: 'CRITICAL',
+            rationale: 'Prevent simultaneous moderation of performance ratings and payout matrix allocations.'
+        },
+        {
+            id: 'SOD-04',
+            name: 'RBAC Administration vs. Audit Sign-Off',
+            permA: 'roles.manage',
+            permB: 'audit.view',
+            severity: 'CRITICAL',
+            rationale: 'Security administrators who assign privileges should have independent audit oversight.'
+        },
+        {
+            id: 'SOD-05',
+            name: 'Cascade Weight Override vs. Period Close',
+            permA: 'cascading.allocate',
+            permB: 'scoring.finalize',
+            severity: 'MODERATE',
+            rationale: 'Weight reallocation and final scorecard snapshot sealing require dual-control.'
+        },
+        {
+            id: 'SOD-06',
+            name: 'Data Submission vs. Score Restatement',
+            permA: 'actuals.enter',
+            permB: 'calibration.moderate',
+            severity: 'HIGH',
+            rationale: 'Operational data reporters must not unilaterally approve post-close score restatements.'
+        }
+    ];
+
+    var ROLE_PRESETS = {
+        'READ_ONLY': ['org.view', 'planning.view', 'reports.export'],
+        'BRANCH_LEAD': ['org.view', 'planning.view', 'cascading.allocate', 'actuals.enter', 'evidence.verify', 'people.manage', 'reports.export'],
+        'AUDITOR': ['org.view', 'planning.view', 'evidence.verify', 'reports.export', 'audit.view'],
+        'FULL_GOVERNANCE': null
+    };
+
+    function getGrant(roleName, permCode) {
+        return rolePermissionsData.find(function (rp) {
+            return String(rp.roleName).toLowerCase() === String(roleName).toLowerCase()
+                && String(rp.permissionCode).toLowerCase() === String(permCode).toLowerCase();
+        }) || null;
+    }
+
+    function setGrant(roleName, permCode, enabled, scopeType) {
+        var idx = rolePermissionsData.findIndex(function (rp) {
+            return String(rp.roleName).toLowerCase() === String(roleName).toLowerCase()
+                && String(rp.permissionCode).toLowerCase() === String(permCode).toLowerCase();
+        });
+        var nextScope = scopeType || 'GLOBAL';
+        var scopeVal = nextScope === 'GLOBAL' ? '*' : (nextScope === 'SELF_ONLY' ? 'SELF' : 'ASSIGNED_UNIT');
+        if (enabled) {
+            if (idx < 0) {
+                rolePermissionsData.push({ roleName: roleName, permissionCode: permCode, scopeType: nextScope, scopeValue: scopeVal });
+            } else {
+                rolePermissionsData[idx].scopeType = nextScope;
+                rolePermissionsData[idx].scopeValue = scopeVal;
+            }
+        } else if (idx >= 0) {
+            rolePermissionsData.splice(idx, 1);
+        }
+        dirtyRoles[roleName] = true;
+        updateMatrixSaveState();
+    }
+
+    function computeRoleSodConflicts() {
+        var hits = [];
+        rolesData.forEach(function (r) {
+            if (String(r.name).toLowerCase() === 'systemadmin') return;
+            var granted = rolePermissionsData
+                .filter(function (rp) { return String(rp.roleName).toLowerCase() === String(r.name).toLowerCase(); })
+                .map(function (rp) { return String(rp.permissionCode).toLowerCase(); });
+            SOD_RULES.forEach(function (rule) {
+                if (granted.indexOf(rule.permA) > -1 && granted.indexOf(rule.permB) > -1) {
+                    hits.push({
+                        targetType: 'Role',
+                        targetName: r.name,
+                        ruleId: rule.id,
+                        ruleName: rule.name,
+                        pair: rule.permA + ' + ' + rule.permB,
+                        severity: rule.severity,
+                        rationale: rule.rationale,
+                        permB: rule.permB
+                    });
+                }
+            });
+        });
+        usersData.forEach(function (u) {
+            var rList = u.roles || [];
+            if (rList.some(function (rn) { return rn.toLowerCase() === 'systemadmin'; })) return;
+            var unionPerms = {};
+            rList.forEach(function (rn) {
+                rolePermissionsData.forEach(function (rp) {
+                    if (String(rp.roleName).toLowerCase() === String(rn).toLowerCase()) {
+                        unionPerms[String(rp.permissionCode).toLowerCase()] = true;
+                    }
+                });
+            });
+            SOD_RULES.forEach(function (rule) {
+                if (unionPerms[rule.permA] && unionPerms[rule.permB]) {
+                    var singleRoleHit = hits.some(function (h) {
+                        return h.targetType === 'Role' && h.ruleId === rule.id && rList.indexOf(h.targetName) > -1;
+                    });
+                    if (!singleRoleHit) {
+                        hits.push({
+                            targetType: 'Multi-Role User',
+                            targetName: u.email + ' (' + rList.join(', ') + ')',
+                            ruleId: rule.id,
+                            ruleName: rule.name,
+                            pair: rule.permA + ' + ' + rule.permB,
+                            severity: rule.severity,
+                            rationale: rule.rationale,
+                            permB: rule.permB
+                        });
+                    }
+                }
+            });
+        });
+        return hits;
+    }
+
+    function updateKpis() {
+        $('#kRoles').text(rolesData.length);
+        var customCount = rolesData.filter(function (r) { return !r.isSystemRole; }).length;
+        $('#kRolesSub').text(customCount + ' custom · ' + (rolesData.length - customCount) + ' system');
+        $('#kPerms').text(permissionsData.length);
+        $('#kGrants').text(rolePermissionsData.length);
+        var scopedCount = rolePermissionsData.filter(function (g) { return g.scopeType && g.scopeType !== 'GLOBAL'; }).length;
+        $('#kGrantsSub').text(scopedCount + ' org-scoped · ' + (rolePermissionsData.length - scopedCount) + ' global');
+        var sodHits = computeRoleSodConflicts();
+        $('#kSod').text(sodHits.length);
+        $('#kSodSub').text(sodHits.length ? sodHits.filter(function (x) { return x.severity === 'CRITICAL'; }).length + ' critical conflict(s)' : 'Zero toxic combinations');
+        $('#kPolicies').text(rlsData.length + fieldPoliciesData.length + roleScopesData.length);
+        $('#kPoliciesSub').text(fieldPoliciesData.length + ' field · ' + (rlsData.length + roleScopesData.length) + ' org RLS');
+    }
+
+    function refreshAll() {
+        return $.when(
+            $.getJSON('/api/v1/admin/roles'),
+            $.getJSON('/api/v1/admin/roles/matrix'),
+            $.getJSON('/api/v1/admin/users'),
+            $.getJSON('/api/v1/v4/user-org-access'),
+            $.getJSON('/api/v1/admin/field-policies'),
+            $.getJSON('/api/v1/v4/alert-rules'),
+            window.epms.lookupItems('units'),
+            window.epms.lookupItems('employees')
+        ).done(function (rRes, mRes, uRes, rlsRes, fpRes, arRes, unitRes, empRes) {
+            rolesData = rRes[0] || [];
+            var m = mRes[0] || {};
+            permissionsData = m.permissions || [];
+            rolePermissionsData = m.rolePermissions || [];
+            roleScopesData = m.assignments || [];
+            usersData = uRes[0] || [];
+            rlsData = rlsRes[0] || [];
+            fieldPoliciesData = fpRes[0] || [];
+            alertRulesData = arRes[0] || [];
+            unitsLookup = unitRes[0] || [];
+            employeesLookup = empRes[0] || [];
+            dirtyRoles = {};
+            updateKpis();
+
+            if (roleGridInst) roleGridInst.option('dataSource', rolesData);
+            if (!selectedRole && rolesData.length) selectedRole = rolesData[0];
+            else if (selectedRole) selectedRole = rolesData.find(function (x) { return x.name === selectedRole.name; }) || rolesData[0] || null;
+
+            renderRoleDetail();
+            renderRoleDiff();
+            renderMatrixTable();
+            renderSodAndSimulator();
+            renderFieldMatrix();
+
+            if (userGridInst) userGridInst.option('dataSource', usersData);
+            if (scopeCrud && scopeCrud.grid) scopeCrud.grid.option('dataSource', roleScopesData);
+            if (rlsCrud && rlsCrud.grid) rlsCrud.grid.option('dataSource', rlsData);
+            if (fieldCrud && fieldCrud.grid) fieldCrud.grid.option('dataSource', fieldPoliciesData);
+            if (alertCrud && alertCrud.grid) alertCrud.grid.option('dataSource', alertRulesData);
+        }).fail(function (xhr) {
+            window.epms.toast('Failed to load RBAC data: ' + window.epms.apiError(xhr), 'error');
+        });
+    }
+
+    function updateMatrixSaveState() {
+        var dirtyList = Object.keys(dirtyRoles).filter(function (k) { return dirtyRoles[k]; });
+        var el = $('#matrixDirtyNote');
+        if (!el.length) return;
+        if (dirtyList.length) {
+            el.html('<span class="badge amber">Pending Save: ' + window.epms.esc(dirtyList.join(', ')) + '</span>');
+        } else {
+            el.html('<span class="badge green">Synchronized with database</span>');
+        }
+        updateKpis();
+        renderSodAndSimulator();
+    }
+
+    function saveDirtyGrants() {
+        var dirtyList = Object.keys(dirtyRoles).filter(function (k) { return dirtyRoles[k]; });
+        if (!dirtyList.length) { window.epms.toast('No unsaved permission changes.', 'info'); return; }
+        var chain = $.Deferred().resolve();
+        dirtyList.forEach(function (roleName) {
+            chain = chain.then(function () {
+                var grants = rolePermissionsData
+                    .filter(function (rp) { return String(rp.roleName).toLowerCase() === String(roleName).toLowerCase(); })
+                    .map(function (rp) { return { permissionCode: rp.permissionCode, scopeType: rp.scopeType || 'GLOBAL', scopeValue: rp.scopeValue || '*' }; });
+                return window.epms.putJson('/api/v1/admin/roles/' + encodeURIComponent(roleName) + '/permissions', { grants: grants });
+            });
+        });
+        chain.done(function () {
+            window.epms.toast('Saved scoped permission matrix for ' + dirtyList.length + ' role(s).');
+            refreshAll();
+        }).fail(function (xhr) {
+            window.epms.toast('Save failed: ' + window.epms.apiError(xhr), 'error');
+        });
+    }
+
+    function renderRoleDetail() {
+        var host = $('#roleDetailPanel');
+        if (!host.length) return;
+        host.empty();
+        if (!selectedRole) {
+            $('<div class="epms-empty">').text('Select a role on the left to inspect its members, scopes, and granted capabilities.').appendTo(host);
+            return;
+        }
+        var header = $('<div class="epms-card-header">').appendTo(host);
+        header.append($('<h3>').text(selectedRole.name));
+        header.append(selectedRole.isSystemRole ? '<span class="badge blue">SYSTEM ROLE</span>' : '<span class="badge green">CUSTOM ROLE</span>');
+
+        var kv = $('<div class="epms-kv-summary">').appendTo(host);
+        [
+            { l: 'Assigned Users', v: selectedRole.userCount },
+            { l: 'Granted Permissions', v: selectedRole.permissionCount },
+            { l: 'Org Scope Rules', v: selectedRole.scopeCount },
+            { l: 'Field Policies', v: fieldPoliciesData.filter(function (f) { return f.roleName === selectedRole.name; }).length }
+        ].forEach(function (x) {
+            kv.append($('<div class="epms-kv-box">').append($('<div class="lbl">').text(x.l)).append($('<div class="val">').text(x.v)));
+        });
+
+        var grantedCodes = rolePermissionsData.filter(function (rp) { return rp.roleName === selectedRole.name; });
+        host.append($('<div style="font-weight:700;font-size:12px;margin-bottom:8px;color:var(--epms-muted);text-transform:uppercase;letter-spacing:.04em">').text('Granted Capabilities & Data Scope (' + grantedCodes.length + ')'));
+        if (!grantedCodes.length) {
+            $('<div class="epms-empty">').text('No granular permissions granted yet. Configure them in the Permission Matrix tab.').appendTo(host);
+        } else {
+            var list = $('<div style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto">').appendTo(host);
+            grantedCodes.forEach(function (g) {
+                var p = permissionsData.find(function (x) { return x.permissionCode === g.permissionCode; });
+                var row = $('<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid var(--epms-border);border-radius:8px;background:var(--epms-surface)">').appendTo(list);
+                var left = $('<div>').appendTo(row);
+                left.append($('<div style="font-weight:600;font-size:12.5px">').text(p ? p.nameEn : g.permissionCode));
+                left.append($('<div style="font-size:11px;color:var(--epms-muted)">').text(g.permissionCode + ' · ' + (p ? p.module : 'Custom')));
+                row.append($('<span class="badge grey">').text(g.scopeType || 'GLOBAL'));
+            });
+        }
+    }
+
+    function renderRoleDiff() {
+        var host = $('#roleDiffContainer');
+        if (!host.length || rolesData.length < 2) return;
+        var aSel = $('#diffRoleA').dxSelectBox('instance');
+        var bSel = $('#diffRoleB').dxSelectBox('instance');
+        if (!aSel || !bSel) return;
+        if (!aSel.option('items') || !aSel.option('items').length) {
+            var items = rolesData.map(function (r) { return r.name; });
+            aSel.option({ items: items, value: items[0] });
+            bSel.option({ items: items, value: items[1] || items[0] });
+        }
+        var roleA = aSel.option('value');
+        var roleB = bSel.option('value');
+        host.empty();
+        if (!roleA || !roleB) return;
+
+        var mapA = {}, mapB = {};
+        rolePermissionsData.forEach(function (rp) {
+            if (rp.roleName === roleA) mapA[rp.permissionCode] = rp.scopeType || 'GLOBAL';
+            if (rp.roleName === roleB) mapB[rp.permissionCode] = rp.scopeType || 'GLOBAL';
+        });
+
+        var onlyA = [], both = [], onlyB = [];
+        permissionsData.forEach(function (p) {
+            var inA = mapA[p.permissionCode];
+            var inB = mapB[p.permissionCode];
+            if (inA && inB) both.push({ perm: p, scopeA: inA, scopeB: inB });
+            else if (inA) onlyA.push({ perm: p, scope: inA });
+            else if (inB) onlyB.push({ perm: p, scope: inB });
+        });
+
+        var grid = $('<div class="epms-diff-grid">').appendTo(host);
+        function buildCol(title, list, mode) {
+            var col = $('<div class="epms-diff-col">').appendTo(grid);
+            col.append($('<h4>').text(title + ' (' + list.length + ')'));
+            if (!list.length) { col.append($('<div class="epms-muted" style="font-size:12px">').text('None')); return; }
+            list.forEach(function (entry) {
+                var line = $('<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--epms-border);font-size:12px">').appendTo(col);
+                var left = $('<div>').append($('<div style="font-weight:600">').text(entry.perm.nameEn)).append($('<div style="font-size:10.5px;color:var(--epms-muted)">').text(entry.perm.permissionCode));
+                line.append(left);
+                if (mode === 'both') {
+                    var txt = entry.scopeA === entry.scopeB ? entry.scopeA : (entry.scopeA + ' vs ' + entry.scopeB);
+                    line.append($('<span class="badge ' + (entry.scopeA === entry.scopeB ? 'green' : 'amber') + '">').text(txt));
+                } else {
+                    line.append($('<span class="badge ' + (mode === 'a' ? 'blue' : 'grey') + '">').text(entry.scope));
+                }
+            });
+        }
+        buildCol('Only in ' + roleA, onlyA, 'a');
+        buildCol('Shared by Both', both, 'both');
+        buildCol('Only in ' + roleB, onlyB, 'b');
+    }
+
+    function renderMatrixTable() {
+        var host = $('#permMatrixContainer');
+        if (!host.length) return;
+        host.empty();
+        var filterMod = ($('#fMatrixModule').length && $('#fMatrixModule').dxSelectBox('instance')) ? $('#fMatrixModule').dxSelectBox('instance').option('value') : 'ALL';
+        var q = ($('#fMatrixSearch').length && $('#fMatrixSearch').dxTextBox('instance')) ? String($('#fMatrixSearch').dxTextBox('instance').option('value') || '').trim().toLowerCase() : '';
+
+        var filtered = permissionsData.filter(function (p) {
+            if (filterMod && filterMod !== 'ALL' && p.module !== filterMod) return false;
+            if (q && String(p.permissionCode).toLowerCase().indexOf(q) < 0 && String(p.nameEn || '').toLowerCase().indexOf(q) < 0) return false;
+            return true;
+        });
+        if (!filtered.length) {
+            $('<div class="epms-empty">').text('No permissions match the active module/search filter.').appendTo(host);
+            return;
+        }
+
+        var table = $('<table class="epms-perm-matrix">').appendTo(host);
+        var thead = $('<thead>').appendTo(table);
+        var hrow = $('<tr>').appendTo(thead);
+        hrow.append($('<th>').text('Permission / Capability & Risk Tier'));
+        rolesData.forEach(function (r) {
+            var th = $('<th>').appendTo(hrow);
+            th.append($('<div>').text(r.name));
+            var count = rolePermissionsData.filter(function (rp) { return rp.roleName === r.name; }).length;
+            th.append($('<div style="font-size:10px;font-weight:500;opacity:.75">').text((r.isSystemRole ? 'System' : 'Custom') + ' · ' + count));
+            var bulkBtn = $('<button type="button" class="epms-col-bulk-btn" title="Toggle all visible permissions for ' + r.name + '">Toggle Col</button>').appendTo(th);
+            bulkBtn.on('click', function () {
+                var allGranted = filtered.every(function (p) { return !!getGrant(r.name, p.permissionCode); });
+                var defaultScope = (r.name === 'BranchManager' || r.name === 'Manager') ? 'ORG_SUBTREE' : 'GLOBAL';
+                filtered.forEach(function (p) {
+                    if (r.name === 'SystemAdmin' && p.permissionCode === 'roles.manage' && allGranted) return;
+                    setGrant(r.name, p.permissionCode, !allGranted, defaultScope);
+                });
+                renderMatrixTable();
+            });
+        });
+
+        var tbody = $('<tbody>').appendTo(table);
+        var byMod = {};
+        filtered.forEach(function (p) {
+            var mod = p.module || 'General';
+            (byMod[mod] = byMod[mod] || []).push(p);
+        });
+
+        Object.keys(byMod).forEach(function (mod) {
+            var modRow = $('<tr class="epms-perm-module-row">').appendTo(tbody);
+            var modCell = $('<td colspan="' + (rolesData.length + 1) + '">').appendTo(modRow);
+            modCell.append($('<span>').text(mod + ' (' + byMod[mod].length + ')'));
+
+            byMod[mod].forEach(function (p) {
+                var tr = $('<tr>').appendTo(tbody);
+                var infoCell = $('<td>').appendTo(tr);
+                var topLine = $('<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">').appendTo(infoCell);
+                topLine.append($('<span style="font-weight:600">').text(p.nameEn || p.permissionCode));
+                topLine.append(window.epms.statusBadge(p.dataClassification || 'INTERNAL'));
+                infoCell.append($('<div style="font-size:11px;color:var(--epms-muted);margin-top:2px">').html('<code>' + window.epms.esc(p.permissionCode) + '</code>' + (p.description ? ' — ' + window.epms.esc(p.description) : '')));
+
+                rolesData.forEach(function (r) {
+                    var td = $('<td class="epms-perm-check-cell">').appendTo(tr);
+                    if (dirtyRoles[r.name]) td.addClass('epms-perm-cell-dirty');
+                    var existing = getGrant(r.name, p.permissionCode);
+                    var cb = $('<input type="checkbox">').prop('checked', !!existing).attr('aria-label', r.name + ' - ' + p.permissionCode);
+                    var scopeSel = $('<select class="epms-scope-select' + (existing ? ' active' : '') + '">');
+                    SCOPE_TIERS.forEach(function (s) {
+                        scopeSel.append($('<option>').val(s).text(s === 'ORG_SUBTREE' ? 'SUBTREE' : (s === 'SELF_ONLY' ? 'SELF' : s)));
+                    });
+                    if (existing) scopeSel.val(existing.scopeType || 'GLOBAL');
+                    else scopeSel.prop('disabled', true);
+
+                    cb.on('change', function () {
+                        if (r.name === 'SystemAdmin' && p.permissionCode === 'roles.manage' && !this.checked) {
+                            this.checked = true;
+                            window.epms.toast('SystemAdmin retains roles.manage to prevent administrative lockout.', 'warning');
+                            return;
+                        }
+                        var defScope = (r.name === 'BranchManager' || r.name === 'Manager') ? 'ORG_SUBTREE' : 'GLOBAL';
+                        setGrant(r.name, p.permissionCode, this.checked, scopeSel.val() || defScope);
+                        scopeSel.prop('disabled', !this.checked).toggleClass('active', this.checked);
+                        if (this.checked) scopeSel.val(defScope);
+                        td.addClass('epms-perm-cell-dirty');
+                    });
+                    scopeSel.on('change', function () {
+                        if (!cb.prop('checked')) return;
+                        setGrant(r.name, p.permissionCode, true, $(this).val());
+                        td.addClass('epms-perm-cell-dirty');
+                    });
+                    td.append($('<div style="display:flex;flex-direction:column;align-items:center">').append(cb).append(scopeSel));
+                });
+            });
+        });
+        updateMatrixSaveState();
+    }
+
+    function renderSodAndSimulator() {
+        var sodHost = $('#sodGridHost');
+        if (sodHost.length) {
+            var hits = computeRoleSodConflicts();
+            var banner = $('#sodSummaryBanner').empty();
+            banner.toggleClass('has-conflicts', hits.length > 0);
+            banner.append($('<div>').html(hits.length
+                ? '<strong>' + hits.length + ' Separation-of-Duties conflict(s) detected</strong> across non-SystemAdmin roles or multi-role accounts. Review toxic pairs below.'
+                : '<strong>No Segregation-of-Duties conflicts detected</strong> across active role grants and multi-role user combinations.'));
+
+            sodHost.dxDataGrid({
+                dataSource: hits,
+                showBorders: true,
+                paging: { pageSize: 8 },
+                noDataText: 'All active roles and multi-role users satisfy Segregation of Duties policy.',
+                columns: [
+                    { dataField: 'ruleId', caption: 'Rule', width: 85 },
+                    { dataField: 'targetType', caption: 'Scope', width: 115 },
+                    { dataField: 'targetName', caption: 'Role / Account', minWidth: 180 },
+                    { dataField: 'ruleName', caption: 'Conflict Policy', minWidth: 200 },
+                    { dataField: 'pair', caption: 'Toxic Permission Pair', width: 230 },
+                    { dataField: 'severity', caption: 'Severity', width: 105, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                    {
+                        caption: 'Remediation', width: 150, alignment: 'center',
+                        cellTemplate: function (c, i) {
+                            if (i.data.targetType !== 'Role') {
+                                c.html('<span class="epms-muted" style="font-size:11px">Split user roles</span>');
+                                return;
+                            }
+                            $('<button type="button" class="epms-col-bulk-btn">').text('Revoke ' + i.data.permB).on('click', function () {
+                                setGrant(i.data.targetName, i.data.permB, false);
+                                renderMatrixTable();
+                                window.epms.toast('Staged revocation of ' + i.data.permB + ' from ' + i.data.targetName + '. Save Matrix to persist.', 'info');
+                            }).appendTo(c);
+                        }
+                    }
+                ]
+            });
+        }
+
+        // Simulator dropdown initialization & execution
+        var uBox = $('#simUser').dxSelectBox('instance');
+        var unitBox = $('#simUnit').dxSelectBox('instance');
+        var resHost = $('#simOutputHost');
+        if (uBox && unitBox && resHost.length) {
+            if (!(uBox.option('dataSource') || []).length && usersData.length) {
+                uBox.option({ dataSource: usersData, value: usersData[0].userId });
+            }
+            if (!(unitBox.option('dataSource') || []).length && unitsLookup.length) {
+                unitBox.option({ dataSource: unitsLookup, value: unitsLookup[0].id });
+            }
+            var uid = uBox.option('value');
+            var unitId = unitBox.option('value');
+            var u = usersData.find(function (x) { return x.userId === uid; });
+            var unit = unitsLookup.find(function (x) { return x.id === unitId; });
+            resHost.empty();
+            if (!u) {
+                $('<div class="epms-empty">').text('Select a directory account to compute effective access.').appendTo(resHost);
+                return;
+            }
+            var uRoles = u.roles || [];
+            var effectiveGrants = {};
+            uRoles.forEach(function (rn) {
+                rolePermissionsData.forEach(function (rp) {
+                    if (String(rp.roleName).toLowerCase() === String(rn).toLowerCase()) {
+                        var cur = effectiveGrants[rp.permissionCode];
+                        if (!cur || cur.scopeType !== 'GLOBAL') {
+                            effectiveGrants[rp.permissionCode] = { perm: rp.permissionCode, viaRole: rn, scopeType: rp.scopeType || 'GLOBAL' };
+                        }
+                    }
+                });
+            });
+            var explicitRls = rlsData.filter(function (r) { return r.userId === u.userId; });
+            var roleScopes = roleScopesData.filter(function (s) { return s.userId === u.userId; });
+            var effectiveFields = fieldPoliciesData.filter(function (f) { return uRoles.indexOf(f.roleName) > -1; });
+            var unitAccessGranted = explicitRls.some(function (r) { return r.orgUnitId === unitId; })
+                || uRoles.indexOf('SystemAdmin') > -1
+                || (u.authorizedOrgPathPrefix || '').indexOf('ENT/') === 0;
+
+            var cards = $('<div class="epms-sim-grid">').appendTo(resHost);
+            var c1 = $('<div class="epms-kv-box">').appendTo(cards);
+            c1.append('<div class="lbl">Effective Capability Count</div>');
+            c1.append($('<div class="val">').text(Object.keys(effectiveGrants).length + ' / ' + permissionsData.length));
+            c1.append($('<div style="font-size:11.5px;color:var(--epms-muted);margin-top:4px">').text('Roles: ' + (uRoles.join(', ') || 'None')));
+
+            var c2 = $('<div class="epms-kv-box">').appendTo(cards);
+            c2.append('<div class="lbl">Target Unit RLS Evaluation</div>');
+            c2.append($('<div class="val" style="color:' + (unitAccessGranted ? 'var(--epms-teal)' : '#dc2626') + '">').text(unitAccessGranted ? 'ALLOWED' : 'RESTRICTED'));
+            c2.append($('<div style="font-size:11.5px;color:var(--epms-muted);margin-top:4px">').text('Prefix: ' + (u.authorizedOrgPathPrefix || 'None') + ' · ' + explicitRls.length + ' unit RLS · ' + roleScopes.length + ' role scope'));
+
+            var c3 = $('<div class="epms-kv-box">').appendTo(cards);
+            c3.append('<div class="lbl">Field Masking Rules Applied</div>');
+            c3.append($('<div class="val">').text(effectiveFields.length + ' policy(s)'));
+            c3.append($('<div style="font-size:11.5px;color:var(--epms-muted);margin-top:4px">').text(unit ? ('Simulated Unit: ' + unit.code + ' — ' + unit.label) : 'Enterprise Root'));
+
+            var simRows = permissionsData.map(function (p) {
+                var g = effectiveGrants[p.permissionCode];
+                return {
+                    permissionCode: p.permissionCode,
+                    nameEn: p.nameEn,
+                    module: p.module,
+                    decision: g ? 'ALLOW' : 'DENY',
+                    viaRole: g ? g.viaRole : '—',
+                    scopeType: g ? g.scopeType : '—'
+                };
+            });
+            $('<div style="margin-top:8px">').appendTo(resHost).dxDataGrid({
+                dataSource: simRows,
+                showBorders: true,
+                paging: { pageSize: 8 },
+                filterRow: { visible: true },
+                columns: [
+                    { dataField: 'module', caption: 'Module', width: 150 },
+                    { dataField: 'permissionCode', caption: 'Code', width: 165 },
+                    { dataField: 'nameEn', caption: 'Capability', minWidth: 200 },
+                    { dataField: 'decision', caption: 'Effective Decision', width: 130, cellTemplate: function (c, i) { c.html(i.value === 'ALLOW' ? '<span class="badge green">ALLOW</span>' : '<span class="badge grey">DENY</span>'); } },
+                    { dataField: 'viaRole', caption: 'Granted Via Role', width: 150 },
+                    { dataField: 'scopeType', caption: 'Scope Tier', width: 130 }
+                ]
+            });
+        }
+    }
+
+    function cycleFieldPolicy(entityName, fieldName, roleName) {
+        var existing = fieldPoliciesData.find(function (f) {
+            return f.entityName === entityName && f.fieldName === fieldName && f.roleName === roleName;
+        });
+        var order = ['READ', 'WRITE', 'MASKED', 'HIDDEN'];
+        var nextLevel = !existing ? 'READ' : order[(order.indexOf(existing.accessLevel) + 1) % order.length];
+        var req = existing
+            ? window.epms.putJson('/api/v1/admin/field-policies/' + encodeURIComponent(existing.policyId), {
+                entityName: entityName, fieldName: fieldName, roleName: roleName, accessLevel: nextLevel, dataClassification: existing.dataClassification || 'CONFIDENTIAL'
+              })
+            : window.epms.postJson('/api/v1/admin/field-policies', {
+                entityName: entityName, fieldName: fieldName, roleName: roleName, accessLevel: nextLevel, dataClassification: 'CONFIDENTIAL'
+              });
+        req.done(function () {
+            window.epms.toast(entityName + '.' + fieldName + ' (' + roleName + ') -> ' + nextLevel);
+            refreshAll();
+        }).fail(function (xhr) {
+            window.epms.toast('Field policy update failed: ' + window.epms.apiError(xhr), 'error');
+        });
+    }
+
+    function renderFieldMatrix() {
+        var host = $('#fieldMatrixHost');
+        if (!host.length) return;
+        host.empty();
+        var defaultPairs = [
+            { entityName: 'CompensationReview', fieldName: 'CurrentSalary' },
+            { entityName: 'CompensationReview', fieldName: 'RecommendedBonus' },
+            { entityName: 'Employee', fieldName: 'CostCenterCode' },
+            { entityName: 'Employee', fieldName: 'Email' },
+            { entityName: 'ScorecardSnapshot', fieldName: 'AuditHash' }
+        ];
+        var seen = {};
+        var rows = [];
+        defaultPairs.concat(fieldPoliciesData).forEach(function (item) {
+            var key = item.entityName + '.' + item.fieldName;
+            if (!seen[key]) { seen[key] = true; rows.push({ entityName: item.entityName, fieldName: item.fieldName }); }
+        });
+
+        var table = $('<table class="epms-perm-matrix">').appendTo(host);
+        var thead = $('<thead>').appendTo(table);
+        var hrow = $('<tr>').appendTo(thead);
+        hrow.append($('<th>').text('Entity.Field (Click Cell to Cycle Access Level)'));
+        rolesData.forEach(function (r) { hrow.append($('<th>').text(r.name)); });
+
+        var tbody = $('<tbody>').appendTo(table);
+        rows.forEach(function (row) {
+            var tr = $('<tr>').appendTo(tbody);
+            tr.append($('<td>').html('<strong>' + window.epms.esc(row.entityName) + '</strong>.<code style="color:var(--epms-teal)">' + window.epms.esc(row.fieldName) + '</code>'));
+            rolesData.forEach(function (r) {
+                var td = $('<td class="epms-perm-check-cell">').appendTo(tr);
+                var pol = fieldPoliciesData.find(function (f) { return f.entityName === row.entityName && f.fieldName === row.fieldName && f.roleName === r.name; });
+                var lvl = pol ? pol.accessLevel : 'DEFAULT';
+                $('<button type="button" class="epms-field-cell-btn mode-' + lvl + '">')
+                    .text(lvl)
+                    .on('click', function () { cycleFieldPolicy(row.entityName, row.fieldName, r.name); })
+                    .appendTo(td);
+            });
+        });
+    }
+
+    function openCreateRoleModal(cloneDefault) {
+        window.epms.openCrud({
+            title: cloneDefault ? 'Clone Role: ' + cloneDefault : 'Create Enterprise Role',
+            url: '/api/v1/admin/roles',
+            data: { name: cloneDefault ? cloneDefault + '_Custom' : '', cloneFromRole: cloneDefault || null },
+            fields: [
+                { name: 'name', label: 'Role Name', required: true, maxLength: 64, placeholder: 'e.g. RegionalAuditor' },
+                { name: 'cloneFromRole', label: 'Clone Permissions From (optional)', type: 'select', items: rolesData.map(function (r) { return { id: r.name, text: r.name + ' (' + r.permissionCount + ' grants)' }; }) }
+            ],
+            onSaved: refreshAll
+        });
+    }
+
+    function openUserModal(existing) {
+        var roleItems = rolesData.map(function (r) { return { id: r.name, text: r.name }; });
+        var empItems = employeesLookup.map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+        var unitPrefixes = unitsLookup.map(function (u) { return { id: (u.code || 'ENT') + '/', text: u.code + ' — ' + u.label }; });
+
+        if (!existing) {
+            window.epms.openCrud({
+                title: 'Provision Directory User',
+                url: '/api/v1/admin/users',
+                data: { roles: ['Employee'], authorizedOrgPathPrefix: 'ENT/', scopeLevelStageMax: 7 },
+                fields: [
+                    { name: 'email', label: 'Email / Login', required: true, email: true },
+                    { name: 'password', label: 'Initial Password', required: true, placeholder: 'Min 8 chars, include digit' },
+                    { name: 'roles', label: 'Assigned Roles', type: 'tags', required: true, items: roleItems, colSpan: 2 },
+                    { name: 'employeeId', label: 'Linked Employee Profile', type: 'select', items: empItems },
+                    { name: 'authorizedOrgPathPrefix', label: 'Org Path Prefix (e.g. ENT.HAW/)', placeholder: 'ENT/' },
+                    { name: 'scopeLevelStageMax', label: 'Max Org Level Depth', type: 'number', min: 1, max: 7 }
+                ],
+                onSaved: refreshAll
+            });
+            return;
+        }
+
+        window.epms.openCrud({
+            title: 'Manage Roles & Org Scope — ' + existing.email,
+            url: '/api/v1/admin/users/' + encodeURIComponent(existing.userId) + '/roles',
+            method: 'PUT',
+            data: {
+                roles: existing.roles || [],
+                employeeId: existing.employeeId || null,
+                authorizedOrgPathPrefix: existing.authorizedOrgPathPrefix || 'ENT/',
+                scopeLevelStageMax: existing.scopeLevelStageMax || 7,
+                isDelegationContext: !!existing.isDelegationContext
+            },
+            fields: [
+                { name: 'roles', label: 'Assigned Roles', type: 'tags', required: true, items: roleItems, colSpan: 2 },
+                { name: 'employeeId', label: 'Linked Employee Profile', type: 'select', items: empItems },
+                { name: 'authorizedOrgPathPrefix', label: 'Org Path Prefix', placeholder: 'ENT/' },
+                { name: 'scopeLevelStageMax', label: 'Max Org Level Depth', type: 'number', min: 1, max: 7 },
+                { name: 'isDelegationContext', label: 'Delegation Context Enabled', type: 'checkbox' }
+            ],
+            intro: unitPrefixes.length ? 'Available top-level prefixes include: ' + unitPrefixes.slice(0, 4).map(function (u) { return u.id; }).join(', ') : null,
+            onSaved: refreshAll
+        });
+    }
+
+    window.epms.tabs('#rbacTabs', [
+        {
+            title: '1. Roles & Diff Matrix', icon: 'group',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="btnNewRole">').appendTo(tb);
+                $('<div id="btnCloneRole">').appendTo(tb);
+                $('<div id="btnRenameRole">').appendTo(tb);
+                $('<div id="btnDeleteRole">').appendTo(tb);
+
+                var split = $('<div class="epms-rbac-split">').appendTo(el);
+                var gridWrap = $('<div>').appendTo(split);
+                var detailWrap = $('<div id="roleDetailPanel" class="epms-card" style="margin:0">').appendTo(split);
+
+                roleGridInst = window.epms.grid(gridWrap, {
+                    data: rolesData, keyField: 'name', exportFileName: 'Enterprise_Roles', pageSize: 15,
+                    columns: [
+                        { dataField: 'name', caption: 'Role Name', minWidth: 160 },
+                        { dataField: 'isSystemRole', caption: 'Tier', width: 115, cellTemplate: function (c, i) { c.html(i.value ? '<span class="badge blue">SYSTEM</span>' : '<span class="badge green">CUSTOM</span>'); } },
+                        { dataField: 'userCount', caption: 'Users', width: 80, alignment: 'right' },
+                        { dataField: 'permissionCount', caption: 'Permissions', width: 105, alignment: 'right' },
+                        { dataField: 'scopeCount', caption: 'Scopes', width: 85, alignment: 'right' }
+                    ],
+                    onSelectionChanged: function (e) {
+                        selectedRole = (e.selectedRowsData || [])[0] || null;
+                        renderRoleDetail();
+                    }
+                });
+
+                var diffCard = $('<div class="epms-card" style="margin-top:16px">').appendTo(el);
+                diffCard.append('<div class="epms-card-header"><h3>Side-by-Side Role Permission Diff Comparator</h3><span class="epms-muted" style="font-size:12px">Compare effective grants and scope tiers between any two roles</span></div>');
+                var diffTb = $('<div class="epms-toolbar">').appendTo(diffCard);
+                $('<div id="diffRoleA">').appendTo(diffTb);
+                $('<div id="diffRoleB">').appendTo(diffTb);
+                $('<div id="roleDiffContainer">').appendTo(diffCard);
+                $('#diffRoleA').dxSelectBox({ items: [], width: 210, placeholder: 'Role A', onValueChanged: renderRoleDiff });
+                $('#diffRoleB').dxSelectBox({ items: [], width: 210, placeholder: 'Role B', onValueChanged: renderRoleDiff });
+
+                $('#btnNewRole').dxButton({ text: 'New Role', icon: 'add', type: 'success', onClick: function () { openCreateRoleModal(null); } });
+                $('#btnCloneRole').dxButton({
+                    text: 'Clone Role', icon: 'copy',
+                    onClick: function () {
+                        if (!selectedRole) { window.epms.toast('Select a source role first.', 'warning'); return; }
+                        openCreateRoleModal(selectedRole.name);
+                    }
+                });
+                $('#btnRenameRole').dxButton({
+                    text: 'Rename Custom Role', icon: 'edit',
+                    onClick: function () {
+                        if (!selectedRole) { window.epms.toast('Select a role first.', 'warning'); return; }
+                        if (selectedRole.isSystemRole) { window.epms.toast('Built-in system roles cannot be renamed.', 'warning'); return; }
+                        window.epms.openCrud({
+                            title: 'Rename Role — ' + selectedRole.name,
+                            url: '/api/v1/admin/roles/' + encodeURIComponent(selectedRole.name),
+                            method: 'PUT',
+                            data: { newName: selectedRole.name },
+                            fields: [{ name: 'newName', label: 'New Role Name', required: true, maxLength: 64 }],
+                            onSaved: refreshAll
+                        });
+                    }
+                });
+                $('#btnDeleteRole').dxButton({
+                    text: 'Delete Custom Role', icon: 'trash', type: 'danger',
+                    onClick: function () {
+                        if (!selectedRole) { window.epms.toast('Select a role first.', 'warning'); return; }
+                        if (selectedRole.isSystemRole) { window.epms.toast('Built-in system roles cannot be deleted.', 'warning'); return; }
+                        window.epms.confirmAction('Delete Role', 'Delete custom role "' + selectedRole.name + '"?', function () {
+                            window.epms.deleteJson('/api/v1/admin/roles/' + encodeURIComponent(selectedRole.name))
+                                .done(function () { window.epms.toast('Role deleted.'); selectedRole = null; refreshAll(); })
+                                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        });
+                    }
+                });
+            }
+        },
+        {
+            title: '2. Scope-Aware Permission Matrix', icon: 'check',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="fMatrixModule">').appendTo(tb);
+                $('<div id="fMatrixSearch">').appendTo(tb);
+                $('<div id="fPresetRole">').appendTo(tb);
+                $('<div id="fPresetKind">').appendTo(tb);
+                $('<div id="btnApplyPreset">').appendTo(tb);
+                $('<div id="btnSaveMatrix">').appendTo(tb);
+                $('<div id="btnNewPerm">').appendTo(tb);
+                $('<div id="matrixDirtyNote" style="margin-left:auto">').appendTo(tb);
+
+                $('<div id="permMatrixContainer" class="epms-perm-matrix-wrap">').appendTo(el);
+
+                var mods = ['ALL', 'Organization', 'Strategic Planning', 'Cascading', 'Execution', 'Scoring & Close', 'People & Growth', 'Compensation', 'Reporting', 'Audit & Compliance', 'Administration', 'Custom'];
+                $('#fMatrixModule').dxSelectBox({ items: mods, value: 'ALL', width: 175, onValueChanged: renderMatrixTable });
+                $('#fMatrixSearch').dxTextBox({ placeholder: 'Filter permission code or title…', width: 210, mode: 'search', valueChangeEvent: 'input', onValueChanged: renderMatrixTable });
+                $('#fPresetRole').dxSelectBox({ dataSource: rolesData, valueExpr: 'name', displayExpr: 'name', width: 155, placeholder: 'Target Role…', onOpened: function (e) { e.component.option('dataSource', rolesData); } });
+                $('#fPresetKind').dxSelectBox({
+                    items: [
+                        { id: 'READ_ONLY', text: 'Preset: Read-Only' },
+                        { id: 'BRANCH_LEAD', text: 'Preset: Branch Lead' },
+                        { id: 'AUDITOR', text: 'Preset: Auditor' },
+                        { id: 'FULL_GOVERNANCE', text: 'Preset: Full Grant' }
+                    ],
+                    valueExpr: 'id', displayExpr: 'text', width: 175, value: 'BRANCH_LEAD'
+                });
+                $('#btnApplyPreset').dxButton({
+                    text: 'Apply Preset', icon: 'preferences',
+                    onClick: function () {
+                        var rn = $('#fPresetRole').dxSelectBox('instance').option('value');
+                        var pk = $('#fPresetKind').dxSelectBox('instance').option('value');
+                        if (!rn) { window.epms.toast('Select a Target Role for preset application.', 'warning'); return; }
+                        var allowed = ROLE_PRESETS[pk];
+                        var scopeTier = pk === 'BRANCH_LEAD' ? 'ORG_SUBTREE' : 'GLOBAL';
+                        permissionsData.forEach(function (p) {
+                            if (rn === 'SystemAdmin' && p.permissionCode === 'roles.manage') return;
+                            var on = allowed === null || allowed.indexOf(p.permissionCode) > -1;
+                            setGrant(rn, p.permissionCode, on, scopeTier);
+                        });
+                        renderMatrixTable();
+                        window.epms.toast('Staged ' + pk + ' preset on ' + rn + '. Click Save Matrix Changes to commit.');
+                    }
+                });
+                $('#btnSaveMatrix').dxButton({ text: 'Save Matrix Changes', icon: 'save', type: 'success', onClick: saveDirtyGrants });
+                $('#btnNewPerm').dxButton({
+                    text: 'Add Permission', icon: 'add',
+                    onClick: function () {
+                        window.epms.openCrud({
+                            title: 'Register Granular Permission',
+                            url: '/api/v1/admin/permissions',
+                            data: { module: 'Custom', dataClassification: 'INTERNAL' },
+                            fields: [
+                                { name: 'permissionCode', label: 'Permission Code (e.g. budgets.approve)', required: true },
+                                { name: 'nameEn', label: 'Display Name', required: true },
+                                { name: 'module', label: 'Module', type: 'select', items: mods.filter(function (m) { return m !== 'ALL'; }).map(function (m) { return { id: m, text: m }; }) },
+                                { name: 'dataClassification', label: 'Classification', type: 'select', items: ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'].map(function (c) { return { id: c, text: c }; }) },
+                                { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 }
+                            ],
+                            onSaved: refreshAll
+                        });
+                    }
+                });
+            }
+        },
+        {
+            title: '3. SoD & Access Simulator', icon: 'warning',
+            render: function (el) {
+                el.append('<h3 style="margin:0 0 8px">Separation of Duties (SoD) Toxic-Pair Conflict Matrix</h3>');
+                $('<div id="sodSummaryBanner" class="epms-sod-banner">').appendTo(el);
+                $('<div id="sodGridHost" style="margin-bottom:20px">').appendTo(el);
+
+                el.append('<h3 style="margin:0 0 8px">Effective Access &amp; RLS Policy Simulator ("Who Has Access?")</h3>');
+                var simTb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="simUser">').appendTo(simTb);
+                $('<div id="simUnit">').appendTo(simTb);
+                $('<div id="btnRunSim">').appendTo(simTb);
+                $('<div id="simOutputHost">').appendTo(el);
+
+                $('#simUser').dxSelectBox({ dataSource: usersData, valueExpr: 'userId', displayExpr: 'email', width: 260, placeholder: 'Select User Account…', searchEnabled: true, onValueChanged: renderSodAndSimulator });
+                $('#simUnit').dxSelectBox({ dataSource: unitsLookup, valueExpr: 'id', displayExpr: 'label', width: 260, placeholder: 'Target Org Unit…', searchEnabled: true, onValueChanged: renderSodAndSimulator });
+                $('#btnRunSim').dxButton({ text: 'Compute Effective Access', icon: 'search', type: 'success', onClick: renderSodAndSimulator });
+                renderSodAndSimulator();
+            }
+        },
+        {
+            title: '4. Users & Role Assignment', icon: 'user',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="btnNewUser">').appendTo(tb);
+                $('<div id="btnEditUser">').appendTo(tb);
+                $('<div id="btnToggleLock">').appendTo(tb);
+                var gHost = $('<div>').appendTo(el);
+                var selectedUser = null;
+
+                userGridInst = window.epms.grid(gHost, {
+                    data: usersData, keyField: 'userId', exportFileName: 'RBAC_User_Assignments', filterRow: true,
+                    columns: [
+                        { dataField: 'email', caption: 'Account Email', minWidth: 190 },
+                        { dataField: 'employeeName', caption: 'Linked Employee', minWidth: 170 },
+                        { dataField: 'hrExternalId', caption: 'HR ID', width: 110 },
+                        { dataField: 'rolesDisplay', caption: 'Assigned Roles', minWidth: 180 },
+                        { dataField: 'authorizedOrgPathPrefix', caption: 'Org Path Scope', width: 135 },
+                        { dataField: 'scopeLevelStageMax', caption: 'Max Stage', width: 90, alignment: 'right' },
+                        { dataField: 'isLocked', caption: 'Account Status', width: 120, cellTemplate: function (c, i) { c.html(i.value ? '<span class="badge red">LOCKED</span>' : '<span class="badge green">ACTIVE</span>'); } }
+                    ],
+                    onSelectionChanged: function (e) { selectedUser = (e.selectedRowsData || [])[0] || null; },
+                    onRowDblClick: function (e) { if (e.data) openUserModal(e.data); }
+                });
+
+                $('#btnNewUser').dxButton({ text: 'Provision User', icon: 'add', type: 'success', onClick: function () { openUserModal(null); } });
+                $('#btnEditUser').dxButton({
+                    text: 'Edit Roles & Scope', icon: 'edit',
+                    onClick: function () {
+                        if (!selectedUser) { window.epms.toast('Select a user row first.', 'warning'); return; }
+                        openUserModal(selectedUser);
+                    }
+                });
+                $('#btnToggleLock').dxButton({
+                    text: 'Lock / Unlock Account', icon: 'lock',
+                    onClick: function () {
+                        if (!selectedUser) { window.epms.toast('Select a user row first.', 'warning'); return; }
+                        var nextLocked = !selectedUser.isLocked;
+                        window.epms.confirmAction((nextLocked ? 'Lock' : 'Unlock') + ' Account',
+                            (nextLocked ? 'Lock ' : 'Unlock ') + selectedUser.email + '?', function () {
+                                window.epms.putJson('/api/v1/admin/users/' + encodeURIComponent(selectedUser.userId) + '/status', { locked: nextLocked })
+                                    .done(function () { window.epms.toast('Account status updated.'); refreshAll(); })
+                                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                            });
+                    }
+                });
+            }
+        },
+        {
+            title: '5. Org Scope & RLS', icon: 'key',
+            render: function (el) {
+                el.append('<h3 style="margin:0 0 8px">Role Scope Assignments</h3>');
+                var scopeHost = $('<div style="margin-bottom:18px">').appendTo(el);
+                scopeCrud = window.epms.crudGrid(scopeHost, {
+                    data: roleScopesData,
+                    keyField: 'roleScopeId',
+                    entityLabel: 'Role Scope',
+                    endpoint: '/api/v1/admin/role-scopes',
+                    exportFileName: 'Role_Scope_Assignments',
+                    pageSize: 8,
+                    displayName: function (r) { return r.roleName + ' (' + (r.scopePathPrefix || r.userId) + ')'; },
+                    fields: function () {
+                        return [
+                            { name: 'userId', label: 'User', type: 'select', required: true, items: usersData.map(function (u) { return { id: u.userId, text: u.email }; }) },
+                            { name: 'roleName', label: 'Role', type: 'select', required: true, items: rolesData.map(function (r) { return { id: r.name, text: r.name }; }) },
+                            { name: 'scopeUnitId', label: 'Scope Organizational Unit', type: 'select', items: unitsLookup.map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
+                            { name: 'scopePathPrefix', label: 'Scope Path Prefix', placeholder: 'ENT.HAW/' }
+                        ];
+                    },
+                    columns: [
+                        { dataField: 'userId', caption: 'User', minWidth: 180, calculateDisplayValue: function (r) { var u = usersData.find(function (x) { return x.userId === r.userId; }); return u ? u.email : r.userId; } },
+                        { dataField: 'roleName', caption: 'Role', width: 155 },
+                        { dataField: 'scopePathPrefix', caption: 'Org Path Prefix', width: 155 },
+                        { dataField: 'grantedBy', caption: 'Granted By', width: 150 },
+                        { dataField: 'effectiveFrom', caption: 'Effective From', dataType: 'date', width: 125 }
+                    ],
+                    onAfterSave: refreshAll,
+                    onAfterDelete: refreshAll
+                });
+
+                el.append('<h3 style="margin:0 0 8px">Row-Level Security (RLS) Unit Grants</h3>');
+                var rlsHost = $('<div>').appendTo(el);
+                rlsCrud = window.epms.crudGrid(rlsHost, {
+                    data: rlsData,
+                    keyField: 'userOrgAccessId',
+                    entityLabel: 'RLS Grant',
+                    endpoint: '/api/v1/v4/user-org-access',
+                    exportFileName: 'User_Org_RLS_Access',
+                    pageSize: 8,
+                    displayName: function (r) { return r.orgUnitName; },
+                    defaultData: { accessLevel: 'Read' },
+                    fields: function () {
+                        return [
+                            { name: 'userId', label: 'User Account', type: 'select', required: true, items: usersData.map(function (u) { return { id: u.userId, text: u.email }; }) },
+                            { name: 'orgUnitId', label: 'Organizational Unit', type: 'select', required: true, items: unitsLookup.map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
+                            { name: 'accessLevel', label: 'Access Level', type: 'select', required: true, items: ['Read', 'Write', 'Approve', 'Admin'].map(function (l) { return { id: l, text: l }; }) }
+                        ];
+                    },
+                    columns: [
+                        { dataField: 'userId', caption: 'User', minWidth: 180, calculateDisplayValue: function (r) { var u = usersData.find(function (x) { return x.userId === r.userId; }); return u ? u.email : r.userId; } },
+                        { dataField: 'orgUnitName', caption: 'Organizational Unit', minWidth: 190 },
+                        { dataField: 'accessLevel', caption: 'Access Level', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'grantedBy', caption: 'Granted By', width: 150 },
+                        { dataField: 'grantedAtUtc', caption: 'Granted At', dataType: 'datetime', width: 165 }
+                    ],
+                    onAfterSave: refreshAll,
+                    onAfterDelete: refreshAll
+                });
+            }
+        },
+        {
+            title: '6. Field Security Matrix & Alerts', icon: 'shield',
+            render: function (el) {
+                el.append('<h3 style="margin:0 0 8px">Interactive Field × Role Protection Matrix</h3>');
+                $('<div id="fieldMatrixHost" class="epms-perm-matrix-wrap" style="margin-bottom:18px">').appendTo(el);
+                renderFieldMatrix();
+
+                el.append('<h3 style="margin:0 0 8px">Field-Level Access &amp; Masking Policies</h3>');
+                var fpHost = $('<div style="margin-bottom:18px">').appendTo(el);
+                fieldCrud = window.epms.crudGrid(fpHost, {
+                    data: fieldPoliciesData,
+                    keyField: 'policyId',
+                    entityLabel: 'Field Policy',
+                    endpoint: '/api/v1/admin/field-policies',
+                    exportFileName: 'Field_Access_Policies',
+                    pageSize: 8,
+                    displayName: function (r) { return r.entityName + '.' + r.fieldName + ' (' + r.roleName + ')'; },
+                    defaultData: { accessLevel: 'MASKED', dataClassification: 'CONFIDENTIAL' },
+                    fields: function () {
+                        return [
+                            { name: 'entityName', label: 'Entity Name', required: true, placeholder: 'CompensationReview' },
+                            { name: 'fieldName', label: 'Field Name', required: true, placeholder: 'CurrentSalary' },
+                            { name: 'roleName', label: 'Target Role', type: 'select', required: true, items: rolesData.map(function (r) { return { id: r.name, text: r.name }; }) },
+                            { name: 'accessLevel', label: 'Access Level', type: 'select', required: true, items: ['READ', 'WRITE', 'MASKED', 'HIDDEN'].map(function (l) { return { id: l, text: l }; }) },
+                            { name: 'dataClassification', label: 'Classification', type: 'select', items: ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'].map(function (c) { return { id: c, text: c }; }) }
+                        ];
+                    },
+                    columns: [
+                        { dataField: 'entityName', caption: 'Entity', width: 180 },
+                        { dataField: 'fieldName', caption: 'Field Name', width: 170 },
+                        { dataField: 'roleName', caption: 'Role', width: 155 },
+                        { dataField: 'accessLevel', caption: 'Access Level', width: 125, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'dataClassification', caption: 'Classification', width: 140, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+                    ],
+                    onAfterSave: refreshAll,
+                    onAfterDelete: refreshAll
+                });
+
+                el.append('<h3 style="margin:0 0 8px">Threshold &amp; Anomaly Alert Rules</h3>');
+                var arHost = $('<div>').appendTo(el);
+                alertCrud = window.epms.crudGrid(arHost, {
+                    data: alertRulesData,
+                    keyField: 'alertRuleId',
+                    entityLabel: 'Alert Rule',
+                    endpoint: '/api/v1/v4/alert-rules',
+                    exportFileName: 'KPI_Alert_Rules',
+                    pageSize: 8,
+                    displayName: function (r) { return r.ruleName; },
+                    defaultData: { entityType: 'KPI', severity: 'Critical', isActive: true },
+                    fields: [
+                        { name: 'ruleName', label: 'Rule Name', required: true },
+                        { name: 'entityType', label: 'Entity Type', type: 'select', required: true, items: ['KPI', 'Scorecard', 'Initiative'].map(function (t) { return { id: t, text: t }; }) },
+                        { name: 'conditionExpression', label: 'Condition Expression', required: true, placeholder: 'AchievementPct < 70', colSpan: 2 },
+                        { name: 'severity', label: 'Severity', type: 'select', items: ['Info', 'Warning', 'Critical'].map(function (s) { return { id: s, text: s }; }) },
+                        { name: 'isActive', label: 'Active', type: 'checkbox' }
+                    ],
+                    columns: [
+                        { dataField: 'ruleName', caption: 'Alert Rule Name', width: 220 },
+                        { dataField: 'entityType', caption: 'Entity', width: 120 },
+                        { dataField: 'conditionExpression', caption: 'Condition Expression' },
+                        { dataField: 'severity', caption: 'Severity', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 85 }
+                    ],
+                    onAfterSave: refreshAll,
+                    onAfterDelete: refreshAll
+                });
+            }
+        }
+    ]);
+
+    refreshAll();
+})();
+</script>
+}

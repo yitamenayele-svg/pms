@@ -1,0 +1,156 @@
+@using EPMS.Web.Services
+@{
+    bool isAdmin = User.IsInRole("SystemAdmin");
+    bool isPlanner = isAdmin || User.IsInRole("PlanningDirector") || User.IsInRole("DirectorGeneral");
+    bool isManager = isPlanner || User.IsInRole("BranchManager") || User.IsInRole("Manager");
+    bool isAuditor = isAdmin || User.IsInRole("Auditor") || User.IsInRole("DirectorGeneral");
+    bool isHr = isAdmin || User.IsInRole("HrOfficer") || User.IsInRole("PlanningDirector") || User.IsInRole("DirectorGeneral");
+
+    var navGroups = new (string Id, string Label, string Icon, bool Visible, (string Href, string Label, string Icon, bool Visible)[] Items)[]
+    {
+        ("dashboards", UiStrings.Get("nav.dashboards"), "home", true, new[]
+        {
+            ("/Dashboard/Mine", "My Dashboard", "home", true),
+            ("/Dashboard/Executive", "Executive Dashboard", "chart", true),
+            ("/Dashboard/Manager", "Manager Dashboard", "group", isManager),
+            ("/Dashboard/Branch", "Branch Dashboard", "globe", isManager),
+            ("/Dashboard/Planning", "Planning Directorate", "hierarchy", isPlanner),
+            ("/Dashboard/Auditor", "Internal Auditor", "check", isAuditor)
+        }),
+        ("strategy", UiStrings.Get("nav.strategy"), "event", true, new[]
+        {
+            ("/Planning/Designer", "Strategic Plan Designer", "hierarchy", true),
+            ("/Planning/Cycles", "Cycles & Plans", "event", true),
+            ("/Planning/Perspectives", "BSC Perspectives", "chart", true),
+            ("/Planning/Objectives", "Strategic Objectives", "hierarchy", true),
+            ("/Planning/KpiCatalogue", "KPI Catalogue", "bulletedlist", true),
+            ("/Growth/StrategyMap", "Strategy Map", "flowchart", true),
+            ("/Planning/Schedule", "Performance Calendar", "clock", true)
+        }),
+        ("cascading", "Cascading & Cloning", "hierarchy", true, new[]
+        {
+            ("/Cascading/Workbench", "Cascading & Clone Workbench", "hierarchy", true),
+            ("/Cascading/Completeness", "Completeness & Reconciliation", "check", true)
+        }),
+        ("portfolio", UiStrings.Get("nav.portfolio"), "box", true, new[]
+        {
+            ("/Growth/Initiatives", "Themes & Initiatives", "folder", true),
+            ("/Growth/ActionPlans", "Action Plans", "doc", true),
+            ("/Growth/Delivery", "Delivery Timeline (Gantt)", "clock", true)
+        }),
+        ("execution", UiStrings.Get("nav.execution"), "edit", true, new[]
+        {
+            ("/Execution/AnnualPlan", "Annual Plan", "doc", true),
+            ("/Execution/Actuals", "Actuals Entry", "edit", true),
+            ("/Execution/Tasks", "Operational Tasks", "check", true),
+            ("/Execution/Unplanned", "Unplanned Work", "plus", true),
+            ("/Execution/EvidenceQueue", "Evidence Queue", "upload", true)
+        }),
+        ("scoring", "Scoring & Evaluation", "chart", true, new[]
+        {
+            ("/Scoring/Preview", "Scorecard Sandbox", "find", true),
+            ("/Scoring/UnitScorecard", "Unit Scorecard", "chart", true),
+            ("/Scoring/EmployeeScorecard", "Employee Scorecard", "card", true),
+            ("/Scoring/Evaluations", "Period Evaluation", "check", true),
+            ("/Scoring/Snapshots", "Snapshots & Finalization", "lock", true),
+            ("/Scoring/Restatements", "Restatements", "refresh", true)
+        }),
+        ("people", "Talent & Growth", "group", true, new[]
+        {
+            ("/People/Competency", "Competency 360", "group", true),
+            ("/People/Calibration", "Calibration Board", "preferences", isManager),
+            ("/People/Pips", "Improvement Plans (PIP)", "warning", true),
+            ("/Growth/CheckIns", "Continuous Performance Hub", "comment", true),
+            ("/Growth/Development", "Learning, Surveys & Assist", "doc", true),
+            ("/Growth/NineBox", "Talent, Succession & Analytics", "grid", isManager)
+        }),
+        ("governance", "Risk & Metric Governance", "warning", true, new[]
+        {
+            ("/Growth/Risks", "Risks, Matrix & Assumptions", "warning", true),
+            ("/Growth/Metrics", "Metric Definitions & Forecasts", "chart", true)
+        }),
+        ("org", UiStrings.Get("nav.organisation"), "globe", true, new[]
+        {
+            ("/Org/Units", "Organizational Units", "hierarchy", true),
+            ("/Org/Employees", "Employees", "user", true),
+            ("/Org/Assignments", "Assignments", "link", true),
+            ("/Org/Positions", "Positions & Families", "card", true)
+        }),
+        ("reports", UiStrings.Get("nav.workflow"), "print", true, new[]
+        {
+            ("/Workflow/Inbox", "Approvals Inbox", "check", true),
+            ("/Workflow/Delegations", "Delegations", "group", true),
+            ("/Workflow/Notifications", "Notifications", "bell", true),
+            ("/Reports/Centre", "Reports Centre", "print", true),
+            ("/Reports/Explorer", "Analytics Explorer", "chart", true),
+            ("/Audit/ScoreTrail", "Score Audit Trail", "key", isAuditor)
+        }),
+        ("admin", UiStrings.Get("nav.admin"), "preferences", isAdmin || isHr || isPlanner, new[]
+        {
+            ("/Admin/Settings", "General Settings", "preferences", isAdmin),
+            ("/Admin/Roles", "Roles & Permissions", "key", isAdmin),
+            ("/Admin/Policies", "Scoring Policies", "lock", isAdmin),
+            ("/Admin/PeriodClose", "Period Close", "check", isPlanner),
+            ("/Admin/Calendars", "Calendars & Holidays", "event", isAdmin),
+            ("/Admin/Integrations", "Integrations", "refresh", isHr),
+            ("/Admin/Jobs", "Jobs & Run Logs", "clock", isAdmin),
+            ("/Admin/WorkflowDefs", "Workflow Definitions", "flowchart", isAdmin),
+            ("/Admin/Forms", "Form Designer", "doc", isAdmin),
+            ("/Admin/ReportBuilder", "Report Builder", "chart", isPlanner),
+            ("/Admin/Compensation", "Compensation, Payroll & Equity", "box", isHr),
+            ("/Admin/Identity", "Identity & SSO", "key", isAdmin),
+            ("/Admin/Compliance", "Compliance / DSAR", "lock", isAdmin),
+            ("/Admin/CrudManager", "Entity Manager", "edit", isAdmin),
+            ("/Help/Index", "Help & Documentation", "help", true)
+        }),
+        ("help", "Support", "help", !(isAdmin || isHr || isPlanner), new[]
+        {
+            ("/Help/Index", "Help & Shortcuts", "help", true)
+        })
+    };
+}
+
+<div class="epms-sidebar-search">
+    <i class="dx-icon search" aria-hidden="true"></i>
+    <input id="epmsSidebarMenuSearch" type="search" placeholder="Search menu..." aria-label="Filter navigation menu" autocomplete="off" />
+</div>
+
+<nav class="epms-nav" aria-label="Main navigation">
+    @foreach (var grp in navGroups)
+    {
+        if (!grp.Visible) { continue; }
+        @if (grp.Id == "dashboards")
+        {
+            <div class="epms-nav-sec-title">Overview</div>
+        }
+        else if (grp.Id == "strategy")
+        {
+            <div class="epms-nav-sec-title">Strategy &amp; Alignment</div>
+        }
+        else if (grp.Id == "execution")
+        {
+            <div class="epms-nav-sec-title">Execution &amp; Scoring</div>
+        }
+        else if (grp.Id == "people")
+        {
+            <div class="epms-nav-sec-title">Talent &amp; Governance</div>
+        }
+        else if (grp.Id == "org")
+        {
+            <div class="epms-nav-sec-title">Organisation &amp; System</div>
+        }
+        <div class="epms-nav-group" data-group="@grp.Id">
+            <button type="button" class="epms-nav-toggle">
+                <span class="grp-left"><i class="dx-icon @grp.Icon"></i><span class="grp-lbl">@grp.Label</span></span>
+                <i class="dx-icon chevronright grp-chevron"></i>
+            </button>
+            <div class="epms-nav-items">
+                @foreach (var item in grp.Items)
+                {
+                    if (!item.Visible) { continue; }
+                    <a href="@item.Href"><i class="dx-icon @item.Icon"></i><span class="lbl">@item.Label</span></a>
+                }
+            </div>
+        </div>
+    }
+</nav>

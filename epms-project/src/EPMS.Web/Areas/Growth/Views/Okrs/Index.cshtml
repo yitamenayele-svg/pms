@@ -1,0 +1,245 @@
+@{
+    ViewData["Title"] = "OKRs & Key Results";
+    ViewData["PageTitle"] = "OKRs & Key Results";
+    ViewData["PageSub"] = "Track Objectives & Key Results with confidence check-ins, linked KPIs, and strategic objective alignment.";
+    ViewData["ToolbarSlots"] = new[] { "btnRefresh", "btnCheckIn", "btnHistory" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total OKRs</div><div class="value" id="kOkrs">—</div><div class="delta">Active alignment</div></div>
+    <div class="kpi-card green"><div class="label">Avg Confidence</div><div class="value" id="kConf">—</div><div class="delta">Self-assessed %</div></div>
+    <div class="kpi-card"><div class="label">Key Results</div><div class="value" id="kKrs">—</div><div class="delta">Selected / total</div></div>
+    <div class="kpi-card amber"><div class="label">Avg KR Progress</div><div class="value" id="kProg">—</div><div class="delta">Selected OKR</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Objectives (OKRs)</h3>
+        <span class="epms-muted" style="font-size:12.5px">Select an OKR to inspect or check in its Key Results below</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Key Results — <span id="krScope">All Key Results</span></h3>
+        <div id="btnShowAllKr"></div>
+    </div>
+    <div id="grid2"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {}, objMap = {}, kpiMap = {};
+    var empItems = [], objItems = [], kpiItems = [];
+    var okrGrid = null, krGrid = null, selectedOkr = null;
+
+    function resolve(map, id) { return id ? (map[id] || String(id).slice(0, 8) + '…') : '—'; }
+
+    function openOkrDetail(okr) {
+        if (!okr) return;
+        $.getJSON('/api/v1/okrs/' + okr.okrId).done(function (d) {
+            var krs = d.keyResults || [];
+            var hist = d.checkIns || [];
+            window.epms.openDetail('OKR: ' + okr.title, function (el) {
+                var list = $('<div class="epms-detail-list">').appendTo(el);
+                [
+                    { l: 'Cycle', v: okr.cycleLabel },
+                    { l: 'Owner', v: resolve(empMap, okr.ownerEmployeeId) },
+                    { l: 'Linked Objective', v: resolve(objMap, okr.objectiveId) },
+                    { l: 'Confidence', h: window.epms.ragBadge(okr.confidencePct) },
+                    { l: 'Status', h: window.epms.statusBadge(okr.status) }
+                ].forEach(function (r) {
+                    var row = $('<div class="epms-detail-row">').appendTo(list);
+                    $('<div class="epms-detail-lbl">').text(r.l).appendTo(row);
+                    var val = $('<div class="epms-detail-val">').appendTo(row);
+                    if (r.h) val.html(r.h); else val.text(r.v || '—');
+                });
+                $('<h4 style="margin:14px 0 8px">Key Results (' + krs.length + ')</h4>').appendTo(el);
+                $('<div>').appendTo(el).dxDataGrid({
+                    dataSource: krs, keyExpr: 'keyResultId', showBorders: true, paging: { pageSize: 5 },
+                    columns: [
+                        { dataField: 'title', caption: 'Key Result' },
+                        { dataField: 'startValue', caption: 'Start', width: 85, alignment: 'right' },
+                        { dataField: 'currentValue', caption: 'Current', width: 90, alignment: 'right' },
+                        { dataField: 'targetValue', caption: 'Target', width: 85, alignment: 'right' },
+                        { dataField: 'progressPct', caption: 'Progress', width: 105, cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } }
+                    ]
+                });
+                $('<h4 style="margin:14px 0 8px">Recent Confidence Check-ins (' + hist.length + ')</h4>').appendTo(el);
+                $('<div>').appendTo(el).dxDataGrid({
+                    dataSource: hist, keyExpr: 'checkInId', showBorders: true, paging: { pageSize: 5 },
+                    columns: [
+                        { dataField: 'confidencePct', caption: 'Confidence %', width: 110, cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                        { dataField: 'note', caption: 'Check-in Note' },
+                        { dataField: 'createdAtUtc', caption: 'Date', dataType: 'datetime', width: 155 }
+                    ]
+                });
+            }, 780);
+        });
+    }
+
+    function openCheckInModal(okr) {
+        if (!okr) { window.epms.toast('Select an OKR row first.', 'warning'); return; }
+        $.getJSON('/api/v1/okrs/' + okr.okrId).done(function (d) {
+            var krs = d.keyResults || [];
+            var p = $('<div>').appendTo(document.body);
+            var formModel = { confidencePct: Number(okr.confidencePct || 50), note: '' };
+            krs.forEach(function (k, idx) { formModel['kr_' + idx] = Number(k.currentValue || 0); });
+
+            var items = [
+                { dataField: 'confidencePct', label: { text: 'Overall Confidence (0–100%)' }, editorType: 'dxNumberBox', editorOptions: { min: 0, max: 100, showSpinButtons: true }, isRequired: true },
+                { dataField: 'note', label: { text: 'Check-in Summary / Risks' }, editorType: 'dxTextArea', editorOptions: { height: 70 }, colSpan: 2 }
+            ];
+            krs.forEach(function (k, idx) {
+                items.push({
+                    dataField: 'kr_' + idx,
+                    label: { text: 'KR: ' + k.title + ' (Target ' + k.targetValue + ')' },
+                    editorType: 'dxNumberBox',
+                    editorOptions: { showSpinButtons: true }
+                });
+            });
+
+            p.dxPopup({
+                title: 'OKR Confidence Check-in — ' + okr.title, width: Math.min(720, window.innerWidth - 24), height: 'auto', maxHeight: '88vh',
+                showTitle: true, dragEnabled: true, onHidden: function () { p.remove(); },
+                contentTemplate: function (el) {
+                    var f = $('<div>').appendTo(el).dxForm({
+                        formData: formModel, items: items, colCountByScreen: { xs: 1, md: 2 }, showColonAfterLabel: false
+                    }).dxForm('instance');
+                    var row = $('<div class="epms-form-actions">').appendTo(el);
+                    $('<div>').appendTo(row).dxButton({
+                        text: 'Submit Check-in', icon: 'check', type: 'success',
+                        onClick: function () {
+                            if (!f.validate().isValid) return;
+                            var fd = f.option('formData');
+                            var payload = {
+                                confidencePct: Number(fd.confidencePct || 0),
+                                note: fd.note || '',
+                                keyResults: krs.map(function (k, idx) { return { keyResultId: k.keyResultId, currentValue: Number(fd['kr_' + idx] || 0) }; })
+                            };
+                            window.epms.postJson('/api/v1/okrs/' + okr.okrId + '/checkin', payload)
+                                .done(function () {
+                                    window.epms.toast('OKR check-in recorded.');
+                                    p.dxPopup('hide');
+                                    okrGrid.refresh();
+                                    krGrid.refresh();
+                                })
+                                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        }
+                    });
+                    $('<div>').appendTo(row).dxButton({ text: 'Cancel', icon: 'close', onClick: function () { p.dxPopup('hide'); } });
+                }
+            }).dxPopup('instance').show();
+        });
+    }
+
+    function openCreateOkr() {
+        window.epms.openCrud({
+            title: 'Create Objective & Initial Key Result',
+            url: '/api/v1/okrs',
+            wide: true,
+            data: { cycleLabel: 'FY2026-Q1', startValue: 0, targetValue: 100, currentValue: 0, weightPct: 100 },
+            fields: [
+                { name: 'title', label: 'OKR Title', required: true, colSpan: 2 },
+                { name: 'cycleLabel', label: 'Cycle Label', required: true },
+                { name: 'objectiveId', label: 'Aligned Strategic Objective', type: 'select', items: objItems },
+                { name: 'krTitle', label: 'Primary Key Result Title', required: true, colSpan: 2 },
+                { name: 'startValue', label: 'Start Value', type: 'number', required: true },
+                { name: 'targetValue', label: 'Target Value', type: 'number', required: true },
+                { name: 'currentValue', label: 'Current Value', type: 'number' },
+                { name: 'linkedKpiId', label: 'Linked KPI (Optional)', type: 'select', items: kpiItems }
+            ],
+            transform: function (d) {
+                return {
+                    title: d.title,
+                    cycleLabel: d.cycleLabel,
+                    objectiveId: d.objectiveId || null,
+                    keyResults: [{
+                        title: d.krTitle,
+                        startValue: Number(d.startValue || 0),
+                        targetValue: Number(d.targetValue || 100),
+                        currentValue: Number(d.currentValue || 0),
+                        weightPct: 100,
+                        linkedKpiId: d.linkedKpiId || null
+                    }]
+                };
+            },
+            onSaved: function () { okrGrid.refresh(); krGrid.refresh(); }
+        });
+    }
+
+    $.when(
+        window.epms.lookupItems('employees'),
+        window.epms.lookupItems('objectives'),
+        window.epms.lookupItems('kpis')
+    ).done(function (eRes, oRes, kRes) {
+        (eRes[0] || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+        (oRes[0] || []).forEach(function (o) { objMap[o.id] = (o.code ? o.code + ' — ' : '') + o.label; });
+        (kRes[0] || []).forEach(function (k) { kpiMap[k.id] = (k.code ? k.code + ' — ' : '') + k.label; });
+        empItems = (eRes[0] || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+        objItems = (oRes[0] || []).map(function (o) { return { id: o.id, text: (o.code ? o.code + ' — ' : '') + o.label }; });
+        kpiItems = (kRes[0] || []).map(function (k) { return { id: k.id, text: (k.code ? k.code + ' — ' : '') + k.label }; });
+
+        okrGrid = window.epms.grid('#grid', {
+            url: '/api/data/Okr',
+            keyField: 'okrId',
+            exportFileName: 'OKRs',
+            onRowDblClick: function (e) { openOkrDetail(e.data); },
+            onSelectionChanged: function (e) {
+                selectedOkr = (e.selectedRowsData || [])[0] || null;
+                if (selectedOkr && krGrid) {
+                    $('#krScope').text(selectedOkr.title);
+                    krGrid.filter(['okrId', '=', selectedOkr.okrId]);
+                }
+            },
+            onContentReady: function (e) {
+                var rows = e.component.getVisibleRows().map(function (r) { return r.data; }).filter(Boolean);
+                $('#kOkrs').text(e.component.totalCount() >= 0 ? e.component.totalCount() : rows.length);
+                var avg = rows.length ? (rows.reduce(function (s, x) { return s + Number(x.confidencePct || 0); }, 0) / rows.length).toFixed(1) + '%' : '—';
+                $('#kConf').text(avg);
+            },
+            columns: [
+                { dataField: 'title', caption: 'Objective (OKR)', minWidth: 240 },
+                { dataField: 'cycleLabel', caption: 'Cycle', width: 120 },
+                { dataField: 'ownerEmployeeId', caption: 'Owner', width: 185, calculateDisplayValue: function (r) { return resolve(empMap, r.ownerEmployeeId); } },
+                { dataField: 'objectiveId', caption: 'Strategic Objective', width: 200, calculateDisplayValue: function (r) { return resolve(objMap, r.objectiveId); } },
+                { dataField: 'confidencePct', caption: 'Confidence', width: 115, alignment: 'center', cellTemplate: function (el, i) { el.html(window.epms.ragBadge(i.value)); } },
+                { dataField: 'status', caption: 'Status', width: 110, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } }
+            ]
+        });
+
+        krGrid = window.epms.grid('#grid2', {
+            url: '/api/data/KeyResult',
+            keyField: 'keyResultId',
+            exportFileName: 'Key_Results',
+            onContentReady: function (e) {
+                var rows = e.component.getVisibleRows().map(function (r) { return r.data; }).filter(Boolean);
+                $('#kKrs').text(rows.length);
+                var avg = rows.length ? (rows.reduce(function (s, x) { return s + Number(x.progressPct || 0); }, 0) / rows.length).toFixed(1) + '%' : '—';
+                $('#kProg').text(avg);
+            },
+            columns: [
+                { dataField: 'title', caption: 'Key Result', minWidth: 220 },
+                { dataField: 'startValue', caption: 'Start', width: 85, alignment: 'right' },
+                { dataField: 'currentValue', caption: 'Current', width: 95, alignment: 'right' },
+                { dataField: 'targetValue', caption: 'Target', width: 95, alignment: 'right' },
+                { dataField: 'progressPct', caption: 'Progress', width: 115, alignment: 'center', cellTemplate: function (el, i) { el.html(window.epms.ragBadge(i.value)); } },
+                { dataField: 'weightPct', caption: 'Weight %', width: 95, alignment: 'right' },
+                { dataField: 'linkedKpiId', caption: 'Linked KPI', width: 190, calculateDisplayValue: function (r) { return resolve(kpiMap, r.linkedKpiId); } }
+            ]
+        });
+    });
+
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', onClick: function () { if (okrGrid) okrGrid.refresh(); if (krGrid) krGrid.refresh(); } });
+    $('#btnCheckIn').dxButton({ text: 'Check-in Selected', icon: 'check', type: 'default', onClick: function () { openCheckInModal(selectedOkr); } });
+    $('#btnHistory').dxButton({ text: 'Inspect OKR', icon: 'info', onClick: function () { if (!selectedOkr) { window.epms.toast('Select an OKR row first.', 'warning'); return; } openOkrDetail(selectedOkr); } });
+    $('#btnAdd').dxButton({ text: 'New OKR', icon: 'add', type: 'success', onClick: openCreateOkr });
+    $('#btnShowAllKr').dxButton({ text: 'Show All Key Results', icon: 'clear', onClick: function () { selectedOkr = null; $('#krScope').text('All Key Results'); if (krGrid) krGrid.clearFilter(); } });
+})();
+</script>
+}

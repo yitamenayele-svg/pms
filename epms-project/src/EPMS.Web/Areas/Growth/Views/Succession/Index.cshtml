@@ -1,0 +1,105 @@
+@{
+    ViewData["Title"] = "Succession Planning";
+    ViewData["PageTitle"] = "Leadership & Key Role Succession Planning";
+    ViewData["PageSub"] = "Identify successor readiness horizons for critical organizational roles and govern targeted leadership development plans.";
+    ViewData["ToolbarSlots"] = new[] { "btnRefresh" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Succession Plans</div><div class="value" id="kTotal">—</div><div class="delta">Key roles tracked</div></div>
+    <div class="kpi-card green"><div class="label">Ready Now</div><div class="value" id="kReady">—</div><div class="delta">Immediate bench strength</div></div>
+    <div class="kpi-card red"><div class="label">Critical Roles</div><div class="value" id="kCritical">—</div><div class="delta">Highest continuity priority</div></div>
+    <div class="kpi-card amber"><div class="label">Emerging / 1–2 Yrs</div><div class="value" id="kEmerging">—</div><div class="delta">Active leadership pipeline</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Succession Register</h3>
+        <span class="epms-muted" style="font-size:12.5px">Double-click a succession plan to inspect readiness and development notes</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {}, unitMap = {};
+    var empItems = [], unitItems = [];
+    var gridInst = null;
+
+    function resolve(map, id) { return id ? (map[id] || String(id).slice(0, 8) + '…') : '—'; }
+
+    function openDetail(r) {
+        if (!r) return;
+        window.epms.openDetail('Succession Plan', [
+            { label: 'Organizational Unit', value: resolve(unitMap, r.unitId) },
+            { label: 'Current Incumbent', value: resolve(empMap, r.incumbentEmployeeId) },
+            { label: 'Designated Successor', value: resolve(empMap, r.successorEmployeeId) },
+            { label: 'Readiness Horizon', html: window.epms.statusBadge(r.readiness) },
+            { label: 'Role Criticality', html: window.epms.statusBadge(r.criticality) },
+            { label: 'Development Notes', value: r.developmentNotes || 'No development notes recorded.' }
+        ], 600);
+    }
+
+    $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('units')).done(function (eRes, uRes) {
+        (eRes[0] || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+        (uRes[0] || []).forEach(function (u) { unitMap[u.id] = (u.code ? u.code + ' — ' : '') + u.label; });
+        empItems = (eRes[0] || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+        unitItems = (uRes[0] || []).map(function (u) { return { id: u.id, text: (u.code ? u.code + ' — ' : '') + u.label }; });
+
+        gridInst = window.epms.grid('#grid', {
+            url: '/api/data/SuccessionPlan',
+            keyField: 'successionId',
+            exportFileName: 'Succession_Plans',
+            wordWrapEnabled: true,
+            onRowDblClick: function (e) { openDetail(e.data); },
+            onContentReady: function (e) {
+                var rows = e.component.getVisibleRows().map(function (r) { return r.data; }).filter(Boolean);
+                $('#kTotal').text(e.component.totalCount() >= 0 ? e.component.totalCount() : rows.length);
+                $('#kReady').text(rows.filter(function (x) { return x.readiness === 'READY_NOW'; }).length);
+                $('#kCritical').text(rows.filter(function (x) { return x.criticality === 'CRITICAL'; }).length);
+                $('#kEmerging').text(rows.filter(function (x) { return x.readiness === 'EMERGING' || x.readiness === '1_2_YEARS'; }).length);
+            },
+            columns: [
+                { dataField: 'unitId', caption: 'Organizational Unit', width: 200, calculateDisplayValue: function (r) { return resolve(unitMap, r.unitId); } },
+                { dataField: 'incumbentEmployeeId', caption: 'Incumbent', width: 200, calculateDisplayValue: function (r) { return resolve(empMap, r.incumbentEmployeeId); } },
+                { dataField: 'successorEmployeeId', caption: 'Successor', width: 200, calculateDisplayValue: function (r) { return resolve(empMap, r.successorEmployeeId); } },
+                { dataField: 'readiness', caption: 'Readiness', width: 135, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'criticality', caption: 'Criticality', width: 120, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'developmentNotes', caption: 'Development Plan Notes', minWidth: 220 }
+            ]
+        });
+    });
+
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', onClick: function () { if (gridInst) gridInst.refresh(); } });
+    $('#btnAdd').dxButton({
+        text: 'New Succession Plan', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.openCrud({
+                title: 'Create Succession Plan',
+                url: '/api/v1/talent/succession',
+                data: { readiness: 'EMERGING', criticality: 'HIGH' },
+                fields: [
+                    { name: 'unitId', label: 'Organizational Unit', type: 'select', items: unitItems },
+                    { name: 'criticality', label: 'Role Criticality', type: 'select', required: true, items: ['CRITICAL', 'HIGH', 'MEDIUM'].map(function (c) { return { id: c, text: c }; }) },
+                    { name: 'incumbentEmployeeId', label: 'Current Incumbent', type: 'select', required: true, items: empItems },
+                    { name: 'successorEmployeeId', label: 'Designated Successor', type: 'select', required: true, items: empItems },
+                    { name: 'readiness', label: 'Readiness Horizon', type: 'select', required: true, items: ['READY_NOW', 'EMERGING', '1_2_YEARS', '3_PLUS_YEARS'].map(function (r) { return { id: r, text: r }; }) },
+                    { name: 'developmentNotes', label: 'Development Plan Notes', type: 'textarea', colSpan: 2 }
+                ],
+                validate: function (d) {
+                    if (d.incumbentEmployeeId && d.successorEmployeeId && d.incumbentEmployeeId === d.successorEmployeeId) {
+                        return 'Successor cannot be the same employee as the current incumbent.';
+                    }
+                    return null;
+                },
+                onSaved: function () { if (gridInst) gridInst.refresh(); }
+            });
+        }
+    });
+})();
+</script>
+}

@@ -1,0 +1,1049 @@
+@{
+    ViewData["Title"] = "Cascading & Alignment Workbench";
+    ViewData["PageTitle"] = "Cascading & Alignment Workbench";
+    ViewData["PageSub"] = "Cascade parent objectives and KPI targets across organizational levels with self-link & duplicate guards, volume reconciliation, and v4 provenance lineage.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Open Plan Cloning Wizard", "/Planning/Cycles") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row" id="cascadeKpiRow">
+    <div class="kpi-card"><div class="label">Cascade Links</div><div class="value epms-tabular" id="kLinksTotal">—</div></div>
+    <div class="kpi-card amber"><div class="label">Draft</div><div class="value epms-tabular" id="kLinksDraft">—</div></div>
+    <div class="kpi-card blue"><div class="label">Submitted</div><div class="value epms-tabular" id="kLinksSub">—</div></div>
+    <div class="kpi-card green"><div class="label">Approved</div><div class="value epms-tabular" id="kLinksAppr">—</div></div>
+</div>
+
+<div class="epms-card" style="margin-bottom:16px">
+    <div class="epms-card-header">
+        <div>
+            <h3>Hierarchical Goal Alignment Plan (Company → DG → DDG → ICT Department → Network Team → Individual)</h3>
+            <span class="epms-muted" style="font-size:12.5px">Click any goal at any tier to trace its upstream Balanced Scorecard lineage and downstream operational execution.</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+            <div id="tbAlignExport"></div>
+            <div id="tbGoalAlign"></div>
+        </div>
+    </div>
+    <div class="epms-toolbar" style="margin-bottom:10px">
+        <div id="alignPerspTabs"></div>
+        <div id="alignSearchBox"></div>
+        <div id="alignClearBtn"></div>
+    </div>
+    <div id="alignTierStrip" class="epms-tier-strip"></div>
+    <div class="epms-cascade-board-scroll">
+        <div id="alignColumns" class="epms-cascade-columns"></div>
+    </div>
+    <div id="alignInspector" class="epms-lineage-inspector" style="display:none"></div>
+</div>
+<div id="alignPopup"></div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Allocate Cascade</h3>
+        <span class="epms-muted" style="font-size:12.5px">Select parent objective, optional KPI, cascade mode, and child allocations</span>
+    </div>
+    <div class="epms-toolbar">
+        <div id="fCycle"></div>
+        <div id="fCascadePersp"></div>
+        <div id="fParentObj"></div>
+        <div id="fParentKpi"></div>
+        <div id="fMode"></div>
+    </div>
+    <div id="childRows"></div>
+    <div class="epms-toolbar" style="margin-top:8px">
+        <div id="btnAddChild"></div>
+        <div id="btnAllocate"></div>
+    </div>
+    <div id="allocSummary" class="epms-callout" style="font-size:13px;margin-top:8px">Add at least one child objective row.</div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Cascading Links &amp; Approval Status</h3>
+        <div id="tbLinks"></div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card" style="margin-top:16px">
+    <div class="epms-card-header">
+        <div>
+            <h3>Live Bottom-Up Roll-Up Preview (6-Tier: Individual &rarr; Company)</h3>
+            <span class="epms-muted" style="font-size:12.5px">Live weighted roll-up across all organizational tiers derived from approved cascading links and actuals</span>
+        </div>
+        <div id="tbWbRollup"></div>
+    </div>
+    <div id="wbRollupFilters" class="epms-rollup-filter-bar" role="region" aria-label="Role-scoped roll-up filters">
+        <div class="rf-item"><span class="rf-lbl">Tier Scope</span><div id="rfWbTier"></div></div>
+        <div class="rf-item"><span class="rf-lbl">Threshold Band</span><div id="rfWbBand"></div></div>
+        <div class="rf-item"><span class="rf-lbl">Subject Type</span><div id="rfWbType"></div></div>
+        <div class="rf-item rf-reset"><div id="rfWbReset"></div></div>
+        <div class="rf-meta" id="rfWbMeta">Showing all tiers</div>
+    </div>
+    <div id="wbRollupMeta" class="epms-callout" style="margin-bottom:10px;font-size:12.5px">Loading live roll-up hierarchy...</div>
+    <div id="wbRollupTree"></div>
+</div>
+
+<div class="epms-card" style="margin-top:16px">
+    <div class="epms-card-header">
+        <h3>Automated Cascade Engine &amp; Provenance Lineage (v4.0)</h3>
+    </div>
+    <div id="cascadeV4Tabs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var allObjectivesList = [], allKpisList = [], objectivesList = [], kpisList = [], perspMap = {}, currentCascadePersp = null, selectedLink = null, currentCycle = null;
+
+    function refreshKpis() {
+        $.getJSON('/api/data/links', { skip: 0, take: 1000 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var draft = 0, sub = 0, appr = 0;
+            rows.forEach(function (r) {
+                var s = String(r.approvalStatus || '').toUpperCase();
+                if (s === 'DRAFT') draft++;
+                else if (s === 'SUBMITTED' || s === 'PENDING') sub++;
+                else if (s === 'APPROVED') appr++;
+            });
+            $('#kLinksTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kLinksDraft').text(draft);
+            $('#kLinksSub').text(sub);
+            $('#kLinksAppr').text(appr);
+        });
+    }
+
+    function objLabel(id) {
+        var o = allObjectivesList.find(function (x) { return x.id === id; }) || objectivesList.find(function (x) { return x.id === id; });
+        return o ? o.label : id;
+    }
+    function kpiLabel(id) {
+        if (!id) return '—';
+        var k = allKpisList.find(function (x) { return x.id === id; }) || kpisList.find(function (x) { return x.id === id; });
+        return k ? k.label : id;
+    }
+    function perspLabelForObj(objId) {
+        var o = allObjectivesList.find(function (x) { return x.id === objId; });
+        return (o && o.perspectiveId && perspMap[o.perspectiveId]) ? perspMap[o.perspectiveId] : '—';
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/links', keyField: 'linkId', exportFileName: 'Cascading_Links',
+        columns: [
+            { dataField: 'perspectiveId', caption: 'Perspective', width: 175, calculateDisplayValue: function (r) { return perspMap[r.perspectiveId] || perspLabelForObj(r.parentObjectiveId); }, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.text || '—')); } },
+            { dataField: 'cascadeMode', caption: 'Mode', width: 155, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'parentObjectiveId', caption: 'Parent Objective', minWidth: 195, calculateDisplayValue: function (r) { return objLabel(r.parentObjectiveId); } },
+            { dataField: 'childObjectiveId', caption: 'Child Objective', minWidth: 195, calculateDisplayValue: function (r) { return objLabel(r.childObjectiveId); } },
+            { dataField: 'contributionWeightPct', caption: 'Weight %', width: 100, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'allocatedTargetValue', caption: 'Allocated Target', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.##' },
+            { dataField: 'allocationSharePct', caption: 'Share %', width: 100, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'approvalStatus', caption: 'Status', width: 115, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } }
+        ],
+        onSelectionChanged: function (e) { selectedLink = (e.selectedRowsData || [])[0] || null; },
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Cascade Link Detail', [
+                { label: 'BSC Perspective', html: window.epms.statusBadge(perspMap[r.perspectiveId] || perspLabelForObj(r.parentObjectiveId)) },
+                { label: 'Mode', html: window.epms.statusBadge(r.cascadeMode) },
+                { label: 'Parent Objective', value: objLabel(r.parentObjectiveId) },
+                { label: 'Parent KPI', value: kpiLabel(r.parentKpiId) },
+                { label: 'Child Objective', value: objLabel(r.childObjectiveId) },
+                { label: 'Child KPI', value: kpiLabel(r.childKpiId) },
+                { label: 'Contribution Weight %', value: r.contributionWeightPct != null ? r.contributionWeightPct + '%' : '—' },
+                { label: 'Allocated Target', value: r.allocatedTargetValue },
+                { label: 'Allocation Share %', value: r.allocationSharePct != null ? r.allocationSharePct + '%' : '—' },
+                { label: 'Approval Status', html: window.epms.statusBadge(r.approvalStatus) }
+            ]);
+        }
+    });
+
+    var cycleBox = $('#fCycle').dxSelectBox({
+        dataSource: [], displayExpr: 'label', valueExpr: 'id', searchEnabled: true, placeholder: 'Select cycle', width: 220,
+        onValueChanged: function (e) {
+            currentCycle = e.value;
+            loadCycleLookups(currentCycle);
+        }
+    }).dxSelectBox('instance');
+
+    var cascadePerspBox = $('#fCascadePersp').dxSelectBox({
+        dataSource: [], displayExpr: 'label', valueExpr: 'id', searchEnabled: true, placeholder: 'BSC Perspective (required)', width: 240,
+        onValueChanged: function (e) {
+            currentCascadePersp = e.value || null;
+            applyPerspectiveFilterToCascade();
+            parentObjBox.option('value', null);
+            parentKpiBox.option({ dataSource: [], value: null });
+            updateSummary();
+        }
+    }).dxSelectBox('instance');
+
+    var parentObjBox = $('#fParentObj').dxSelectBox({
+        dataSource: [], displayExpr: 'label', valueExpr: 'id', searchEnabled: true, placeholder: 'Parent objective', width: 290,
+        onValueChanged: function (e) {
+            if (!e.value) { parentKpiBox.option({ dataSource: [], value: null }); return; }
+            window.epms.lookupItems('kpis', e.value, currentCascadePersp).done(function (kpis) {
+                parentKpiBox.option({ dataSource: (kpis || []).map(function (k) { return { id: k.id, code: k.code, label: k.code + ' — ' + k.label, perspectiveId: k.perspectiveId }; }), value: null });
+            });
+            updateSummary();
+        }
+    }).dxSelectBox('instance');
+
+    var parentKpiBox = $('#fParentKpi').dxSelectBox({
+        dataSource: [], displayExpr: 'label', valueExpr: 'id', searchEnabled: true, showClearButton: true, placeholder: 'Parent KPI (optional)', width: 250
+    }).dxSelectBox('instance');
+
+    var modeBox = $('#fMode').dxSelectBox({
+        dataSource: ['ALLOCATED_VOLUME', 'SCORE_CONTRIBUTION', 'SHARED_JOINT'], value: 'ALLOCATED_VOLUME', width: 195
+    }).dxSelectBox('instance');
+
+    function applyPerspectiveFilterToCascade() {
+        if (currentCascadePersp) {
+            objectivesList = allObjectivesList.filter(function (o) { return o.perspectiveId === currentCascadePersp; });
+            kpisList = allKpisList.filter(function (k) { return k.perspectiveId === currentCascadePersp; });
+        } else {
+            objectivesList = [];
+            kpisList = [];
+        }
+        parentObjBox.option('dataSource', objectivesList);
+        refreshChildDropdowns();
+    }
+
+    function loadCycleLookups(cid) {
+        if (!cid) return;
+        $.when(
+            window.epms.lookupItems('perspectives', cid),
+            window.epms.lookupItems('objectives', cid),
+            window.epms.lookupItems('kpis')
+        ).done(function (pRes, oRes, kRes) {
+            var ps = pRes[0] || [];
+            perspMap = {};
+            ps.forEach(function (p) { perspMap[p.id] = p.label; });
+            allObjectivesList = (oRes[0] || []).map(function (o) { return { id: o.id, code: o.code, label: o.code + ' — ' + o.label, perspectiveId: o.perspectiveId }; });
+            allKpisList = (kRes[0] || []).map(function (k) { return { id: k.id, code: k.code, label: k.code + ' — ' + k.label, perspectiveId: k.perspectiveId, objectiveId: k.objectiveId }; });
+            cascadePerspBox.option('dataSource', ps);
+            currentCascadePersp = ps.length ? ps[0].id : null;
+            cascadePerspBox.option('value', currentCascadePersp);
+            applyPerspectiveFilterToCascade();
+            grid.refresh();
+        });
+    }
+
+    function refreshChildDropdowns() {
+        $('#childRows > div').each(function () {
+            var id = this.id.replace('row-', '');
+            var objBox = $('#' + id + '-obj').dxSelectBox('instance');
+            var kpiBox = $('#' + id + '-kpi').dxSelectBox('instance');
+            if (objBox) objBox.option({ dataSource: objectivesList, value: null });
+            if (kpiBox) kpiBox.option({ dataSource: kpisList, value: null });
+        });
+    }
+
+    var childSeq = 0;
+    function addChildRow() {
+        childSeq++;
+        var id = 'child' + childSeq;
+        var row = $('<div class="epms-toolbar" style="margin-bottom:6px" id="row-' + id + '">'
+            + '<div id="' + id + '-obj"></div><div id="' + id + '-kpi"></div><div id="' + id + '-w"></div><div id="' + id + '-t"></div><div id="' + id + '-s"></div><div id="' + id + '-del"></div></div>');
+        $('#childRows').append(row);
+        $('#' + id + '-obj').dxSelectBox({ dataSource: objectivesList, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, placeholder: 'Child objective', width: 260, onValueChanged: updateSummary });
+        $('#' + id + '-kpi').dxSelectBox({ dataSource: kpisList, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, showClearButton: true, placeholder: 'Child KPI (opt)', width: 220 });
+        $('#' + id + '-w').dxNumberBox({ placeholder: 'Weight %', width: 120, min: 0, max: 100, showSpinButtons: true, onValueChanged: updateSummary });
+        $('#' + id + '-t').dxNumberBox({ placeholder: 'Target val', width: 130, showSpinButtons: true, onValueChanged: updateSummary });
+        $('#' + id + '-s').dxNumberBox({ placeholder: 'Share %', width: 115, min: 0, max: 100, showSpinButtons: true, onValueChanged: updateSummary });
+        $('#' + id + '-del').dxButton({
+            icon: 'trash', hint: 'Remove child row', onClick: function () { $('#row-' + id).remove(); updateSummary(); }
+        });
+        updateSummary();
+    }
+
+    function collectChildren() {
+        var children = [];
+        $('#childRows > div').each(function () {
+            var id = this.id.replace('row-', '');
+            var obj = $('#' + id + '-obj').dxSelectBox('instance').option('value');
+            if (!obj) return;
+            children.push({
+                childObjectiveId: obj,
+                childKpiId: $('#' + id + '-kpi').dxSelectBox('instance').option('value') || null,
+                contributionWeightPct: $('#' + id + '-w').dxNumberBox('instance').option('value') || 0,
+                allocatedTargetValue: $('#' + id + '-t').dxNumberBox('instance').option('value') || 0,
+                allocationSharePct: $('#' + id + '-s').dxNumberBox('instance').option('value') || 0
+            });
+        });
+        return children;
+    }
+
+    function updateSummary() {
+        var pObj = parentObjBox ? parentObjBox.option('value') : null;
+        var ch = collectChildren();
+        if (!ch.length) { $('#allocSummary').text('Add at least one child objective row.'); return; }
+        var w = ch.reduce(function (a, c) { return a + c.contributionWeightPct; }, 0);
+        var t = ch.reduce(function (a, c) { return a + c.allocatedTargetValue; }, 0);
+        var s = ch.reduce(function (a, c) { return a + c.allocationSharePct; }, 0);
+        var warn = [];
+        var seen = {};
+        ch.forEach(function (c) {
+            if (pObj && c.childObjectiveId === pObj) warn.push('Self-cascade detected.');
+            if (seen[c.childObjectiveId]) warn.push('Duplicate child objective.');
+            seen[c.childObjectiveId] = true;
+        });
+        var summary = 'Children: ' + ch.length + ' · Sum Contribution Weight: ' + w.toFixed(2) + '% · Sum Allocated Target: ' + t.toFixed(2) + ' · Sum Share: ' + s.toFixed(2) + '%';
+        if (warn.length) summary += ' — Warning: ' + warn.join(' ');
+        $('#allocSummary').text(summary);
+    }
+
+    $('#btnAddChild').dxButton({ text: 'Add Child Row', icon: 'add', onClick: addChildRow });
+    addChildRow();
+
+    $('#btnAllocate').dxButton({
+        text: 'Allocate Cascade', icon: 'flowchart', type: 'success', onClick: function () {
+            var cycleId = cycleBox.option('value');
+            var parentObjectiveId = parentObjBox.option('value');
+            var parentKpiId = parentKpiBox.option('value') || null;
+            var cascadeMode = modeBox.option('value');
+            var children = collectChildren();
+            if (!cycleId || !currentCascadePersp || !parentObjectiveId) { window.epms.toast('Select a cycle, BSC perspective, and parent objective.', 'warning'); return; }
+            if (!children.length) { window.epms.toast('Select at least one child objective.', 'warning'); return; }
+            var seen = {};
+            for (var i = 0; i < children.length; i++) {
+                if (children[i].childObjectiveId === parentObjectiveId) {
+                    window.epms.toast('A parent objective cannot cascade to itself.', 'warning');
+                    return;
+                }
+                if (seen[children[i].childObjectiveId]) {
+                    window.epms.toast('Duplicate child objectives are not allowed in the same allocation.', 'warning');
+                    return;
+                }
+                seen[children[i].childObjectiveId] = true;
+            }
+            window.epms.postJson('/api/v1/cascading/allocate', {
+                cycleId: cycleId, perspectiveId: currentCascadePersp,
+                parentObjectiveId: parentObjectiveId, parentKpiId: parentKpiId,
+                cascadeMode: cascadeMode, children: children
+            }).done(function (created) {
+                window.epms.toast('Allocated ' + created.length + ' cascade link(s) in DRAFT status.');
+                grid.refresh();
+                refreshKpis();
+            }).fail(function (xhr) {
+                window.epms.toast('Allocation rejected: ' + window.epms.apiError(xhr), 'error');
+            });
+        }
+    });
+
+    window.epms.toolbar('#tbLinks', [
+        { text: 'Submit Link', icon: 'arrowright', onClick: function () {
+            if (!selectedLink) { window.epms.toast('Select a link row first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/cascading/links/' + selectedLink.linkId + '/transition', { action: 'SUBMIT' })
+                .done(function () { window.epms.toast('Link submitted for approval.'); grid.refresh(); refreshKpis(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Approve Link', icon: 'check', type: 'success', onClick: function () {
+            if (!selectedLink) { window.epms.toast('Select a link row first.', 'warning'); return; }
+            window.epms.confirmAction('Approve Cascade Link', 'Confirm alignment and approve this cascade allocation?', function () {
+                window.epms.postJson('/api/v1/cascading/links/' + selectedLink.linkId + '/transition', { action: 'APPROVE' })
+                    .done(function () { window.epms.toast('Link approved.'); grid.refresh(); refreshKpis(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        } }
+    ]);
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        cycleBox.option('dataSource', cycles || []);
+        if (cycles && cycles.length) cycleBox.option('value', cycles[0].id);
+    });
+    refreshKpis();
+
+    /* ---------- v4 Cascade Engine & Lineage ---------- */
+    var mapsGrid, runsGrid, lineageGrid, v4CycleBox, v4PeriodBox;
+    function loadMaps() {
+        $.getJSON('/api/v1/v4/cascade-maps').done(function (d) { if (mapsGrid) mapsGrid.option('dataSource', d || []); });
+    }
+    function loadRuns() {
+        $.getJSON('/api/v1/v4/cascade-runs').done(function (d) { if (runsGrid) runsGrid.option('dataSource', d || []); });
+    }
+    function loadLineage(runId) {
+        var u = '/api/v1/v4/cascade-lineage' + (runId ? '?cascadeRunId=' + runId : '');
+        $.getJSON(u).done(function (d) { if (lineageGrid) lineageGrid.option('dataSource', d || []); });
+    }
+
+    window.epms.tabs('#cascadeV4Tabs', [
+        {
+            title: 'Cascade Maps & Rules', icon: 'flowchart',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="btnNewMap">').appendTo(tb);
+                $('<div id="btnNewRule">').appendTo(tb);
+                var gHost = $('<div>').appendTo(el);
+                mapsGrid = gHost.dxDataGrid({
+                    dataSource: [], keyExpr: 'cascadeMapId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 },
+                    selection: { mode: 'single' },
+                    columns: [
+                        { dataField: 'sourceKpiLabel', caption: 'Source KPI' },
+                        { dataField: 'targetKpiLabel', caption: 'Target KPI' },
+                        { dataField: 'cascadeType', caption: 'Type', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'allocationMethod', caption: 'Method', width: 135 },
+                        { dataField: 'formulaExpression', caption: 'Formula', width: 160 },
+                        { dataField: 'preserveManualAdjustments', caption: 'Preserve Overrides', dataType: 'boolean', width: 145 }
+                    ]
+                }).dxDataGrid('instance');
+
+                $('#btnNewMap').dxButton({
+                    text: 'New Cascade Map', icon: 'add', type: 'success',
+                    onClick: function () {
+                        window.epms.lookupItems('kpis').done(function (kpis) {
+                            var items = (kpis || []).map(function (k) { return { id: k.id, text: k.code + ' — ' + k.label }; });
+                            window.epms.openCrud({
+                                title: 'Create KPI Cascade Map', url: '/api/v1/v4/cascade-maps',
+                                data: { cascadeType: 'Allocate', preserveManualAdjustments: true },
+                                fields: [
+                                    { name: 'sourceKpiId', label: 'Source KPI', type: 'select', required: true, items: items },
+                                    { name: 'targetKpiId', label: 'Target KPI', type: 'select', required: true, items: items },
+                                    { name: 'cascadeType', label: 'Cascade Type', type: 'select', required: true, items: ['Copy', 'Allocate', 'Formula'].map(function (t) { return { id: t, text: t }; }) },
+                                    { name: 'allocationMethod', label: 'Method', placeholder: 'e.g. ProportionalShare' },
+                                    { name: 'formulaExpression', label: 'Formula (opt)', placeholder: 'SOURCE * FACTOR' },
+                                    { name: 'preserveManualAdjustments', label: 'Preserve Manual Overrides', type: 'checkbox' }
+                                ],
+                                validate: function (d) {
+                                    if (d.sourceKpiId && d.sourceKpiId === d.targetKpiId) return 'Source KPI and Target KPI must be different.';
+                                    return null;
+                                },
+                                onSaved: loadMaps
+                            });
+                        });
+                    }
+                });
+
+                $('#btnNewRule').dxButton({
+                    text: 'Add Allocation Factor', icon: 'percent',
+                    onClick: function () {
+                        var sel = mapsGrid.getSelectedRowsData();
+                        if (!sel.length) { window.epms.toast('Select a cascade map first.', 'warning'); return; }
+                        window.epms.lookupItems('units').done(function (units) {
+                            var unitItems = (units || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; });
+                            window.epms.openCrud({
+                                title: 'Add Allocation Factor', url: '/api/v1/v4/allocation-rules',
+                                data: { cascadeMapId: sel[0].cascadeMapId, factorValue: 0.25 },
+                                fields: [
+                                    { name: 'orgUnitId', label: 'Organizational Unit', type: 'select', required: true, items: unitItems },
+                                    { name: 'factorValue', label: 'Allocation Factor (e.g. 0.25)', type: 'number', required: true, min: 0, max: 100 }
+                                ],
+                                transform: function (d) { d.cascadeMapId = sel[0].cascadeMapId; return d; },
+                                onSaved: function () { window.epms.toast('Allocation factor saved.'); }
+                            });
+                        });
+                    }
+                });
+                loadMaps();
+            }
+        },
+        {
+            title: 'Cascade Runs & Lineage', icon: 'runner',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="v4RunCycle">').appendTo(tb);
+                $('<div id="v4RunPeriod">').appendTo(tb);
+                $('<div id="btnExecuteCascadeRun">').appendTo(tb);
+
+                v4CycleBox = $('#v4RunCycle').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 220, placeholder: 'Select Cycle' }).dxSelectBox('instance');
+                v4PeriodBox = $('#v4RunPeriod').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 220, placeholder: 'Select Period' }).dxSelectBox('instance');
+                $.when(window.epms.lookupItems('cycles'), window.epms.lookupItems('periods')).done(function (cRes, pRes) {
+                    var cs = cRes[0] || [], ps = pRes[0] || [];
+                    v4CycleBox.option({ dataSource: cs, value: cs.length ? cs[0].id : null });
+                    v4PeriodBox.option({ dataSource: ps, value: ps.length ? ps[0].id : null });
+                });
+
+                $('#btnExecuteCascadeRun').dxButton({
+                    text: 'Execute Cascade Run', icon: 'runner', type: 'success',
+                    onClick: function () {
+                        var cid = v4CycleBox.option('value'), pid = v4PeriodBox.option('value');
+                        if (!cid || !pid) { window.epms.toast('Select cycle and period.', 'warning'); return; }
+                        window.epms.postJson('/api/v1/v4/cascade-runs/execute', { cycleId: cid, periodId: pid })
+                            .done(function (run) {
+                                window.epms.toast('Cascade run ' + run.runCode + ': ' + run.stepsSucceeded + ' succeeded, ' + run.stepsSkipped + ' skipped.');
+                                loadRuns(); loadLineage(run.cascadeRunId);
+                            })
+                            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                });
+
+                el.append($('<h4 style="margin:8px 0">Execution Runs</h4>'));
+                var rHost = $('<div>').appendTo(el);
+                runsGrid = rHost.dxDataGrid({
+                    dataSource: [], keyExpr: 'cascadeRunId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 5 },
+                    selection: { mode: 'single' },
+                    onSelectionChanged: function (e) { if (e.selectedRowsData.length) loadLineage(e.selectedRowsData[0].cascadeRunId); },
+                    columns: [
+                        { dataField: 'runCode', caption: 'Run Code', width: 200 },
+                        { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'stepsSucceeded', caption: 'Succeeded', width: 100, alignment: 'right' },
+                        { dataField: 'stepsSkipped', caption: 'Skipped', width: 95, alignment: 'right' },
+                        { dataField: 'completedAtUtc', caption: 'Completed', dataType: 'datetime' }
+                    ]
+                }).dxDataGrid('instance');
+
+                el.append($('<h4 style="margin:12px 0 8px">Cascade Provenance Lineage</h4>'));
+                var lHost = $('<div>').appendTo(el);
+                lineageGrid = lHost.dxDataGrid({
+                    dataSource: [], keyExpr: 'cascadeLineageId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 },
+                    columns: [
+                        { dataField: 'parentKpiName', caption: 'Parent KPI' },
+                        { dataField: 'childKpiName', caption: 'Child KPI' },
+                        { dataField: 'orgUnitName', caption: 'Org Unit', width: 180 },
+                        { dataField: 'cascadeType', caption: 'Type', width: 100 },
+                        { dataField: 'computedValue', caption: 'Computed Target', width: 140, alignment: 'right', dataType: 'number', format: '#,##0.##' },
+                        { dataField: 'computedAtUtc', caption: 'Computed At', dataType: 'datetime', width: 170 }
+                    ]
+                }).dxDataGrid('instance');
+
+                loadRuns(); loadLineage();
+            }
+        }
+    ]);
+
+    /* ---------- 6-Tier Hierarchical Goal Alignment Plan (Company -> DG -> DDG -> ICT -> Network Team -> Individual) ---------- */
+    var ALIGN_TIERS = [
+        { id: 'COMPANY', step: 1, label: 'Company Strategy', shortLabel: 'Company', role: 'Balanced Scorecard' },
+        { id: 'DG', step: 2, label: 'Director General', shortLabel: 'DG', role: 'Strategic Oversight' },
+        { id: 'DDG', step: 3, label: 'Deputy Director General', shortLabel: 'DDG', role: 'Operational Leadership' },
+        { id: 'ICT_DEPT', step: 4, label: 'ICT Department', shortLabel: 'ICT Dept', role: 'Technology Enabler' },
+        { id: 'NETWORK_TEAM', step: 5, label: 'Network Team', shortLabel: 'Network Team', role: 'Infrastructure Delivery' },
+        { id: 'INDIVIDUAL', step: 6, label: 'Individual', shortLabel: 'Individual', role: 'Network Engineer' }
+    ];
+    var ALIGN_PERSP = ['All', 'Finance', 'Customer', 'Internal Business Processes', 'Learning & Growth'];
+
+    var alignGoals = [
+        { id: 'co-fin-1', code: 'CO-F1', tier: 'COMPANY', perspective: 'Finance', title: 'Measure and increase ROI', target: '91', actual: '89.4', score: 98.2, weight: 12, owner: 'Executive Board', measure: 'ROI (91)', rationale: 'Corporate financial return on capital.', parents: [], status: 'APPROVED' },
+        { id: 'co-fin-2', code: 'CO-F2', tier: 'COMPANY', perspective: 'Finance', title: 'Cost efficiency of purchasing operations', target: '85', actual: '83.5', score: 98.2, weight: 13, owner: 'Finance & Procurement', measure: 'Cost Efficiency (85)', rationale: 'Optimize purchasing and operating expenditure.', parents: [], status: 'APPROVED' },
+        { id: 'co-cus-1', code: 'CO-C1', tier: 'COMPANY', perspective: 'Customer', title: 'Improve Response Time', target: '90', actual: '88.0', score: 97.8, weight: 12, owner: 'Service Delivery', measure: 'Response Time (90)', rationale: 'Ensure rapid service turnaround.', parents: [], status: 'APPROVED' },
+        { id: 'co-cus-2', code: 'CO-C2', tier: 'COMPANY', perspective: 'Customer', title: 'Improve Support Quality', target: '86', actual: '85.1', score: 99.0, weight: 11, owner: 'Customer Experience', measure: 'Support Quality (86)', rationale: 'Deliver consistent high-resolution support.', parents: [], status: 'APPROVED' },
+        { id: 'co-cus-3', code: 'CO-C3', tier: 'COMPANY', perspective: 'Customer', title: 'Improve On-time delivery', target: '93', actual: '91.2', score: 98.1, weight: 12, owner: 'Operations Council', measure: 'On-time delivery (93)', rationale: 'Meet SLA delivery commitments.', parents: [], status: 'APPROVED' },
+        { id: 'co-int-1', code: 'CO-P1', tier: 'COMPANY', perspective: 'Internal Business Processes', title: 'Increase Use of electronic commerce', target: '92', actual: '87.6', score: 95.2, weight: 15, owner: 'Digital Office', measure: 'Use of electronic commerce (92)', rationale: 'Automate procurement and e-commerce.', parents: [], status: 'APPROVED' },
+        { id: 'co-lrn-1', code: 'CO-L1', tier: 'COMPANY', perspective: 'Learning & Growth', title: 'Improve Access to strategic information', target: '92', actual: '90.1', score: 97.9, weight: 13, owner: 'Enterprise Analytics', measure: 'Access to strategic info (92)', rationale: 'Reliable decision intelligence access.', parents: [], status: 'APPROVED' },
+        { id: 'co-lrn-2', code: 'CO-L2', tier: 'COMPANY', perspective: 'Learning & Growth', title: 'Improve Employee Satisfaction', target: '94', actual: '89.0', score: 94.7, weight: 12, owner: 'Human Capital', measure: 'Employee Satisfaction (94)', rationale: 'Engaged and enabled workforce.', parents: [], status: 'APPROVED' },
+
+        { id: 'dg-1', code: 'DG-F1', tier: 'DG', perspective: 'Finance', title: 'Drive overall company ROI improvement through operational efficiency', target: '91% ROI', actual: '88.5%', score: 97.3, weight: 25, owner: 'Director General', measure: 'ROI & Cost Efficiency', rationale: 'Cascaded from Company Finance objectives.', parents: ['co-fin-1', 'co-fin-2'], status: 'APPROVED' },
+        { id: 'dg-2', code: 'DG-C1', tier: 'DG', perspective: 'Customer', title: 'Ensure customer response time and support quality targets are met across all departments', target: '90 / 86 / 93', actual: '88.8%', score: 98.1, weight: 30, owner: 'Director General', measure: 'Response Time & Support Quality', rationale: 'Cascaded from Company Customer SLA targets.', parents: ['co-cus-1', 'co-cus-2', 'co-cus-3'], status: 'APPROVED' },
+        { id: 'dg-3', code: 'DG-P1', tier: 'DG', perspective: 'Internal Business Processes', title: 'Champion digital transformation (electronic commerce & strategic information access)', target: '92%', actual: '88.9%', score: 96.6, weight: 25, owner: 'Director General', measure: 'E-Commerce & Strategic Info', rationale: 'Executive sponsorship for digital transformation.', parents: ['co-int-1'], status: 'APPROVED' },
+        { id: 'dg-4', code: 'DG-L1', tier: 'DG', perspective: 'Learning & Growth', title: 'Maintain high employee satisfaction across the organization', target: '94%', actual: '89.0%', score: 94.7, weight: 20, owner: 'Director General', measure: 'Employee Satisfaction', rationale: 'Organization-wide engagement & enablement.', parents: ['co-lrn-1', 'co-lrn-2'], status: 'APPROVED' },
+
+        { id: 'ddg-1', code: 'DDG-F1', tier: 'DDG', perspective: 'Finance', title: 'Oversee ICT contribution to company ROI and cost efficiency', target: '91% ROI', actual: '89.2%', score: 98.0, weight: 20, owner: 'Deputy DG', measure: 'Measure and increase ROI', rationale: 'Aligns ICT budget with corporate ROI.', parents: ['dg-1'], status: 'APPROVED' },
+        { id: 'ddg-2', code: 'DDG-C1', tier: 'DDG', perspective: 'Customer', title: 'Ensure ICT systems support fast response time and high support quality', target: '90 / 86', actual: '89.5%', score: 99.4, weight: 25, owner: 'Deputy DG', measure: 'Response Time & Support Quality', rationale: 'Removes technology bottlenecks.', parents: ['dg-2'], status: 'APPROVED' },
+        { id: 'ddg-3', code: 'DDG-P1', tier: 'DDG', perspective: 'Internal Business Processes', title: 'Accelerate adoption of electronic commerce platforms', target: '92%', actual: '87.6%', score: 95.2, weight: 20, owner: 'Deputy DG', measure: 'Use of electronic commerce', rationale: 'Coordinates digital portal reliability.', parents: ['dg-3'], status: 'APPROVED' },
+        { id: 'ddg-4', code: 'DDG-L1', tier: 'DDG', perspective: 'Learning & Growth', title: 'Guarantee reliable access to strategic information for decision makers', target: '92%', actual: '90.1%', score: 97.9, weight: 20, owner: 'Deputy DG', measure: 'Access to strategic information', rationale: 'Ensures BI & dashboard availability.', parents: ['dg-4'], status: 'APPROVED' },
+        { id: 'ddg-5', code: 'DDG-L2', tier: 'DDG', perspective: 'Learning & Growth', title: 'Monitor employee satisfaction within technical teams', target: '94%', actual: '90.4%', score: 96.2, weight: 15, owner: 'Deputy DG', measure: 'Employee Satisfaction', rationale: 'Tracks technical team workload & tooling.', parents: ['dg-4'], status: 'APPROVED' },
+
+        { id: 'ict-1', code: 'ICT-C1', tier: 'ICT_DEPT', perspective: 'Customer', title: 'Reduce average system response time', target: '90 (<250ms)', actual: '89.0', score: 98.9, weight: 20, owner: 'ICT Department', measure: 'Response Time', rationale: 'Linked Company Measure: Response Time.', parents: ['ddg-2'], status: 'APPROVED' },
+        { id: 'ict-2', code: 'ICT-C2', tier: 'ICT_DEPT', perspective: 'Customer', title: 'Improve first-contact resolution & support quality', target: '86%', actual: '85.4%', score: 99.3, weight: 15, owner: 'ICT Department', measure: 'Support Quality', rationale: 'Linked Company Measure: Support Quality.', parents: ['ddg-2'], status: 'APPROVED' },
+        { id: 'ict-3', code: 'ICT-P1', tier: 'ICT_DEPT', perspective: 'Internal Business Processes', title: 'Increase reliability and usage of e-commerce platforms', target: '92%', actual: '88.5%', score: 96.2, weight: 20, owner: 'ICT Department', measure: 'Use of electronic commerce', rationale: 'Linked Company Measure: Use of electronic commerce.', parents: ['ddg-3'], status: 'APPROVED' },
+        { id: 'ict-4', code: 'ICT-L1', tier: 'ICT_DEPT', perspective: 'Learning & Growth', title: 'Ensure uninterrupted access to strategic information systems', target: '92%', actual: '91.0%', score: 98.9, weight: 15, owner: 'ICT Department', measure: 'Access to strategic information', rationale: 'Linked Company Measure: Access to strategic information.', parents: ['ddg-4'], status: 'APPROVED' },
+        { id: 'ict-5', code: 'ICT-L2', tier: 'ICT_DEPT', perspective: 'Learning & Growth', title: 'Improve ICT staff satisfaction and engagement', target: '94%', actual: '90.8%', score: 96.6, weight: 15, owner: 'ICT Department', measure: 'Employee Satisfaction', rationale: 'Linked Company Measure: Employee Satisfaction.', parents: ['ddg-5'], status: 'APPROVED' },
+        { id: 'ict-6', code: 'ICT-F1', tier: 'ICT_DEPT', perspective: 'Finance', title: 'Optimize ICT operational costs contributing to ROI', target: '91%', actual: '89.7%', score: 98.6, weight: 15, owner: 'ICT Department', measure: 'Measure and increase ROI', rationale: 'Linked Company Measure: Measure and increase ROI.', parents: ['ddg-1'], status: 'APPROVED' },
+
+        { id: 'net-1', code: 'NET-C1', tier: 'NETWORK_TEAM', perspective: 'Customer', title: 'Maintain network uptime >= 99.5%', target: '>= 99.5%', actual: '99.64%', score: 100.1, weight: 20, owner: 'Network Team', measure: 'Response Time & On-time delivery', rationale: 'Supports Response Time & On-time delivery.', parents: ['ict-1'], status: 'APPROVED' },
+        { id: 'net-2', code: 'NET-C2', tier: 'NETWORK_TEAM', perspective: 'Customer', title: 'Reduce average network latency / response time', target: '<= 18ms', actual: '17.2ms', score: 104.6, weight: 20, owner: 'Network Team', measure: 'Response Time', rationale: 'Directly impacts Response Time.', parents: ['ict-1'], status: 'APPROVED' },
+        { id: 'net-3', code: 'NET-P1', tier: 'NETWORK_TEAM', perspective: 'Internal Business Processes', title: 'Ensure stable connectivity for e-commerce platforms', target: '99.8%', actual: '99.5%', score: 99.7, weight: 20, owner: 'Network Team', measure: 'Use of electronic commerce', rationale: 'Supports Use of electronic commerce.', parents: ['ict-3'], status: 'APPROVED' },
+        { id: 'net-4', code: 'NET-L1', tier: 'NETWORK_TEAM', perspective: 'Learning & Growth', title: 'Provide reliable access to strategic information systems', target: '99.5%', actual: '99.3%', score: 99.8, weight: 15, owner: 'Network Team', measure: 'Access to strategic information', rationale: 'Supports Access to strategic information.', parents: ['ict-4'], status: 'APPROVED' },
+        { id: 'net-5', code: 'NET-C3', tier: 'NETWORK_TEAM', perspective: 'Customer', title: 'Achieve high internal customer (user) satisfaction scores', target: '>= 90%', actual: '88.5%', score: 98.3, weight: 15, owner: 'Network Team', measure: 'Support Quality', rationale: 'Supports Support Quality.', parents: ['ict-2'], status: 'SUBMITTED' },
+        { id: 'net-6', code: 'NET-F1', tier: 'NETWORK_TEAM', perspective: 'Finance', title: 'Optimize network infrastructure costs', target: '-10% OpEx', actual: '-9.2%', score: 92.0, weight: 10, owner: 'Network Team', measure: 'Cost efficiency & ROI', rationale: 'Contributes to Cost efficiency & ROI.', parents: ['ict-6'], status: 'APPROVED' },
+
+        { id: 'ind-1', code: 'IND-01', tier: 'INDIVIDUAL', perspective: 'Customer', title: 'Achieve personal network uptime contribution of >= 99.7%', target: '>= 99.7%', actual: '99.78%', score: 100.1, weight: 20, owner: 'Network Engineer', measure: 'Response Time & On-time delivery', rationale: 'Daily execution of switch/router availability.', parents: ['net-1'], status: 'APPROVED' },
+        { id: 'ind-2', code: 'IND-02', tier: 'INDIVIDUAL', perspective: 'Customer', title: 'Resolve network-related incidents within SLA (Critical <= 1 hour)', target: '<= 1 hr (95%)', actual: '94.0%', score: 98.9, weight: 20, owner: 'Network Engineer', measure: 'Response Time & Support Quality', rationale: 'Meets P1/P2 escalation SLAs.', parents: ['net-1', 'net-2'], status: 'APPROVED' },
+        { id: 'ind-3', code: 'IND-03', tier: 'INDIVIDUAL', perspective: 'Customer', title: 'Reduce average ticket resolution time by 15%', target: '-15% MTTR', actual: '-13.8%', score: 92.0, weight: 15, owner: 'Network Engineer', measure: 'Response Time', rationale: 'Reduces MTTR via proactive diagnostics.', parents: ['net-2'], status: 'APPROVED' },
+        { id: 'ind-4', code: 'IND-04', tier: 'INDIVIDUAL', perspective: 'Finance', title: 'Complete monthly proactive network health checks and documentation', target: '12 / yr', actual: '11 / 12', score: 91.7, weight: 10, owner: 'Network Engineer', measure: 'Cost efficiency & ROI', rationale: 'Prevents emergency hardware replacements.', parents: ['net-6'], status: 'APPROVED' },
+        { id: 'ind-5', code: 'IND-05', tier: 'INDIVIDUAL', perspective: 'Internal Business Processes', title: 'Support zero critical downtime on e-commerce / strategic systems', target: '0 Outages', actual: '0', score: 100.0, weight: 15, owner: 'Network Engineer', measure: 'Use of electronic commerce', rationale: 'Maintains active-active failover routing.', parents: ['net-3'], status: 'APPROVED' },
+        { id: 'ind-6', code: 'IND-06', tier: 'INDIVIDUAL', perspective: 'Customer', title: 'Maintain personal customer satisfaction rating >= 90%', target: '>= 90% CSAT', actual: '91.5%', score: 101.7, weight: 10, owner: 'Network Engineer', measure: 'Support Quality', rationale: 'Verified closure on every support ticket.', parents: ['net-5'], status: 'SUBMITTED' },
+        { id: 'ind-7', code: 'IND-07', tier: 'INDIVIDUAL', perspective: 'Learning & Growth', title: 'Complete assigned training / certifications related to network optimization', target: '100%', actual: '85%', score: 85.0, weight: 10, owner: 'Network Engineer', measure: 'Employee Satisfaction', rationale: 'Builds SD-WAN and observability mastery.', parents: ['net-4'], status: 'DRAFT' }
+    ];
+
+    var alignState = { selectedId: 'net-1', persp: 'All', tier: 'ALL', query: '' };
+
+    function computeTraceSet(selId) {
+        var anc = {}, desc = {}, active = {};
+        if (!selId) return { anc: anc, desc: desc, active: active };
+        var byId = {};
+        alignGoals.forEach(function (g) { byId[g.id] = g; });
+        var sel = byId[selId];
+        if (!sel) return { anc: anc, desc: desc, active: active };
+        active[selId] = true;
+        var up = (sel.parents || []).slice();
+        while (up.length) {
+            var pid = up.shift();
+            if (anc[pid]) continue;
+            anc[pid] = true; active[pid] = true;
+            if (byId[pid] && byId[pid].parents) up = up.concat(byId[pid].parents);
+        }
+        var down = [selId], seenD = {}; seenD[selId] = true;
+        while (down.length) {
+            var cid = down.shift();
+            alignGoals.forEach(function (g) {
+                if ((g.parents || []).indexOf(cid) >= 0 && !seenD[g.id]) {
+                    seenD[g.id] = true; desc[g.id] = true; active[g.id] = true; down.push(g.id);
+                }
+            });
+        }
+        return { anc: anc, desc: desc, active: active };
+    }
+
+    function openAlignModal(mode, refGoal, defaultTier) {
+        var nextTierMap = { COMPANY: 'DG', DG: 'DDG', DDG: 'ICT_DEPT', ICT_DEPT: 'NETWORK_TEAM', NETWORK_TEAM: 'INDIVIDUAL', INDIVIDUAL: 'INDIVIDUAL' };
+        var targetTier = mode === 'cascade' && refGoal ? nextTierMap[refGoal.tier] : (mode === 'edit' && refGoal ? refGoal.tier : (defaultTier || 'ICT_DEPT'));
+        var data = mode === 'edit' && refGoal ? Object.assign({}, refGoal) : {
+            code: 'GOAL-' + (alignGoals.length + 1),
+            tier: targetTier,
+            perspective: refGoal ? refGoal.perspective : 'Customer',
+            title: '',
+            target: '95%',
+            actual: 'Pending',
+            score: 95.0,
+            weight: 15,
+            owner: (ALIGN_TIERS.find(function (t) { return t.id === targetTier; }) || {}).label || 'ICT Department',
+            measure: refGoal ? refGoal.measure : 'Response Time',
+            rationale: refGoal ? ('Cascaded from ' + refGoal.code + ' — ' + refGoal.title) : '',
+            parents: mode === 'cascade' && refGoal ? [refGoal.id] : [],
+            status: 'DRAFT'
+        };
+        var pop = $('#alignPopup').dxPopup({
+            title: mode === 'edit' ? ('Edit Goal — ' + data.code) : (mode === 'cascade' && refGoal ? 'Cascade Down from ' + refGoal.code : 'Add Hierarchical Goal'),
+            width: 620, height: 'auto', showCloseButton: true, visible: true,
+            contentTemplate: function (ce) {
+                var fEl = $('<div>').appendTo(ce);
+                var formInst = fEl.dxForm({
+                    formData: data, colCount: 2, labelLocation: 'top',
+                    items: [
+                        { dataField: 'code', label: { text: 'Code' }, isRequired: true },
+                        { dataField: 'tier', label: { text: 'Hierarchy Tier' }, editorType: 'dxSelectBox', editorOptions: { items: ALIGN_TIERS, displayExpr: 'label', valueExpr: 'id' } },
+                        { dataField: 'perspective', label: { text: 'BSC Perspective' }, editorType: 'dxSelectBox', editorOptions: { items: ALIGN_PERSP.slice(1) } },
+                        { dataField: 'owner', label: { text: 'Owner Unit / Role' } },
+                        { dataField: 'title', colSpan: 2, label: { text: 'Objective Statement' }, isRequired: true },
+                        { dataField: 'target', label: { text: 'Target' } },
+                        { dataField: 'actual', label: { text: 'Actual' } },
+                        { dataField: 'measure', label: { text: 'Linked Company Measure' } },
+                        { dataField: 'weight', label: { text: 'Weight %' }, editorType: 'dxNumberBox' },
+                        { dataField: 'rationale', colSpan: 2, label: { text: 'How It Supports ICT / Company' }, editorType: 'dxTextArea' }
+                    ]
+                }).dxForm('instance');
+                var bar = $('<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">').appendTo(ce);
+                $('<div>').appendTo(bar).dxButton({ text: 'Cancel', onClick: function () { pop.hide(); } });
+                $('<div>').appendTo(bar).dxButton({
+                    text: mode === 'cascade' ? 'Create Cascaded Goal' : 'Save Goal', type: 'success',
+                    onClick: function () {
+                        var v = formInst.validate();
+                        if (v && !v.isValid) return;
+                        var fd = formInst.option('formData');
+                        if (mode === 'edit' && refGoal) {
+                            Object.assign(refGoal, fd);
+                            window.epms.toast('Updated goal ' + fd.code + '.');
+                        } else {
+                            fd.id = 'goal-' + Date.now();
+                            alignGoals.push(fd);
+                            alignState.selectedId = fd.id;
+                            window.epms.toast('Added goal ' + fd.code + '.');
+                        }
+                        pop.hide();
+                        renderAlignmentBoard();
+                    }
+                });
+            }
+        }).dxPopup('instance');
+    }
+
+    function renderAlignmentBoard() {
+        var trace = computeTraceSet(alignState.selectedId);
+        var q = (alignState.query || '').toLowerCase();
+
+        var $strip = $('#alignTierStrip').empty();
+        ALIGN_TIERS.forEach(function (t) {
+            var tNodes = alignGoals.filter(function (g) { return g.tier === t.id; });
+            var avg = tNodes.length ? (tNodes.reduce(function (s, x) { return s + Number(x.score || 0); }, 0) / tNodes.length).toFixed(1) : '0.0';
+            var $btn = $('<button type="button" class="epms-tier-card' + (alignState.tier === t.id ? ' active' : '') + '">')
+                .html('<div class="t-step">' + t.step + '. ' + window.epms.esc(t.shortLabel) + '</div>'
+                    + '<div class="t-name">' + window.epms.esc(t.role) + '</div>'
+                    + '<div class="t-meta"><span>' + tNodes.length + ' goals</span><span>' + avg + '% avg</span></div>')
+                .on('click', function () {
+                    alignState.tier = (alignState.tier === t.id) ? 'ALL' : t.id;
+                    renderAlignmentBoard();
+                });
+            $strip.append($btn);
+        });
+
+        var visTiers = alignState.tier === 'ALL' ? ALIGN_TIERS : ALIGN_TIERS.filter(function (t) { return t.id === alignState.tier; });
+        var $cols = $('#alignColumns').empty().toggleClass('single-tier', visTiers.length === 1);
+        visTiers.forEach(function (t) {
+            var colGoals = alignGoals.filter(function (g) {
+                if (g.tier !== t.id) return false;
+                if (alignState.persp !== 'All' && g.perspective !== alignState.persp) return false;
+                if (q && (g.code + ' ' + g.title + ' ' + g.measure + ' ' + g.rationale).toLowerCase().indexOf(q) < 0) return false;
+                return true;
+            });
+            var $col = $('<div class="epms-cascade-col">');
+            var $head = $('<div class="epms-cascade-col-head">')
+                .html('<div><div style="font-size:11px;font-weight:700;color:var(--epms-teal)">Level ' + t.step + ' · ' + window.epms.esc(t.shortLabel) + '</div><div style="font-size:12.5px;font-weight:700">' + window.epms.esc(t.label) + '</div></div>');
+            $('<button type="button" class="epms-col-bulk-btn" title="Add Goal">+ Add</button>')
+                .on('click', function () { openAlignModal('create', null, t.id); })
+                .appendTo($head);
+            $col.append($head);
+
+            var $body = $('<div class="epms-cascade-col-body">');
+            if (!colGoals.length) {
+                $body.append('<div class="epms-muted" style="font-size:12px;text-align:center;padding:16px">No matching goals</div>');
+            } else {
+                colGoals.forEach(function (g) {
+                    var cls = 'epms-goal-card';
+                    if (alignState.selectedId === g.id) cls += ' selected';
+                    else if (alignState.selectedId && trace.active[g.id]) cls += ' in-trace';
+                    else if (alignState.selectedId) cls += ' dimmed';
+                    var $card = $('<button type="button" class="' + cls + '">')
+                        .html('<div class="g-top"><span>' + window.epms.esc(g.code) + '</span><span>' + Number(g.score).toFixed(1) + '%</span></div>'
+                            + '<div class="g-title">' + window.epms.esc(g.title) + '</div>'
+                            + '<div class="g-foot"><span>' + window.epms.esc(g.target) + '</span><span>' + g.weight + '% wt</span></div>')
+                        .on('click', function () {
+                            alignState.selectedId = (alignState.selectedId === g.id) ? '' : g.id;
+                            renderAlignmentBoard();
+                        });
+                    $body.append($card);
+                });
+            }
+            $col.append($body);
+            $cols.append($col);
+        });
+
+        var sel = alignGoals.find(function (g) { return g.id === alignState.selectedId; });
+        var $insp = $('#alignInspector');
+        if (!sel) { $insp.hide().empty(); return; }
+        $insp.show().empty();
+
+        var ancIds = Object.keys(trace.anc);
+        var descIds = Object.keys(trace.desc);
+        var $top = $('<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px">');
+        $top.append('<div><div style="font-size:14px;font-weight:700">' + window.epms.esc(sel.code + ' — ' + sel.title) + '</div>'
+            + '<div class="epms-muted" style="font-size:12px">' + window.epms.esc(sel.perspective + ' · Owner: ' + sel.owner + ' · Target: ' + sel.target + ' · Actual: ' + sel.actual) + '</div></div>');
+        var $acts = $('<div class="epms-toolbar" style="margin:0">').appendTo($top);
+        if (sel.tier !== 'INDIVIDUAL') {
+            $('<div>').appendTo($acts).dxButton({ text: 'Cascade Down', icon: 'hierarchy', type: 'success', onClick: function () { openAlignModal('cascade', sel); } });
+        }
+        $('<div>').appendTo($acts).dxButton({ text: 'Edit', icon: 'edit', onClick: function () { openAlignModal('edit', sel); } });
+        $('<div>').appendTo($acts).dxButton({
+            text: 'Delete', icon: 'trash', type: 'danger',
+            onClick: function () {
+                alignGoals = alignGoals.filter(function (x) { return x.id !== sel.id; });
+                alignGoals.forEach(function (x) { x.parents = (x.parents || []).filter(function (pid) { return pid !== sel.id; }); });
+                alignState.selectedId = '';
+                window.epms.toast('Removed ' + sel.code + '.');
+                renderAlignmentBoard();
+            }
+        });
+        $insp.append($top);
+
+        var $grid = $('<div class="epms-lineage-grid">').appendTo($insp);
+        $grid.append('<div class="epms-lineage-box"><div style="font-weight:700;margin-bottom:4px">Linked Company Measure</div>'
+            + '<div style="color:var(--epms-teal);font-weight:600">' + window.epms.esc(sel.measure) + '</div>'
+            + '<div style="font-weight:700;margin:8px 0 4px">How It Supports Parent / Company</div>'
+            + '<div>' + window.epms.esc(sel.rationale) + '</div></div>');
+
+        var $upBox = $('<div class="epms-lineage-box"><div style="font-weight:700;margin-bottom:6px">Upstream Strategy (' + ancIds.length + ')</div></div>').appendTo($grid);
+        if (!ancIds.length) $upBox.append('<div class="epms-muted">Top-level Company Balanced Scorecard objective.</div>');
+        ancIds.forEach(function (aid) {
+            var ag = alignGoals.find(function (x) { return x.id === aid; });
+            if (!ag) return;
+            $('<div style="padding:4px 0;border-bottom:1px solid var(--epms-border);cursor:pointer">')
+                .html('<strong>' + window.epms.esc(ag.code) + '</strong> · ' + window.epms.esc(ag.title))
+                .on('click', function () { alignState.selectedId = ag.id; renderAlignmentBoard(); })
+                .appendTo($upBox);
+        });
+
+        var $dnBox = $('<div class="epms-lineage-box"><div style="font-weight:700;margin-bottom:6px">Downstream Cascaded Execution (' + descIds.length + ')</div></div>').appendTo($grid);
+        if (!descIds.length) $dnBox.append('<div class="epms-muted">Individual Network Engineer execution leaf goal.</div>');
+        descIds.forEach(function (did) {
+            var dg = alignGoals.find(function (x) { return x.id === did; });
+            if (!dg) return;
+            $('<div style="padding:4px 0;border-bottom:1px solid var(--epms-border);cursor:pointer">')
+                .html('<strong>' + window.epms.esc(dg.code) + '</strong> · ' + window.epms.esc(dg.title))
+                .on('click', function () { alignState.selectedId = dg.id; renderAlignmentBoard(); })
+                .appendTo($dnBox);
+        });
+    }
+
+    window.epms.toolbar('#tbGoalAlign', [
+        { text: 'Add Goal', icon: 'add', type: 'success', onClick: function () { openAlignModal('create', null, alignState.tier === 'ALL' ? 'ICT_DEPT' : alignState.tier); } }
+    ]);
+    window.epms.createExportToolbar('#tbAlignExport', {
+        scope: 'cascade',
+        onExportExcel: function () {
+            var tierSummary = ALIGN_TIERS.map(function (t) {
+                var tNodes = alignGoals.filter(function (g) { return g.tier === t.id; });
+                var avg = tNodes.length ? Number((tNodes.reduce(function (s, x) { return s + Number(x.score || 0); }, 0) / tNodes.length).toFixed(1)) : 0;
+                return { Step: t.step, Tier: t.label, Role: t.role, GoalsCount: tNodes.length, AvgScorePct: avg };
+            });
+            var matrixRows = alignGoals.map(function (g) {
+                return {
+                    Code: g.code, Tier: g.tier, Perspective: g.perspective, Objective: g.title,
+                    Target: g.target, Actual: g.actual, ScorePct: Number(g.score || 0), WeightPct: g.weight,
+                    LinkedMeasure: g.measure, Owner: g.owner, Status: g.status, SupportRationale: g.rationale
+                };
+            });
+            window.epms.exportWorkbookXls([
+                { name: 'Tier Summary', rows: tierSummary },
+                { name: 'Cascaded Metrics Matrix', rows: matrixRows }
+            ], 'EPMS_Cascaded_Goal_Alignment');
+        },
+        onExportPdf: function () {
+            window.epms.exportStructuredPdf(
+                'EPMS Cascaded Metrics & Hierarchical Goal Alignment Plan',
+                'Hierarchy: Company -> DG -> DDG -> ICT Department -> Network Team -> Individual',
+                [
+                    {
+                        heading: '6-Tier Alignment Rollup',
+                        columns: ['Step', 'Hierarchy Tier', 'Governance Role', 'Goals', 'Avg Score %'],
+                        rows: ALIGN_TIERS.map(function (t) {
+                            var tNodes = alignGoals.filter(function (g) { return g.tier === t.id; });
+                            var avg = tNodes.length ? (tNodes.reduce(function (s, x) { return s + Number(x.score || 0); }, 0) / tNodes.length).toFixed(1) : '0.0';
+                            return ['0' + t.step, t.label, t.role, String(tNodes.length), avg + '%'];
+                        })
+                    },
+                    {
+                        heading: 'Cascaded Objectives Matrix',
+                        columns: ['Code', 'Tier', 'Perspective', 'Objective', 'Linked Measure', 'Target', 'Score'],
+                        rows: alignGoals.map(function (g) {
+                            return [g.code, g.tier, g.perspective, g.title, g.measure, g.target, Number(g.score || 0).toFixed(1) + '%'];
+                        })
+                    }
+                ],
+                'EPMS_Cascaded_Goal_Alignment'
+            );
+        }
+    });
+    $('#alignPerspTabs').dxTabs({
+        items: ALIGN_PERSP.map(function (p) { return { text: p === 'All' ? 'All Perspectives' : p, value: p }; }),
+        selectedIndex: 0,
+        onItemClick: function (e) { alignState.persp = e.itemData.value; renderAlignmentBoard(); }
+    });
+    $('#alignSearchBox').dxTextBox({
+        placeholder: 'Search goal, measure, or support link…', width: 250, valueChangeEvent: 'keyup',
+        onValueChanged: function (e) { alignState.query = e.value || ''; renderAlignmentBoard(); }
+    });
+    $('#alignClearBtn').dxButton({
+        text: 'Clear Trace', icon: 'refresh',
+        onClick: function () { alignState.selectedId = ''; alignState.tier = 'ALL'; alignState.persp = 'All'; alignState.query = ''; renderAlignmentBoard(); }
+    });
+    renderAlignmentBoard();
+
+    /* ---------- Live 6-Tier Bottom-Up Roll-Up Preview ---------- */
+    var latestWbRollup = null;
+    var wbRollupFilter = { tier: 'ALL', band: 'ALL', type: 'ALL' };
+    var wbFilterReady = false;
+
+    function filterWbRollupNodes(allNodes, state) {
+        var list = allNodes || [];
+        if (state.tier === 'ALL' && state.band === 'ALL' && state.type === 'ALL') {
+            return { nodes: list, matchedCount: list.length };
+        }
+        var byId = {};
+        list.forEach(function (n) { byId[n.nodeId] = n; });
+        var matched = list.filter(function (n) {
+            if (state.tier !== 'ALL' && String(n.tier || '').toUpperCase() !== state.tier) return false;
+            if (state.band !== 'ALL' && String(n.thresholdBand || '').toUpperCase() !== state.band) return false;
+            if (state.type !== 'ALL') {
+                var nt = String(n.subjectType || (String(n.tier || '').toUpperCase() === 'INDIVIDUAL' ? 'EMPLOYEE' : 'UNIT')).toUpperCase();
+                if (nt !== state.type) return false;
+            }
+            return true;
+        });
+        var included = {};
+        matched.forEach(function (n) {
+            var cur = n, guard = 0;
+            while (cur && guard++ < 12) {
+                included[cur.nodeId] = cur;
+                cur = cur.parentNodeId ? byId[cur.parentNodeId] : null;
+            }
+        });
+        return { nodes: Object.keys(included).map(function (k) { return included[k]; }), matchedCount: matched.length };
+    }
+
+    function ensureWbRollupFilters() {
+        if (wbFilterReady) return;
+        wbFilterReady = true;
+        $('#rfWbTier').dxSelectBox({
+            items: [
+                { value: 'ALL', text: 'All 6 Tiers' },
+                { value: 'COMPANY', text: 'Tier 1 · Company Strategy' },
+                { value: 'DIRECTOR_GENERAL', text: 'Tier 2 · Director General' },
+                { value: 'DEPUTY_DG', text: 'Tier 3 · Deputy DG' },
+                { value: 'DEPARTMENT', text: 'Tier 4 · Department / ICT / Hub' },
+                { value: 'TEAM', text: 'Tier 5 · Team / Branch' },
+                { value: 'INDIVIDUAL', text: 'Tier 6 · Individual' }
+            ],
+            displayExpr: 'text', valueExpr: 'value', value: wbRollupFilter.tier, width: 220,
+            onValueChanged: function (ev) { wbRollupFilter.tier = ev.value || 'ALL'; renderWbRollupTree(); }
+        });
+        $('#rfWbBand').dxSelectBox({
+            items: [
+                { value: 'ALL', text: 'All Bands' },
+                { value: 'EXCEEDING', text: 'Exceeding (>=90%)' },
+                { value: 'ON_TRACK', text: 'On Track (80-89%)' },
+                { value: 'WATCH', text: 'Watch (70-79%)' },
+                { value: 'CRITICAL', text: 'Critical (<70%)' }
+            ],
+            displayExpr: 'text', valueExpr: 'value', value: wbRollupFilter.band, width: 170,
+            onValueChanged: function (ev) { wbRollupFilter.band = ev.value || 'ALL'; renderWbRollupTree(); }
+        });
+        $('#rfWbType').dxSelectBox({
+            items: [
+                { value: 'ALL', text: 'Units & Individuals' },
+                { value: 'UNIT', text: 'Organizational Units' },
+                { value: 'EMPLOYEE', text: 'Individual Employees' }
+            ],
+            displayExpr: 'text', valueExpr: 'value', value: wbRollupFilter.type, width: 175,
+            onValueChanged: function (ev) { wbRollupFilter.type = ev.value || 'ALL'; renderWbRollupTree(); }
+        });
+        $('#rfWbReset').dxButton({
+            text: 'Reset', icon: 'undo', stylingMode: 'text',
+            onClick: function () {
+                wbRollupFilter = { tier: 'ALL', band: 'ALL', type: 'ALL' };
+                $('#rfWbTier').dxSelectBox('instance').option('value', 'ALL');
+                $('#rfWbBand').dxSelectBox('instance').option('value', 'ALL');
+                $('#rfWbType').dxSelectBox('instance').option('value', 'ALL');
+                renderWbRollupTree();
+            }
+        });
+    }
+
+    function renderWbRollupTree() {
+        if (!latestWbRollup) return;
+        var allNodes = latestWbRollup.nodes || [];
+        var filtered = filterWbRollupNodes(allNodes, wbRollupFilter);
+        var isFiltered = wbRollupFilter.tier !== 'ALL' || wbRollupFilter.band !== 'ALL' || wbRollupFilter.type !== 'ALL';
+        $('#rfWbMeta').text(
+            isFiltered
+                ? ('Matched ' + filtered.matchedCount + ' node(s) · ' + filtered.nodes.length + ' shown with parent chain')
+                : ('Showing all ' + allNodes.length + ' hierarchy nodes')
+        );
+        $('#wbRollupTree').dxTreeList({
+            dataSource: filtered.nodes,
+            keyExpr: 'nodeId',
+            parentIdExpr: 'parentNodeId',
+            rootValue: null,
+            showBorders: true,
+            showRowLines: true,
+            rowAlternationEnabled: true,
+            autoExpandAll: true,
+            columnAutoWidth: true,
+            scrolling: { mode: 'standard', useNative: true },
+            searchPanel: { visible: true, width: 200, placeholder: 'Search nodes...' },
+            columns: [
+                { dataField: 'code', caption: 'Code', width: 105 },
+                { dataField: 'name', caption: 'Unit / Employee', minWidth: 210 },
+                { dataField: 'tier', caption: 'Tier', width: 140, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'directScorePct', caption: 'Direct %', width: 90, alignment: 'right', format: '#,##0.0' },
+                { dataField: 'employeeRollupPct', caption: 'Emp %', width: 85, alignment: 'right', format: '#,##0.0' },
+                { dataField: 'childRollupPct', caption: 'Child %', width: 85, alignment: 'right', format: '#,##0.0' },
+                { dataField: 'effectiveScorePct', caption: 'Effective %', width: 108, alignment: 'right', cellTemplate: function (c, i) { c.html(i.value != null ? window.epms.ragBadge(i.value) : '<span class="epms-muted">—</span>'); } },
+                { dataField: 'weightPct', caption: 'Wt %', width: 75, alignment: 'right', format: '#,##0.0' },
+                { dataField: 'contributionPoints', caption: 'Contrib pts', width: 98, alignment: 'right', format: '#,##0.00' },
+                { dataField: 'thresholdBand', caption: 'Band', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+            ]
+        });
+    }
+
+    function exportWbRollupPdf() {
+        if (!latestWbRollup || !(latestWbRollup.nodes || []).length) {
+            window.epms.toast('Wait for roll-up data to load before exporting PDF.', 'warning');
+            return;
+        }
+        var filtered = filterWbRollupNodes(latestWbRollup.nodes || [], wbRollupFilter);
+        var scopeLbl = 'Tier: ' + wbRollupFilter.tier + ' | Band: ' + wbRollupFilter.band + ' | Type: ' + wbRollupFilter.type;
+        window.epms.exportStructuredPdf(
+            'Cascading Workbench — 6-Tier Roll-Up Report',
+            'Cycle: ' + (latestWbRollup.cycleLabel || 'Active') + ' | Period: ' + (latestWbRollup.periodLabel || '—') + ' | ' + scopeLbl,
+            [
+                {
+                    heading: '1. Tier Consolidation Summary',
+                    columns: ['Tier', 'Nodes', 'Avg Score %', 'At Risk'],
+                    rows: (latestWbRollup.tierSummary || []).map(function (t) {
+                        return [t.tier, t.nodesCount || 0, t.avgScorePct != null ? Number(t.avgScorePct).toFixed(1) + '%' : '—', t.atRiskCount || 0];
+                    })
+                },
+                {
+                    heading: '2. Roll-Up Hierarchy (' + filtered.nodes.length + ' nodes)',
+                    columns: ['Code', 'Unit / Employee', 'Tier', 'Direct %', 'Emp %', 'Child %', 'Effective %', 'Wt %', 'Contrib pts', 'Band'],
+                    rows: filtered.nodes.map(function (n) {
+                        return [
+                            n.code || '', n.name || '', n.tier || '',
+                            n.directScorePct != null ? Number(n.directScorePct).toFixed(1) + '%' : '—',
+                            n.employeeRollupPct != null ? Number(n.employeeRollupPct).toFixed(1) + '%' : '—',
+                            n.childRollupPct != null ? Number(n.childRollupPct).toFixed(1) + '%' : '—',
+                            n.effectiveScorePct != null ? Number(n.effectiveScorePct).toFixed(1) + '%' : '—',
+                            n.weightPct != null ? Number(n.weightPct).toFixed(1) + '%' : '—',
+                            n.contributionPoints != null ? Number(n.contributionPoints).toFixed(2) : '—',
+                            n.thresholdBand || ''
+                        ];
+                    })
+                }
+            ],
+            'EPSS_Workbench_6Tier_Rollup_' + new Date().toISOString().slice(0, 10),
+            {
+                companyName: 'Ethiopian Pharmaceuticals Supply Service (EPSS)',
+                badgeText: 'EPMS',
+                badgeSub: 'CASCADE ROLLUP',
+                summaryCards: [
+                    { label: 'Company Score', value: latestWbRollup.companyScorePct != null ? Number(latestWbRollup.companyScorePct).toFixed(2) + '%' : '—' },
+                    { label: 'Units', value: String(latestWbRollup.unitsEvaluated || 0) },
+                    { label: 'Employees', value: String(latestWbRollup.employeesEvaluated || 0) },
+                    { label: 'INV-21 Dedup', value: String(latestWbRollup.deduplicatedLinksCount || 0) }
+                ]
+            }
+        );
+    }
+
+    function loadWbRollup() {
+        ensureWbRollupFilters();
+        var qs = currentCycle ? '?cycleId=' + encodeURIComponent(currentCycle) : '';
+        $.getJSON('/api/v1/scoring/hierarchical-rollup' + qs).done(function (report) {
+            latestWbRollup = report;
+            var companyStr = report.companyScorePct != null ? Number(report.companyScorePct).toFixed(2) + '%' : '—';
+            $('#wbRollupMeta').text(
+                'Cycle: ' + (report.cycleLabel || 'Active') + ' · Period: ' + (report.periodLabel || '—')
+                + ' · Company Score: ' + companyStr
+                + ' · Units: ' + (report.unitsEvaluated || 0)
+                + ' · Employees: ' + (report.employeesEvaluated || 0)
+                + ' · INV-21 Dedup: ' + (report.deduplicatedLinksCount || 0)
+            );
+            renderWbRollupTree();
+        }).fail(function () {
+            $('#wbRollupMeta').text('Unable to load live roll-up hierarchy right now.');
+            $('#rfWbMeta').text('Roll-up unavailable');
+        });
+    }
+
+    window.epms.toolbar('#tbWbRollup', [
+        { text: 'Refresh', icon: 'refresh', onClick: loadWbRollup },
+        { text: 'Export Roll-Up PDF', icon: 'exportpdf', stylingMode: 'outlined', onClick: exportWbRollupPdf },
+        {
+            text: 'Recalculate & Persist',
+            icon: 'save',
+            type: 'success',
+            onClick: function () {
+                var cid = (latestWbRollup && latestWbRollup.cycleId) || currentCycle;
+                var pid = latestWbRollup && latestWbRollup.periodId;
+                if (!cid || !pid) {
+                    window.epms.toast('Wait for roll-up load to resolve active cycle and period.', 'warning');
+                    return;
+                }
+                window.epms.postJson('/api/v1/scoring/hierarchical-rollup/apply', { cycleId: cid, periodId: pid })
+                    .done(function (res) {
+                        if (res && res.report) {
+                            latestWbRollup = res.report;
+                            loadWbRollup();
+                        }
+                        window.epms.toast('Persisted ' + ((res && res.persistedUnits) || 0) + ' unit roll-up summary record(s).');
+                    })
+                    .fail(function (xhr) {
+                        window.epms.toast('Roll-up persist failed: ' + window.epms.apiError(xhr), 'error');
+                    });
+            }
+        }
+    ]);
+    loadWbRollup();
+})();
+</script>
+}

@@ -1,0 +1,231 @@
+@{
+    ViewData["Title"] = "Learning, Surveys & Assist Hub";
+    ViewData["PageTitle"] = "Learning, Culture & Surveys Hub";
+    ViewData["PageSub"] = "Unified workspace for Individual Development Plans, Learning & Certifications, Engagement Surveys, and Governed Writing Assist.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div id="devHubTabs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var qsTab = (new URLSearchParams(location.search).get('tab') || '').toLowerCase();
+    var initialIndex = qsTab === 'surveys' ? 1 : qsTab === 'aiassist' ? 2 : 0;
+
+    var selectedPlan = null;
+    var empSelBox = null;
+
+    function selEmp() { return empSelBox ? empSelBox.option('value') : null; }
+
+    function simpleGrid(sel, rows, cols, key, onSel) {
+        $(sel).dxDataGrid({
+            dataSource: rows || [],
+            showBorders: true,
+            rowAlternationEnabled: true,
+            paging: { pageSize: 10 },
+            keyExpr: key,
+            selection: onSel ? { mode: 'single' } : undefined,
+            onSelectionChanged: onSel ? function (e) { if (e.selectedRowsData.length) onSel(e.selectedRowsData[0]); } : undefined,
+            columns: cols
+        });
+    }
+
+    function loadGoals(planId) {
+        $.getJSON('/api/v1/idps/' + planId + '/goals').done(function (rows) {
+            simpleGrid('#hubGoalGrid', rows, [
+                { dataField: 'titleEn', caption: 'Goal' },
+                { dataField: 'goalType', caption: 'Type', width: 120 },
+                { dataField: 'currentValue', caption: 'Current', width: 90, alignment: 'right' },
+                { dataField: 'targetValue', caption: 'Target', width: 90, alignment: 'right' },
+                { dataField: 'progressPct', caption: 'Progress %', width: 110, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                { dataField: 'status', caption: 'Status', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+            ], 'goalId');
+        }).fail(function () { simpleGrid('#hubGoalGrid', [], [{ dataField: 'titleEn', caption: 'Goal' }], 'goalId'); });
+    }
+
+    function loadEmployee(empId) {
+        if (!empId) return;
+        $.getJSON('/api/v1/idps?employeeId=' + encodeURIComponent(empId)).done(function (plans) {
+            simpleGrid('#hubIdpGrid', plans, [
+                { dataField: 'titleEn', caption: 'Plan' },
+                { dataField: 'status', caption: 'Status', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'progressPct', caption: 'Progress %', width: 110, alignment: 'right' },
+                { dataField: 'createdAtUtc', caption: 'Created', dataType: 'datetime', width: 155 }
+            ], 'planId', function (row) { selectedPlan = row; $('#hubGoalFor').text(row.titleEn); loadGoals(row.planId); });
+            if (plans && plans.length) { selectedPlan = plans[0]; $('#hubGoalFor').text(plans[0].titleEn); loadGoals(plans[0].planId); }
+            else { selectedPlan = null; $('#hubGoalFor').text('select a plan'); simpleGrid('#hubGoalGrid', [], [{ dataField: 'titleEn', caption: 'Goal' }], 'goalId'); }
+        });
+        $.getJSON('/api/v1/learning?employeeId=' + encodeURIComponent(empId)).done(function (rows) {
+            simpleGrid('#hubLearnGrid', rows, [
+                { dataField: 'titleEn', caption: 'Course' },
+                { dataField: 'provider', caption: 'Provider', width: 110 },
+                { dataField: 'completionPct', caption: 'Complete %', width: 110, alignment: 'right' },
+                { dataField: 'status', caption: 'Status', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'dueDateUtc', caption: 'Due', dataType: 'datetime', width: 155 }
+            ], 'assignmentId');
+        });
+        $.getJSON('/api/v1/certifications?employeeId=' + encodeURIComponent(empId)).done(function (rows) {
+            simpleGrid('#hubCertGrid', rows, [
+                { dataField: 'nameEn', caption: 'Certification' },
+                { dataField: 'issuer', caption: 'Issuer', width: 160 },
+                { dataField: 'issuedAtUtc', caption: 'Issued', dataType: 'datetime', width: 145 },
+                { dataField: 'expiresAtUtc', caption: 'Expires', dataType: 'datetime', width: 145 },
+                { dataField: 'status', caption: 'Status', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+            ], 'certificationId');
+        });
+    }
+
+    window.epms.tabs('#devHubTabs', [
+        {
+            title: 'IDPs, Learning & Certifications',
+            icon: 'doc',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                var empHost = $('<div>').appendTo(tb);
+                empSelBox = empHost.dxSelectBox({
+                    dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 300, searchEnabled: true, placeholder: 'Select employee',
+                    onValueChanged: function (e) { if (e.value) loadEmployee(e.value); }
+                }).dxSelectBox('instance');
+                window.epms.lookupItems('employees').done(function (emps) {
+                    var list = (emps || []).map(function (e) { return { id: e.id, label: (e.code ? e.code + ' — ' : '') + e.label }; });
+                    empSelBox.option('dataSource', list);
+                    if (list.length) empSelBox.option('value', list[0].id);
+                });
+
+                $('<div>').appendTo(tb).dxButton({
+                    text: 'New IDP', icon: 'add', type: 'success',
+                    onClick: function () {
+                        var eid = selEmp(); if (!eid) { window.epms.toast('Select an employee first.', 'warning'); return; }
+                        window.epms.openCrud({
+                            title: 'New Development Plan', url: '/api/v1/idps',
+                            fields: [{ name: 'titleEn', label: 'Title (EN)', required: true, maxLength: 200 }],
+                            transform: function (d) { d.employeeId = eid; return d; },
+                            onSaved: function () { loadEmployee(eid); }
+                        });
+                    }
+                });
+                $('<div>').appendTo(tb).dxButton({
+                    text: 'Add Goal', icon: 'add',
+                    onClick: function () {
+                        if (!selectedPlan) { window.epms.toast('Select a development plan first.', 'warning'); return; }
+                        window.epms.openCrud({
+                            title: 'New Development Goal', url: '/api/v1/idps/' + selectedPlan.planId + '/goals',
+                            fields: [
+                                { name: 'titleEn', label: 'Title (EN)', required: true },
+                                { name: 'goalType', label: 'Type', type: 'select', items: ['SKILL', 'CERTIFICATION', 'EXPERIENCE', 'EDUCATION'].map(function (s) { return { id: s, text: s }; }) },
+                                { name: 'targetValue', label: 'Target', type: 'number', required: true, min: 0 },
+                                { name: 'currentValue', label: 'Current', type: 'number', min: 0 },
+                                { name: 'status', label: 'Status', type: 'select', items: ['OPEN', 'IN_PROGRESS', 'COMPLETED'].map(function (s) { return { id: s, text: s }; }) }
+                            ],
+                            onSaved: function () { loadEmployee(selEmp()); }
+                        });
+                    }
+                });
+                $('<div>').appendTo(tb).dxButton({
+                    text: 'Assign Learning', icon: 'book',
+                    onClick: function () {
+                        var eid = selEmp(); if (!eid) { window.epms.toast('Select an employee first.', 'warning'); return; }
+                        window.epms.openCrud({
+                            title: 'Assign Learning', url: '/api/v1/learning',
+                            fields: [
+                                { name: 'titleEn', label: 'Course Title', required: true },
+                                { name: 'provider', label: 'Provider', type: 'select', items: ['INTERNAL', 'EXTERNAL'].map(function (s) { return { id: s, text: s }; }) },
+                                { name: 'completionPct', label: 'Complete %', type: 'number', min: 0, max: 100 }
+                            ],
+                            transform: function (d) { d.employeeId = eid; return d; },
+                            onSaved: function () { loadEmployee(eid); }
+                        });
+                    }
+                });
+                $('<div>').appendTo(tb).dxButton({
+                    text: 'Add Certification', icon: 'shield',
+                    onClick: function () {
+                        var eid = selEmp(); if (!eid) { window.epms.toast('Select an employee first.', 'warning'); return; }
+                        window.epms.openCrud({
+                            title: 'Add Certification', url: '/api/v1/certifications',
+                            fields: [
+                                { name: 'nameEn', label: 'Certification Name', required: true },
+                                { name: 'issuer', label: 'Issuer', required: true },
+                                { name: 'issuedAtUtc', label: 'Issued Date', type: 'date', required: true },
+                                { name: 'expiresAtUtc', label: 'Expires Date', type: 'date' }
+                            ],
+                            transform: function (d) { d.employeeId = eid; return d; },
+                            onSaved: function () { loadEmployee(eid); }
+                        });
+                    }
+                });
+
+                el.append('<h4 style="margin:6px 0">Individual Development Plans</h4><div id="hubIdpGrid"></div>');
+                el.append('<h4 style="margin:14px 0 6px">Goals — <span id="hubGoalFor">select a plan</span></h4><div id="hubGoalGrid"></div>');
+                el.append('<h4 style="margin:14px 0 6px">Assigned Learning</h4><div id="hubLearnGrid"></div>');
+                el.append('<h4 style="margin:14px 0 6px">Certifications</h4><div id="hubCertGrid"></div>');
+            }
+        },
+        {
+            title: 'Engagement Surveys',
+            icon: 'chart',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                var surveyGrid = null;
+                $('<div>').appendTo(tb).dxButton({
+                    text: 'New Survey', icon: 'add', type: 'success',
+                    onClick: function () {
+                        window.epms.openCrud({
+                            title: 'Create Engagement Survey', url: '/api/v1/surveys',
+                            data: { isAnonymous: true, status: 'DRAFT' },
+                            fields: [
+                                { name: 'title', label: 'Survey Title', required: true, colSpan: 2 },
+                                { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 },
+                                { name: 'isAnonymous', label: 'Anonymous Responses', type: 'checkbox' }
+                            ],
+                            onSaved: function () { if (surveyGrid) surveyGrid.refresh(); }
+                        });
+                    }
+                });
+                $('<div id="hubSurveyGrid">').appendTo(el);
+                surveyGrid = window.epms.grid('#hubSurveyGrid', {
+                    url: '/api/data/EngagementSurvey',
+                    keyField: 'surveyId',
+                    exportFileName: 'EPMS_Surveys',
+                    columns: [
+                        { dataField: 'title', caption: 'Survey Title', minWidth: 240 },
+                        { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'isAnonymous', caption: 'Anonymous', dataType: 'boolean', width: 110 },
+                        { dataField: 'createdAtUtc', caption: 'Created', dataType: 'datetime', width: 160, sortOrder: 'desc' }
+                    ]
+                });
+            }
+        },
+        {
+            title: 'KPI & Writing Assist',
+            icon: 'info',
+            render: function (el) {
+                $('<div class="epms-callout" style="margin-bottom:12px">').text('Governed drafting utilities: checks review text for bias, drafts concise performance narratives, and summarizes bullets without modifying scores.').appendTo(el);
+                var inputEl = $('<div style="margin-bottom:10px">').appendTo(el).dxTextArea({
+                    height: 110,
+                    placeholder: 'Paste KPI narrative, accomplishment notes, or draft review feedback...'
+                }).dxTextArea('instance');
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                var outBox = $('<pre class="epms-kpi-sim-box" style="white-space:pre-wrap;min-height:90px;margin-top:10px">').text('Output will appear here...').appendTo(el);
+
+                function runAssist(url, key) {
+                    var txt = String(inputEl.option('value') || '').trim();
+                    if (!txt) { window.epms.toast('Enter text first.', 'warning'); return; }
+                    var payload = {}; payload[key] = txt;
+                    window.epms.postJson(url, payload)
+                        .done(function (res) { outBox.text(typeof res === 'string' ? res : JSON.stringify(res, null, 2)); })
+                        .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                }
+                $('<div>').appendTo(tb).dxButton({ text: 'Check Bias', icon: 'warning', onClick: function () { runAssist('/api/v1/ai-assist/bias-check', 'text'); } });
+                $('<div>').appendTo(tb).dxButton({ text: 'Draft Review', icon: 'edit', type: 'default', onClick: function () { runAssist('/api/v1/ai-assist/draft-review', 'bullets'); } });
+                $('<div>').appendTo(tb).dxButton({ text: 'Summarize', icon: 'doc', type: 'success', onClick: function () { runAssist('/api/v1/ai-assist/summarize', 'text'); } });
+            }
+        }
+    ], { selectedIndex: initialIndex });
+})();
+</script>
+}

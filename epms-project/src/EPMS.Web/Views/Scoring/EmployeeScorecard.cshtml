@@ -1,0 +1,116 @@
+@{
+    ViewData["Title"] = "Employee Performance Contract";
+    ViewData["PageTitle"] = "Employee Scorecard & Dual-Track Contract";
+    ViewData["PageSub"] = "Compute dual-track final performance combining Results, Competency, and 360 Multi-Rater weights, and export signed PDF performance contracts.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("360° Competency Scores", "/People/Competency") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Dual-Track Performance Calculator</h3>
+        <span class="epms-muted" style="font-size:12.5px">Uses Job Family &beta;-weights across Results, Competency, and Multi-Rater feedback</span>
+    </div>
+    <div class="epms-toolbar">
+        <div id="fEmp"></div>
+        <div id="fPeriod"></div>
+        <div id="btnDual"></div>
+        <div id="btnPdf"></div>
+    </div>
+    <div id="dualPanel"><div class="epms-empty">Select an employee and fiscal period, then click Compute Dual-Track Score.</div></div>
+    <div id="dualChart" style="margin-top:12px"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Scorecard Snapshots Register</h3>
+        <span class="epms-muted" style="font-size:12.5px">Double-click a snapshot to inspect breakdown &amp; SHA-256 hash</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empBox, periodBox;
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/snapshots', keyField: 'snapshotId', exportFileName: 'Employee_Snapshots', filterRow: true,
+        columns: [
+            { dataField: 'subjectType', caption: 'Subject', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'snapshotVersion', caption: 'Ver', width: 70, alignment: 'right', format: 'v#' },
+            { dataField: 'resultsScore', caption: 'Results %', width: 110, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'competencyScore', caption: 'Competency %', width: 120, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'multiRaterScore', caption: '360 %', width: 100, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'finalScore', caption: 'Final Score', width: 120, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'finalRating', caption: 'Rating', width: 85, alignment: 'right' },
+            { dataField: 'finalizedAtUtc', caption: 'Finalized At', dataType: 'datetime', width: 165, sortOrder: 'desc' }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Employee Snapshot v' + (r.snapshotVersion || 1), [
+                { label: 'Snapshot ID', value: r.snapshotId },
+                { label: 'Subject Type', html: window.epms.statusBadge(r.subjectType) },
+                { label: 'Results / Competency / 360', value: [r.resultsScore, r.competencyScore, r.multiRaterScore].map(function (v) { return v != null ? v.toFixed(1) + '%' : '—'; }).join(' / ') },
+                { label: 'Final Score', html: window.epms.ragBadge(r.finalScore) },
+                { label: 'Final Rating', value: (r.finalRating || '—') + ' / 5' },
+                { label: 'Payload SHA-256', value: r.payloadSha256 || '—' },
+                { label: 'Finalized By', value: r.finalizedBy || '—' }
+            ]);
+        }
+    });
+
+    empBox = $('#fEmp').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 260, placeholder: 'Select Employee', searchEnabled: true }).dxSelectBox('instance');
+    periodBox = $('#fPeriod').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 230, placeholder: 'Select Fiscal Period', searchEnabled: true }).dxSelectBox('instance');
+
+    $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('periods')).done(function (eRes, pRes) {
+        var emps = eRes[0] || [], periods = pRes[0] || [];
+        empBox.option('dataSource', emps);
+        periodBox.option('dataSource', periods);
+        if (emps.length) empBox.option('value', emps[0].id);
+        if (periods.length) periodBox.option('value', periods[0].id);
+    });
+
+    $('#btnDual').dxButton({
+        text: 'Compute Dual-Track Score', icon: 'equalizer', type: 'default',
+        onClick: function () {
+            var eid = empBox.option('value'), pid = periodBox.option('value');
+            if (!eid || !pid) { window.epms.toast('Select employee and period.', 'warning'); return; }
+            $.getJSON('/api/v1/people/' + eid + '/dual-track?periodId=' + pid).done(function (d) {
+                $('#dualPanel').html(
+                    '<div class="kpi-row">' +
+                    '<div class="kpi-card green"><div class="label">Final Dual-Track Score</div><div class="value epms-tabular">' + (d.final != null ? d.final.toFixed(2) + '%' : '—') + '</div><div class="delta">Rating ' + (d.rating || '—') + ' / 5</div></div>' +
+                    '<div class="kpi-card"><div class="label">Results (' + d.betas.results + '%)</div><div class="value epms-tabular">' + (d.results != null ? d.results.toFixed(2) + '%' : '—') + '</div></div>' +
+                    '<div class="kpi-card blue"><div class="label">Competency (' + d.betas.competency + '%)</div><div class="value epms-tabular">' + (d.competency != null ? d.competency.toFixed(2) + '%' : '—') + '</div></div>' +
+                    '<div class="kpi-card amber"><div class="label">360 Multi-Rater (' + d.betas.multiRater360 + '%)</div><div class="value epms-tabular">' + (d.multiRater360 != null ? d.multiRater360.toFixed(2) + '%' : '—') + '</div></div>' +
+                    '</div>'
+                );
+                window.epms.chart('#dualChart', {
+                    dataSource: [
+                        { track: 'Results (' + d.betas.results + '%)', score: d.results || 0 },
+                        { track: 'Competency (' + d.betas.competency + '%)', score: d.competency || 0 },
+                        { track: '360° Multi-Rater (' + d.betas.multiRater360 + '%)', score: d.multiRater360 || 0 },
+                        { track: 'Final Composite', score: d.final || 0 }
+                    ],
+                    height: 240,
+                    commonSeriesSettings: { argumentField: 'track', type: 'bar', color: '#16a34a' },
+                    series: [{ valueField: 'score', name: 'Score %' }],
+                    valueAxis: { max: 120, title: { text: 'Score %' } },
+                    legend: { visible: false }
+                });
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    $('#btnPdf').dxButton({
+        text: 'Download Contract PDF', icon: 'exportpdf', type: 'success',
+        onClick: function () {
+            var eid = empBox.option('value'), pid = periodBox.option('value');
+            if (!eid || !pid) { window.epms.toast('Select employee and period.', 'warning'); return; }
+            location.href = '/api/v1/reports/pdf/employee-contract?employeeId=' + encodeURIComponent(eid) + '&periodId=' + encodeURIComponent(pid);
+        }
+    });
+})();
+</script>
+}

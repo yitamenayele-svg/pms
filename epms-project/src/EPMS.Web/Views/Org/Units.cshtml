@@ -1,0 +1,242 @@
+@{
+    ViewData["Title"] = "Organizational Units";
+    ViewData["PageTitle"] = "Organizational Units";
+    ViewData["PageSub"] = "Manage the enterprise hierarchy from headquarters down to branches, directorates, divisions, and teams with live employee headcounts.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="tbUnits"></div>
+    </div>
+    <div id="tree"></div>
+</div>
+
+@section Scripts {
+<script>
+    var tree = window.epms.tree('#tree', {
+        url: '/api/v1/org/units/tree',
+        columns: [
+            { dataField: 'unitCode', caption: 'Code', width: 130 },
+            { dataField: 'nameEn', caption: 'Unit Name (EN)' },
+            { dataField: 'nameAm', caption: 'Amharic Name', width: 210 },
+            { dataField: 'levelStage', caption: 'Level', width: 80 },
+            { dataField: 'unitType', caption: 'Type', width: 140 },
+            { dataField: 'regionCode', caption: 'Region', width: 110 },
+            { dataField: 'employeeCount', caption: 'Employees', width: 105, alignment: 'right' },
+            { dataField: 'isActive', caption: 'Active', width: 85, dataType: 'boolean' }
+        ],
+        onRowDblClick: function (e) { if (e.data) location.href = '/Org/UnitDetail?id=' + e.data.id; }
+    });
+
+    function selectedUnit() {
+        var keys = tree.getSelectedRowKeys();
+        if (!keys.length) return null;
+        var rows = tree.getVisibleRows();
+        for (var i = 0; i < rows.length; i++) if (rows[i].key === keys[0]) return rows[i].data;
+        return null;
+    }
+
+    function unitFields(units) {
+        return [
+            { name: 'parentUnitId', label: 'Parent Unit', type: 'select', items: (units || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
+            { name: 'unitCode', label: 'Unit Code', required: true, maxLength: 30 },
+            { name: 'nameEn', label: 'Name (EN)', required: true, maxLength: 200 },
+            { name: 'nameAm', label: 'Name (AM)', maxLength: 200 },
+            { name: 'levelStage', label: 'Level Stage (1-7)', type: 'number', min: 1, max: 7 },
+            { name: 'unitType', label: 'Unit Type', type: 'select', items: ['ENTERPRISE', 'BRANCH', 'DIRECTORATE', 'DIVISION', 'TEAM', 'SECTION'].map(function (t) { return { id: t, text: t }; }) },
+            { name: 'regionCode', label: 'Region Code', maxLength: 20 }
+        ];
+    }
+
+    function editUnit(unit) {
+        window.epms.lookupItems('units').done(function (units) {
+            var parents = (units || []).filter(function (u) { return u.id !== unit.id; });
+            window.epms.openCrud({
+                title: 'Edit Unit — ' + unit.unitCode,
+                url: '/api/v1/org/units/' + unit.id, method: 'PUT',
+                data: { unitCode: unit.unitCode, nameEn: unit.nameEn, nameAm: unit.nameAm || '', levelStage: unit.levelStage, unitType: unit.unitType || 'SECTION', regionCode: unit.regionCode || '', parentUnitId: unit.parentId || null },
+                fields: unitFields(parents),
+                onSaved: function () { tree.refresh(); }
+            });
+        });
+    }
+
+    window.epms.toolbar('#tbUnits', [
+        { text: 'New Unit', icon: 'add', type: 'success', onClick: function () {
+            window.epms.lookupItems('units').done(function (units) {
+                var sel = selectedUnit();
+                window.epms.openCrud({
+                    title: sel ? 'New Sub-Unit under ' + sel.unitCode : 'New Root Unit',
+                    url: '/api/v1/org/units',
+                    data: sel ? { parentUnitId: sel.id, unitType: 'DIRECTORATE' } : { unitType: 'BRANCH' },
+                    fields: unitFields(units),
+                    onSaved: function () { tree.refresh(); }
+                });
+            });
+        } },
+        { text: 'Edit Selected', icon: 'edit', onClick: function () {
+            var u = selectedUnit();
+            if (!u) { window.epms.toast('Select a unit row first.', 'warning'); return; }
+            editUnit(u);
+        } },
+        { text: 'Unit Detail & Composition', icon: 'preferences', onClick: function () {
+            var u = selectedUnit();
+            if (!u) { window.epms.toast('Select a unit row first.', 'warning'); return; }
+            location.href = '/Org/UnitDetail?id=' + u.id;
+        } },
+        { text: 'Expand All', icon: 'plus', onClick: function () { tree.expandAll(); } },
+        { text: 'Collapse All', icon: 'minus', onClick: function () { tree.collapseAll(); } }
+    ]);
+</script>
+
+<div class="epms-card" style="margin-top:16px">
+    <div class="epms-card-header">
+        <h3>Enterprise Org Structure, Matrix Reporting &amp; Transitive Closure (v4.0)</h3>
+    </div>
+    <div id="orgV4Tabs"></div>
+</div>
+
+<script>
+(function () {
+    var regGrid, gradeGrid, repGrid, closureGrid;
+    function loadRegions() {
+        $.getJSON('/api/v1/v4/regions').done(function (d) { if (regGrid) regGrid.option('dataSource', d || []); });
+    }
+    function loadGrades() {
+        $.getJSON('/api/v1/v4/job-grades').done(function (d) { if (gradeGrid) gradeGrid.option('dataSource', d || []); });
+    }
+    function loadReporting() {
+        $.getJSON('/api/v1/v4/reporting-lines').done(function (d) { if (repGrid) repGrid.option('dataSource', d || []); });
+    }
+    function loadClosure() {
+        $.getJSON('/api/v1/v4/org-closure').done(function (d) {
+            $('#closureCount').text('Closure Pairs: ' + ((d && d.totalPairs) || 0));
+            if (closureGrid) closureGrid.option('dataSource', (d && d.items) || []);
+        });
+    }
+
+    window.epms.tabs('#orgV4Tabs', [
+        {
+            title: 'Regions & Job Grades', icon: 'globe',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="btnNewRegion">').appendTo(tb);
+                $('<div id="btnNewGrade">').appendTo(tb);
+                var row = $('<div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">').appendTo(el);
+                var rDiv = $('<div>').appendTo(row);
+                var gDiv = $('<div>').appendTo(row);
+
+                regGrid = rDiv.dxDataGrid({
+                    dataSource: [], keyExpr: 'regionId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 },
+                    columns: [
+                        { dataField: 'regionCode', caption: 'Code', width: 110 },
+                        { dataField: 'regionName', caption: 'Region Name' },
+                        { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 85 }
+                    ]
+                }).dxDataGrid('instance');
+
+                gradeGrid = gDiv.dxDataGrid({
+                    dataSource: [], keyExpr: 'jobGradeId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 },
+                    columns: [
+                        { dataField: 'jobGradeCode', caption: 'Code', width: 100 },
+                        { dataField: 'jobGradeName', caption: 'Grade Name' },
+                        { dataField: 'gradeLevel', caption: 'Level', width: 80, alignment: 'right' }
+                    ]
+                }).dxDataGrid('instance');
+
+                $('#btnNewRegion').dxButton({
+                    text: 'New Region', icon: 'add', type: 'success',
+                    onClick: function () {
+                        window.epms.openCrud({
+                            title: 'New Enterprise Region', url: '/api/v1/v4/regions',
+                            fields: [{ name: 'regionCode', label: 'Code', required: true }, { name: 'regionName', label: 'Region Name', required: true }],
+                            onSaved: loadRegions
+                        });
+                    }
+                });
+                $('#btnNewGrade').dxButton({
+                    text: 'New Job Grade', icon: 'add',
+                    onClick: function () {
+                        window.epms.openCrud({
+                            title: 'New Job Grade', url: '/api/v1/v4/job-grades',
+                            fields: [{ name: 'jobGradeCode', label: 'Code', required: true }, { name: 'jobGradeName', label: 'Grade Name', required: true }, { name: 'gradeLevel', label: 'Level', type: 'number', min: 1, max: 30 }],
+                            data: { gradeLevel: 1 }, onSaved: loadGrades
+                        });
+                    }
+                });
+                loadRegions(); loadGrades();
+            }
+        },
+        {
+            title: 'Matrix Reporting Lines', icon: 'group',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="btnNewReporting">').appendTo(tb);
+                var gHost = $('<div>').appendTo(el);
+                repGrid = gHost.dxDataGrid({
+                    dataSource: [], keyExpr: 'reportingLineId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 10 },
+                    columns: [
+                        { dataField: 'employeeId', caption: 'Employee ID', width: 230 },
+                        { dataField: 'managerEmployeeId', caption: 'Manager Employee ID', width: 230 },
+                        { dataField: 'relationshipType', caption: 'Relationship', width: 130 },
+                        { dataField: 'weight', caption: 'Weight %', width: 100, alignment: 'right' },
+                        { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 85 }
+                    ]
+                }).dxDataGrid('instance');
+
+                $('#btnNewReporting').dxButton({
+                    text: 'Add Matrix Reporting Line', icon: 'add', type: 'success',
+                    onClick: function () {
+                        window.epms.lookupItems('employees').done(function (emps) {
+                            var items = (emps || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+                            window.epms.openCrud({
+                                title: 'Add Matrix Reporting Line', url: '/api/v1/v4/reporting-lines',
+                                data: { relationshipType: 'Functional', weight: 100 },
+                                fields: [
+                                    { name: 'employeeId', label: 'Employee', type: 'select', required: true, items: items },
+                                    { name: 'managerEmployeeId', label: 'Manager', type: 'select', required: true, items: items },
+                                    { name: 'relationshipType', label: 'Type', type: 'select', required: true, items: ['Functional', 'Administrative', 'Project'].map(function (t) { return { id: t, text: t }; }) },
+                                    { name: 'weight', label: 'Weight %', type: 'number', min: 1, max: 100 }
+                                ],
+                                onSaved: loadReporting
+                            });
+                        });
+                    }
+                });
+                loadReporting();
+            }
+        },
+        {
+            title: 'Org Closure Hierarchy', icon: 'hierarchy',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="btnRebuildClosure">').appendTo(tb);
+                $('<span id="closureCount" style="font-variant-numeric:tabular-nums;font-weight:600;color:var(--epms-muted);align-self:center;margin-left:8px">Closure Pairs: —</span>').appendTo(tb);
+                var gHost = $('<div>').appendTo(el);
+                closureGrid = gHost.dxDataGrid({
+                    dataSource: [], keyExpr: 'closureId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 12 },
+                    columns: [
+                        { dataField: 'ancestorUnitId', caption: 'Ancestor Unit ID' },
+                        { dataField: 'descendantUnitId', caption: 'Descendant Unit ID' },
+                        { dataField: 'depth', caption: 'Depth', width: 90, alignment: 'right' },
+                        { dataField: 'rebuiltAtUtc', caption: 'Rebuilt At', dataType: 'datetime', width: 180 }
+                    ]
+                }).dxDataGrid('instance');
+
+                $('#btnRebuildClosure').dxButton({
+                    text: 'Rebuild Org Closure', icon: 'refresh', type: 'default',
+                    onClick: function () {
+                        window.epms.postJson('/api/v1/v4/org-closure/rebuild', {})
+                            .done(function (r) { window.epms.toast('Rebuilt ' + r.pairs + ' org closure pairs.'); loadClosure(); })
+                            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                });
+                loadClosure();
+            }
+        }
+    ]);
+})();
+</script>
+}

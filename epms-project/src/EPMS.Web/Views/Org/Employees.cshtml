@@ -1,0 +1,134 @@
+@{
+    ViewData["Title"] = "Employee Directory";
+    ViewData["PageTitle"] = "Employees Directory";
+    ViewData["PageSub"] = "Server-mode paginated employee directory scoped to your organizational subtree. Add, edit, deactivate, or restore staff records and inspect scorecard assignments.";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("kEmpTotal", "Directory Scope", "", "Total records", "mint"),
+        ("kEmpActive", "Active Staff (Sample)", "", "Currently active", "aqua"),
+        ("kEmpUnits", "Org Units", "", "Mapped hierarchy nodes", "blue")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Employee Master Register</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnNewEmp"></div>
+            <div id="btnEditEmp"></div>
+            <div id="btnDeactEmp"></div>
+            <div id="btnRestEmp"></div>
+            <div id="btnDetail"></div>
+            <a href="/Org/Assignments" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none;padding:7px 14px;border-radius:8px">Assignments &amp; Acting</a>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var selectedEmp = null, unitMap = {}, unitsLookup = [], positionsLookup = [];
+
+    function loadLookupsAndStats() {
+        $.when(
+            $.getJSON('/api/data/employees', { skip: 0, take: 200, requireTotalCount: true }),
+            window.epms.lookupItems('units'),
+            window.epms.lookupItems('positions')
+        ).done(function (eRes, uRes, pRes) {
+            var data = (eRes[0] && eRes[0].data) ? eRes[0].data : [];
+            var active = data.filter(function (e) { return String(e.employmentStatus || '').toUpperCase() === 'ACTIVE'; }).length;
+            $('#kEmpTotal').text(eRes[0] && eRes[0].totalCount != null ? eRes[0].totalCount : data.length);
+            $('#kEmpActive').text(active);
+            unitsLookup = uRes[0] || [];
+            positionsLookup = pRes[0] || [];
+            unitsLookup.forEach(function (u) { unitMap[u.id] = (u.code ? u.code + ' — ' : '') + u.label; });
+            $('#kEmpUnits').text(unitsLookup.length);
+            grid.refresh();
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/employees', keyField: 'employeeId', filterRow: true, exportFileName: 'Employees_Directory', allowGrouping: true,
+        columns: [
+            { dataField: 'hrExternalId', caption: 'HR ID', width: 120 },
+            { dataField: 'fullNameEn', caption: 'Full Name (EN)', minWidth: 180 },
+            { dataField: 'fullNameAm', caption: 'Amharic Name', width: 190, visible: false },
+            { dataField: 'primaryUnitId', caption: 'Primary Unit', minWidth: 180, calculateDisplayValue: function (r) { return unitMap[r.primaryUnitId] || r.primaryUnitId || '—'; } },
+            { dataField: 'email', caption: 'Email', width: 220 },
+            { dataField: 'gradeCode', caption: 'Grade', width: 95 },
+            { dataField: 'employmentStatus', caption: 'Status', width: 115, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
+            { dataField: 'preferredCalendar', caption: 'Calendar', width: 95 },
+            { dataField: 'preferredLanguage', caption: 'Lang', width: 85 }
+        ],
+        onSelectionChanged: function (e) { selectedEmp = (e.selectedRowsData || [])[0] || null; },
+        onRowDblClick: function (e) { if (e.data) location.href = '/Org/EmployeeDetail?id=' + e.data.employeeId; }
+    });
+
+    function openEmpForm(existing) {
+        var unitItems = unitsLookup.map(function (u) { return { id: u.id, text: (u.code ? u.code + ' — ' : '') + u.label }; });
+        var posItems = positionsLookup.map(function (p) { return { id: p.id, text: (p.code ? p.code + ' — ' : '') + p.label }; });
+        window.epms.openCrud({
+            title: existing ? 'Edit Employee — ' + existing.fullNameEn : 'New Employee Record',
+            url: existing ? '/api/v1/crud/Employee/' + encodeURIComponent(existing.employeeId) : '/api/v1/crud/Employee',
+            method: existing ? 'PUT' : 'POST',
+            data: existing ? Object.assign({}, existing) : { employmentStatus: 'ACTIVE', preferredCalendar: 'GC', preferredLanguage: 'en', employmentType: 'PERMANENT', ftePct: 100 },
+            fields: [
+                { name: 'hrExternalId', label: 'HR External ID', required: true, maxLength: 32 },
+                { name: 'fullNameEn', label: 'Full Name (EN)', required: true, maxLength: 160 },
+                { name: 'fullNameAm', label: 'Full Name (AM)', maxLength: 160 },
+                { name: 'email', label: 'Work Email', email: true, maxLength: 180 },
+                { name: 'primaryUnitId', label: 'Primary Org Unit', type: 'select', required: true, items: unitItems },
+                { name: 'jobPositionId', label: 'Job Position', type: 'select', items: posItems },
+                { name: 'gradeCode', label: 'Grade Code', maxLength: 20 },
+                { name: 'employmentStatus', label: 'Status', type: 'select', items: ['ACTIVE', 'ON_LEAVE', 'INACTIVE'].map(function (s) { return { id: s, text: s }; }) },
+                { name: 'preferredCalendar', label: 'Calendar', type: 'select', items: [{ id: 'GC', text: 'Gregorian (GC)' }, { id: 'ET', text: 'Ethiopian (ET)' }] },
+                { name: 'preferredLanguage', label: 'Language', type: 'select', items: [{ id: 'en', text: 'English' }, { id: 'am', text: 'Amharic' }, { id: 'ar', text: 'Arabic' }] }
+            ],
+            onSaved: loadLookupsAndStats
+        });
+    }
+
+    $('#btnNewEmp').dxButton({ text: 'New Employee', icon: 'add', type: 'success', onClick: function () { openEmpForm(null); } });
+    $('#btnEditEmp').dxButton({
+        text: 'Edit', icon: 'edit',
+        onClick: function () {
+            if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; }
+            openEmpForm(selectedEmp);
+        }
+    });
+    $('#btnDeactEmp').dxButton({
+        text: 'Deactivate', icon: 'trash', type: 'danger',
+        onClick: function () {
+            if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; }
+            window.epms.confirmAction('Deactivate Employee', 'Mark "' + selectedEmp.fullNameEn + '" as INACTIVE?', function () {
+                window.epms.deleteJson('/api/v1/crud/Employee/' + encodeURIComponent(selectedEmp.employeeId))
+                    .done(function () { window.epms.toast('Employee deactivated.'); selectedEmp = null; loadLookupsAndStats(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+    $('#btnRestEmp').dxButton({
+        text: 'Restore', icon: 'refresh',
+        onClick: function () {
+            if (!selectedEmp) { window.epms.toast('Select an inactive employee row first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/crud/Employee/' + encodeURIComponent(selectedEmp.employeeId) + '/restore', {})
+                .done(function () { window.epms.toast('Employee restored to ACTIVE.'); loadLookupsAndStats(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+    $('#btnDetail').dxButton({
+        text: 'Profile & Assignments', icon: 'user', type: 'default',
+        onClick: function () {
+            if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; }
+            location.href = '/Org/EmployeeDetail?id=' + selectedEmp.employeeId;
+        }
+    });
+
+    loadLookupsAndStats();
+})();
+</script>
+}

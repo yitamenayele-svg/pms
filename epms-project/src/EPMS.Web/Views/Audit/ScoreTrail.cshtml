@@ -1,0 +1,73 @@
+@{
+    ViewData["Title"] = "Score Audit Trail";
+    ViewData["PageTitle"] = "Cryptographic Score Audit Trail";
+    ViewData["PageSub"] = "Immutable, SHA-256 hash-chained ledger of every cycle, cascade, actual, snapshot, restatement, and policy mutation.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Auditor Overview", "/Dashboard/Auditor") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Ledger Events</div><div class="value epms-tabular" id="kAudTotal">—</div></div>
+    <div class="kpi-card green"><div class="label">Chain Verification</div><div class="value" id="kAudChain">Unverified</div></div>
+    <div class="kpi-card blue"><div class="label">Latest Seq #</div><div class="value epms-tabular" id="kAudSeq">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Audit Ledger Entries</h3>
+        <div class="epms-toolbar" style="margin:0"><div id="btnChain"></div></div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    $.getJSON('/api/data/audit', { skip: 0, take: 1, sort: JSON.stringify([{ selector: 'eventSeq', desc: true }]) }).done(function (res) {
+        $('#kAudTotal').text(res && res.totalCount != null ? res.totalCount : '—');
+        var top = res && res.data && res.data[0];
+        $('#kAudSeq').text(top && top.eventSeq != null ? top.eventSeq : '—');
+    });
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/audit', keyField: 'auditId', exportFileName: 'Score_Audit_Trail', filterRow: true,
+        columns: [
+            { dataField: 'eventSeq', caption: 'Seq', width: 80, alignment: 'right', sortOrder: 'desc' },
+            { dataField: 'entityType', caption: 'Entity', width: 150 },
+            { dataField: 'eventType', caption: 'Event', width: 170, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'actorUserId', caption: 'Actor', width: 170 },
+            { dataField: 'scoreDelta', caption: 'Score Delta', width: 110, alignment: 'right', dataType: 'number', format: '#,##0.##' },
+            { dataField: 'entrySha256', caption: 'Entry SHA-256', width: 210 },
+            { dataField: 'createdAtUtc', caption: 'Timestamp', dataType: 'datetime', width: 165 }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Audit Trail Entry #' + (r.eventSeq || ''), [
+                { label: 'Entity', value: r.entityType + ' · ' + r.entityId },
+                { label: 'Event', html: window.epms.statusBadge(r.eventType) },
+                { label: 'Actor / Principal', value: (r.actorUserId || '—') + (r.principalUserId ? ' (via ' + r.principalUserId + ')' : '') },
+                { label: 'Previous SHA-256', value: r.prevEntrySha256 || 'GENESIS' },
+                { label: 'Entry SHA-256', value: r.entrySha256 },
+                { label: 'Before Payload', value: r.beforePayloadJson || '—' },
+                { label: 'After Payload', value: r.afterPayloadJson || '—' },
+                { label: 'Timestamp', value: r.createdAtUtc ? new Date(r.createdAtUtc).toLocaleString() : '—' }
+            ], 760);
+        }
+    });
+
+    $('#btnChain').dxButton({
+        text: 'Verify Hash Chain Integrity', icon: 'shield', type: 'success',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            var targetId = (r && r.entityId) ? r.entityId : '00000000-0000-0000-0000-000000000000';
+            window.epms.postJson('/api/v1/snapshots/' + targetId + '/verify-chain', {}).done(function (d) {
+                $('#kAudChain').text(d.chainValid ? 'VALID' : 'BROKEN');
+                window.epms.toast(d.chainValid ? 'Audit hash chain VALID — tamper-evident.' : 'Chain integrity break detected.', d.chainValid ? 'success' : 'error');
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+})();
+</script>
+}

@@ -1,0 +1,130 @@
+@{
+    ViewData["Title"] = "People Analytics — Attrition & Equity";
+    ViewData["PageTitle"] = "People Analytics — Attrition & Equity";
+    ViewData["PageSub"] = "Transparent rule-based attrition risk signals, finalized scorecard equity distribution, and multi-dimensional workforce pivot.";
+    ViewData["ToolbarSlots"] = new[] { "btnRefresh" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Overall Average Score</div><div class="value" id="kDei">—</div><div class="delta">Employee snapshots</div></div>
+    <div class="kpi-card green"><div class="label">Employees Evaluated</div><div class="value" id="kDeiCount">—</div><div class="delta">Equity baseline</div></div>
+    <div class="kpi-card red"><div class="label">High Attrition Risk</div><div class="value" id="kHighRisk">—</div><div class="delta">Risk score &ge; 70</div></div>
+    <div class="kpi-card amber"><div class="label">Flagged Predictions</div><div class="value" id="kTotalRisk">—</div><div class="delta">Score &ge; 40</div></div>
+</div>
+
+<div class="epms-card">
+    <h3 style="margin-top:0">Score Distribution (Equity)</h3>
+    <div id="deiChart"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Attrition Risk Predictions</h3>
+        <span class="epms-muted" style="font-size:12.5px">Double-click a row to inspect individual contributing risk factors</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card">
+    <h3 style="margin-top:0">Workforce Pivot (dxPivotGrid)</h3>
+    <div style="color:var(--epms-muted);font-size:12.5px;margin-bottom:8px">Headcount and FTE by unit &times; grade &times; employment type &times; status &mdash; drag fields in the chooser (requires PeopleManage).</div>
+    <div id="pivotGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {};
+    var gridInst = null;
+
+    function empName(id) { return id ? (empMap[id] || String(id).slice(0, 8) + '…') : '—'; }
+
+    function parseFactors(json) {
+        try {
+            var arr = JSON.parse(json || '[]');
+            return Array.isArray(arr) ? arr : [];
+        } catch (e) { return []; }
+    }
+
+    function openPredictionDetail(r) {
+        if (!r) return;
+        var factors = parseFactors(r.riskFactorsJson);
+        window.epms.openDetail('Attrition Risk Breakdown — ' + empName(r.employeeId), [
+            { label: 'Employee', value: empName(r.employeeId) },
+            { label: 'Risk Band', html: window.epms.statusBadge(r.riskBand) },
+            { label: 'Composite Risk Score', value: (r.riskScore || 0) + ' / 100' },
+            { label: 'Predicted At', value: r.predictedAtUtc ? new Date(r.predictedAtUtc).toLocaleString() : '—' },
+            { label: 'Contributing Rule Signals', value: factors.length ? factors.join(', ') : 'None recorded' }
+        ], 580);
+    }
+
+    function loadDeiAndPivot() {
+        $.getJSON('/api/v1/analytics/dei').done(function (d) {
+            $('#kDei').text(d.overallAverage ? d.overallAverage.toFixed(2) + '%' : '—');
+            $('#kDeiCount').text(d.evaluated || 0);
+            window.epms.chart('#deiChart', {
+                dataSource: d.distribution || [],
+                height: 260,
+                commonSeriesSettings: { argumentField: 'bucket', type: 'bar', color: '#16a34a' },
+                series: [{ valueField: 'count', name: 'Employees' }],
+                legend: { visible: false }
+            });
+        });
+
+        $.getJSON('/api/v1/analytics/pivot/employees').done(function (rows) {
+            window.epms.pivot('#pivotGrid', rows, [
+                { dataField: 'unit', caption: 'Unit' },
+                { dataField: 'grade', caption: 'Grade' },
+                { dataField: 'employmentType', caption: 'Employment type' },
+                { dataField: 'legalEntity', caption: 'Legal entity' },
+                { dataField: 'location', caption: 'Location' },
+                { dataField: 'status', caption: 'Status' },
+                { dataField: 'employeeId', caption: 'Headcount', summaryType: 'count' },
+                { dataField: 'ftePct', caption: 'Avg FTE %', dataType: 'number', summaryType: 'avg', format: '#,##0.0' }
+            ], { title: 'Workforce pivot' });
+        }).fail(function () {
+            $('#pivotGrid').empty().append($('<div style="color:var(--epms-muted)">').text('Pivot data requires a privileged role (SystemAdmin / HR / Planning / Director-General).'));
+        });
+    }
+
+    window.epms.lookupItems('employees').done(function (emps) {
+        (emps || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+
+        gridInst = window.epms.grid('#grid', {
+            url: '/api/data/AttritionPrediction',
+            keyField: 'predictionId',
+            exportFileName: 'Attrition_Predictions',
+            onRowDblClick: function (e) { openPredictionDetail(e.data); },
+            onContentReady: function (e) {
+                var rows = e.component.getVisibleRows().map(function (r) { return r.data; }).filter(Boolean);
+                $('#kTotalRisk').text(e.component.totalCount() >= 0 ? e.component.totalCount() : rows.length);
+                $('#kHighRisk').text(rows.filter(function (x) { return x.riskBand === 'HIGH'; }).length);
+            },
+            columns: [
+                { dataField: 'employeeId', caption: 'Employee', width: 220, calculateDisplayValue: function (r) { return empName(r.employeeId); } },
+                { dataField: 'riskBand', caption: 'Risk Band', width: 120, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'riskScore', caption: 'Risk Score', width: 110, alignment: 'right', sortOrder: 'desc' },
+                { dataField: 'riskFactorsJson', caption: 'Transparent Factors', minWidth: 260, calculateDisplayValue: function (r) { return parseFactors(r.riskFactorsJson).join(', '); } },
+                { dataField: 'predictedAtUtc', caption: 'Evaluated At', dataType: 'datetime', width: 160 }
+            ]
+        });
+    });
+
+    loadDeiAndPivot();
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', onClick: function () { if (gridInst) gridInst.refresh(); loadDeiAndPivot(); } });
+    $('#btnRunAttr').dxButton({
+        text: 'Run Attrition Analysis', icon: 'runner', type: 'success',
+        onClick: function () {
+            window.epms.confirmAction('Run Rule-Based Attrition Scan', 'Evaluate up to 2,000 active employees against low-score, overdue-task, 90-day check-in, and open-PIP rules?', function () {
+                window.epms.postJson('/api/v1/analytics/attrition/run', {})
+                    .done(function (d) { window.epms.toast('Evaluated ' + d.evaluated + ' · flagged ' + d.flagged); if (gridInst) gridInst.refresh(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+})();
+</script>
+}

@@ -1,0 +1,91 @@
+@{
+    ViewData["Title"] = "Job Run Logs — Observability";
+    ViewData["PageTitle"] = "Background Job Run Logs";
+    ViewData["PageSub"] = "JOB-01…JOB-09 execution observability (Quartz.NET). Every run writes a JobRunLog row; JOB-07 dead-letters exhausted outbox deliveries.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Trigger Jobs Console", "/Admin/Jobs") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Tracked Jobs</div><div class="value epms-tabular" id="kJrJobs">—</div></div>
+    <div class="kpi-card green"><div class="label">Succeeded Runs</div><div class="value epms-tabular" id="kJrOk">—</div></div>
+    <div class="kpi-card red"><div class="label">Failed Runs</div><div class="value epms-tabular" id="kJrFail">—</div></div>
+    <div class="kpi-card blue"><div class="label">Avg Duration</div><div class="value epms-tabular" id="kJrMs">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fJob"></div><div id="btnRefresh"></div>
+    </div>
+    <h3 style="margin-top:0">Latest Run per Job</h3>
+    <div id="latestGrid"></div>
+    <h3 style="margin-top:16px">Run History</h3>
+    <div id="histGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var jobCodes = ['JOB-01','JOB-02','JOB-03','JOB-04','JOB-05','JOB-06','JOB-07','JOB-08','JOB-09'];
+    $('#fJob').dxSelectBox({
+        items: [{ id: '', text: 'All jobs' }].concat(jobCodes.map(function (c) { return { id: c, text: c }; })),
+        displayExpr: 'text', valueExpr: 'id', value: '', width: 180,
+        elementAttr: { 'aria-label': 'Job code filter' },
+        onValueChanged: function () { loadAll(); }
+    });
+
+    function renderGrid(sel, rows, key) {
+        $(sel).dxDataGrid({
+            dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 15 }, keyExpr: key,
+            columns: [
+                { dataField: 'jobCode', caption: 'Job', width: 100 },
+                { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'startedAtUtc', caption: 'Started', dataType: 'datetime', width: 160, sortOrder: 'desc' },
+                { dataField: 'completedAtUtc', caption: 'Completed', dataType: 'datetime', width: 160 },
+                { dataField: 'durationMs', caption: 'Duration (ms)', width: 115, alignment: 'right', dataType: 'number', format: '#,##0' },
+                { dataField: 'itemsProcessed', caption: 'Items', width: 90, alignment: 'right', dataType: 'number', format: '#,##0' },
+                { dataField: 'error', caption: 'Error', minWidth: 200 },
+                { dataField: 'detail', caption: 'Detail', minWidth: 200 }
+            ],
+            onRowDblClick: function (e) {
+                if (!e.data) return;
+                var r = e.data;
+                window.epms.openDetail('Job Execution ' + r.jobCode, [
+                    { label: 'Run ID', value: r.runId },
+                    { label: 'Status', html: window.epms.statusBadge(r.status) },
+                    { label: 'Duration / Items', value: (r.durationMs || 0) + ' ms · ' + (r.itemsProcessed || 0) + ' item(s)' },
+                    { label: 'Detail', value: r.detail || '—' },
+                    { label: 'Error', value: r.error || 'None' }
+                ]);
+            }
+        });
+    }
+
+    function loadAll() {
+        var code = $('#fJob').dxSelectBox('instance').option('value');
+        $.getJSON('/api/v1/admin/job-runs/latest').done(function (rows) {
+            var filtered = code ? (rows || []).filter(function (r) { return r.jobCode === code; }) : (rows || []);
+            $('#kJrJobs').text(filtered.length);
+            renderGrid('#latestGrid', filtered, 'runId');
+        });
+        $.getJSON('/api/v1/admin/job-runs?take=200' + (code ? '&jobCode=' + code : '')).done(function (rows) {
+            var list = rows || [];
+            var ok = 0, fail = 0, dur = 0;
+            list.forEach(function (r) {
+                var s = String(r.status || '').toUpperCase();
+                if (s === 'SUCCEEDED' || s === 'COMPLETED') ok++; else if (s === 'FAILED') fail++;
+                dur += Number(r.durationMs || 0);
+            });
+            $('#kJrOk').text(ok);
+            $('#kJrFail').text(fail);
+            $('#kJrMs').text(list.length ? Math.round(dur / list.length) + ' ms' : '—');
+            renderGrid('#histGrid', list, 'runId');
+        });
+    }
+
+    $('#btnRefresh').dxButton({ text: 'Refresh Logs', icon: 'refresh', type: 'success', onClick: loadAll });
+    loadAll();
+})();
+</script>
+}

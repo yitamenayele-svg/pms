@@ -1,0 +1,104 @@
+@{
+    ViewData["Title"] = "Workflow Approvals Inbox";
+    ViewData["PageTitle"] = "Workflow Approvals Inbox";
+    ViewData["PageSub"] = "Review assigned workflow steps, enforce quorum rules, approve or return submissions, and inspect historical step transition logs.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Manage Delegations", "/Workflow/Delegations") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Workflows</div><div class="value epms-tabular" id="kWfTotal">—</div></div>
+    <div class="kpi-card amber"><div class="label">Running / Pending</div><div class="value epms-tabular" id="kWfRun">—</div></div>
+    <div class="kpi-card green"><div class="label">Approved</div><div class="value epms-tabular" id="kWfAppr">—</div></div>
+    <div class="kpi-card red"><div class="label">Returned / Rejected</div><div class="value epms-tabular" id="kWfRet">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Approval Queue</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnAppr"></div>
+            <div id="btnReturn"></div>
+            <div id="btnReject"></div>
+            <div id="btnHistory"></div>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    function refreshStats() {
+        $.getJSON('/api/data/workflows', { skip: 0, take: 1000 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var run = 0, appr = 0, ret = 0;
+            rows.forEach(function (r) {
+                var s = String(r.status || '').toUpperCase();
+                if (s === 'RUNNING' || s === 'PENDING') run++;
+                else if (s === 'APPROVED' || s === 'COMPLETED') appr++;
+                else if (s === 'RETURNED' || s === 'REJECTED') ret++;
+            });
+            $('#kWfTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kWfRun').text(run);
+            $('#kWfAppr').text(appr);
+            $('#kWfRet').text(ret);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/workflows', keyField: 'workflowInstanceId', exportFileName: 'Workflow_Inbox', filterRow: true,
+        columns: [
+            { dataField: 'workflowType', caption: 'Workflow', width: 160 },
+            { dataField: 'entityType', caption: 'Entity Type', width: 150 },
+            { dataField: 'currentStepCode', caption: 'Current Step', width: 140 },
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'approvalsReceived', caption: 'Quorum', width: 95, alignment: 'right', calculateDisplayValue: function (r) { return (r.approvalsReceived || 0) + ' / ' + (r.quorumRequired || 1); } },
+            { dataField: 'currentAssigneeUserId', caption: 'Assignee', width: 165 },
+            { dataField: 'submittedByUserId', caption: 'Submitter', width: 165 },
+            { dataField: 'slaDueAtUtc', caption: 'SLA Due', dataType: 'datetime', width: 160 }
+        ],
+        onRowDblClick: function (e) {
+            if (e.data) window.epms.openWorkflowHistory(e.data.workflowInstanceId, 'History — ' + e.data.entityType + ' (' + e.data.currentStepCode + ')');
+        }
+    });
+
+    function wf(action) {
+        var r = grid.getSelectedRowsData()[0];
+        if (!r) { window.epms.toast('Select a workflow item first.', 'warning'); return; }
+        if (action === 'APPROVE') {
+            window.epms.confirmAction('Approve Workflow Step', 'Approve "' + r.entityType + '" at step "' + r.currentStepCode + '"?', function () {
+                window.epms.postJson('/api/v1/workflows/' + r.workflowInstanceId + '/transition', { action: action }).done(function () {
+                    window.epms.toast('Workflow approved.');
+                    grid.refresh();
+                    refreshStats();
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+            return;
+        }
+        window.epms.openCrud({
+            title: (action === 'REJECT' ? 'Reject' : 'Return') + ' Workflow Item',
+            intro: 'Please provide an explicit reason for ' + (action === 'REJECT' ? 'rejecting' : 'returning') + ' this submission.',
+            url: '/api/v1/workflows/' + r.workflowInstanceId + '/transition',
+            data: { action: action },
+            fields: [{ name: 'comment', label: 'Comment / Reason', type: 'textarea', required: true, maxLength: 500 }],
+            onSaved: function () { grid.refresh(); refreshStats(); }
+        });
+    }
+
+    $('#btnAppr').dxButton({ text: 'Approve', icon: 'check', type: 'success', onClick: function () { wf('APPROVE'); } });
+    $('#btnReturn').dxButton({ text: 'Return Step', icon: 'undo', onClick: function () { wf('RETURN'); } });
+    $('#btnReject').dxButton({ text: 'Reject', icon: 'close', type: 'danger', onClick: function () { wf('REJECT'); } });
+    $('#btnHistory').dxButton({
+        text: 'Step History', icon: 'clock',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a workflow item first.', 'warning'); return; }
+            window.epms.openWorkflowHistory(r.workflowInstanceId, 'Workflow History — ' + r.entityType + ' (' + r.currentStepCode + ')');
+        }
+    });
+    refreshStats();
+})();
+</script>
+}

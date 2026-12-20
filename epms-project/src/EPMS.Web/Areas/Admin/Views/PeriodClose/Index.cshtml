@@ -1,0 +1,80 @@
+@{
+    ViewData["Title"] = "Period Close Checklist";
+    ViewData["PageTitle"] = "Period Close & Locking Checklist";
+    ViewData["PageSub"] = "Verify period readiness, download official Period-Close PDF certificates, and lock fiscal measurement periods to freeze actual submissions.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Finalized Snapshots", "/Scoring/Snapshots") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Fiscal Periods</div><div class="value epms-tabular" id="kPcTotal">—</div></div>
+    <div class="kpi-card amber"><div class="label">Open Periods</div><div class="value epms-tabular" id="kPcOpen">—</div></div>
+    <div class="kpi-card green"><div class="label">Locked / Sealed</div><div class="value epms-tabular" id="kPcLocked">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Fiscal Periods Governance</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnCertPdf"></div>
+            <div id="btnLockP"></div>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    function refreshStats() {
+        $.getJSON('/api/data/periods', { skip: 0, take: 500 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var locked = rows.filter(function (r) { return !!r.isLocked; }).length;
+            $('#kPcTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kPcLocked').text(locked);
+            $('#kPcOpen').text(rows.length - locked);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/periods', keyField: 'periodId', exportFileName: 'Period_Close_Status', filterRow: true,
+        columns: [
+            { dataField: 'periodCode', caption: 'Code', width: 100 },
+            { dataField: 'periodType', caption: 'Type', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'labelEn', caption: 'Period Label', minWidth: 180 },
+            { dataField: 'startDateUtc', caption: 'Start Date', dataType: 'date', width: 120 },
+            { dataField: 'endDateUtc', caption: 'End Date', dataType: 'date', width: 120 },
+            { dataField: 'submissionClosesAtUtc', caption: 'Submission Cutoff', dataType: 'datetime', width: 165 },
+            { dataField: 'isLocked', caption: 'Locked', dataType: 'boolean', width: 95 }
+        ]
+    });
+
+    $('#btnCertPdf').dxButton({
+        text: 'Download Close Certificate PDF', icon: 'exportpdf', type: 'default',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a fiscal period row first.', 'warning'); return; }
+            location.href = '/api/v1/reports/pdf/period-close?periodId=' + encodeURIComponent(r.periodId);
+        }
+    });
+
+    $('#btnLockP').dxButton({
+        text: 'Lock Selected Period', icon: 'lock', type: 'danger',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a period first.', 'warning'); return; }
+            if (r.isLocked) { window.epms.toast('Period ' + r.periodCode + ' is already locked.', 'warning'); return; }
+            window.epms.confirmAction('Lock Fiscal Period', 'Lock ' + r.periodCode + '? Actual submissions will close immediately.', function () {
+                window.epms.postJson('/api/v1/cycles/' + r.cycleId + '/periods/' + r.periodId + '/lock', {}).done(function () {
+                    window.epms.toast('Fiscal period locked.');
+                    grid.refresh();
+                    refreshStats();
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+    refreshStats();
+})();
+</script>
+}

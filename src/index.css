@@ -1,0 +1,75 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --epms-brand: #16a34a;
+  --epms-brand-deep: #15803d;
+  --epms-brand-soft: #ecfdf5;
+  --epms-accent: #16a34a;
+  --epms-bg: #f8fafc;
+  --epms-surface: #ffffff;
+  --epms-subtle: #f1f5f9;
+  --epms-border: #eaeef2;
+  --epms-text: #0f172a;
+  --epms-muted: #64748b;
+}
+
+.dark {
+  --epms-brand: #22c55e;
+  --epms-brand-deep: #16a34a;
+  --epms-brand-soft: rgba(22, 163, 74, 0.14);
+  --epms-bg: #0b1117;
+  --epms-surface: #131b24;
+  --epms-subtle: #192430;
+  --epms-border: #22303e;
+  --epms-text: #e7eef5;
+  --epms-muted: #93a4b5;
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+    background-color: var(--epms-bg);
+    color: var(--epms-text);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  }
+
+  .font-mono, code, kbd, pre {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom slim scrollbars for dense sidebars and tables */
+.epms-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.epms-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+.epms-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  main {
+    padding: 0 !important;
+    max-width: none !important;
+  }
+}

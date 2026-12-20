@@ -1,0 +1,253 @@
+@{
+    ViewData["Title"] = "General Settings";
+    ViewData["PageTitle"] = "General Settings & System Configuration Center";
+    ViewData["PageSub"] = "Centralized configuration for organization, application, planning, evaluation, appearance, security, notifications, workflow, and data retention. Precedence: User > Period > Plan > Organization > Global > Default.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fSearch"></div>
+        <div id="fScope"></div>
+        <div id="fScopeId" style="display:none"></div>
+        <div id="btnSaveAll"></div>
+        <div id="btnResetSection"></div>
+        <div id="btnExport"></div>
+        <div id="btnImport"></div>
+    </div>
+    <div id="unsavedNote" style="display:none;color:#b3261e;font-weight:600;margin:6px 0">Unsaved changes pending</div>
+    <div style="display:grid;grid-template-columns:250px 1fr;gap:18px">
+        <div id="sectionList"></div>
+        <div>
+            <h3 id="sectionTitle" style="margin-top:0"></h3>
+            <p id="sectionDesc" style="color:var(--epms-muted);font-size:13px"></p>
+            <div id="fields"></div>
+        </div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <h3 style="margin-top:0">Configuration Change History (Audited)</h3>
+    <div id="historyGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var state = { sections: [], current: null, dirty: {}, canEdit: false };
+    var scopeBox, scopeIdBox = null;
+    var needsScope = false;
+
+    function apiHeaders() { return window.epms.headers(); }
+
+    function renderSections() {
+        $('#sectionList').dxList({
+            dataSource: state.sections.map(function (s) { return { key: s.name, label: s.name, count: s.settings.length }; }),
+            selectionMode: 'single', showSelectionControls: false,
+            itemTemplate: function (itemData) {
+                return $('<div>').append($('<span>').text(itemData.label), $('<span style="float:right;color:var(--epms-muted)">').text(String(itemData.count)));
+            },
+            onSelectionChanged: function (e) {
+                if (e.addedItems.length) showSection(e.addedItems[0].key);
+            }
+        });
+    }
+
+    function fieldWidget(container, def) {
+        var wrap = $('<div style="margin-bottom:12px">');
+        var label = def.label + (def.restartRequired ? ' [Restart Required]' : '') + (def.masked ? ' [Admin Only]' : '');
+        wrap.append($('<label style="font-weight:600;font-size:13px">').text(label));
+        if (def.description) wrap.append($('<div style="font-size:12px;color:var(--epms-muted);margin:2px 0 5px">').text(def.description));
+        var holder = $('<div>'); wrap.append(holder);
+        var editor = null;
+        var common = { value: def.value === '***' ? '' : def.value, width: '100%', disabled: !state.canEdit, placeholder: def.isDefault ? 'Default: ' + def.defaultValue : '' };
+        if (def.masked) {
+            holder.append($('<div style="color:var(--epms-muted);font-size:12.5px">').text('Sensitive credential — editable only by SystemAdmin.'));
+        } else if (def.type === 'Boolean') {
+            editor = holder.dxCheckBox({ value: String(def.value) === 'true', disabled: !state.canEdit });
+        } else if (def.type === 'Integer') {
+            editor = holder.dxNumberBox($.extend({}, common, { min: def.min, max: def.max, format: '#,##0' }));
+        } else if (def.type === 'Decimal') {
+            editor = holder.dxNumberBox($.extend({}, common, { min: def.min, max: def.max, format: '#,##0.00' }));
+        } else if (def.type === 'Select' || def.type === 'Currency' || def.type === 'Language') {
+            editor = holder.dxSelectBox({ dataSource: def.options || [], value: def.value, width: '100%', disabled: !state.canEdit });
+        } else if (def.type === 'Color') {
+            editor = holder.dxColorBox($.extend({}, common, {}));
+        } else {
+            editor = holder.dxTextBox(common);
+        }
+
+        function getValue() {
+            if (!editor) return def.value;
+            try {
+                var el = holder.find('.dx-widget').first();
+                var name = el.hasClass('dx-checkbox') ? 'dxCheckBox'
+                    : el.hasClass('dx-numberbox') ? 'dxNumberBox'
+                    : el.hasClass('dx-colorbox') ? 'dxColorBox'
+                    : el.hasClass('dx-selectbox') ? 'dxSelectBox' : 'dxTextBox';
+                var v = el[name]('instance').option('value');
+                return v === true || v === false ? String(v) : (v === null || v === undefined ? '' : String(v));
+            } catch (e) { return def.value; }
+        }
+        wrap.on('change keyup', function () { state.dirty[def.key] = getValue(); markDirty(); });
+        wrap.find('input, .dx-widget').on('change keyup', function () { state.dirty[def.key] = getValue(); markDirty(); });
+        return { wrap: wrap, getValue: getValue, def: def };
+    }
+
+    var currentFields = [];
+    function showSection(name) {
+        var sec = state.sections.find(function (s) { return s.name === name; });
+        if (!sec) return;
+        state.current = name;
+        state.dirty = {}; markDirty();
+        $('#sectionTitle').text(sec.name);
+        $('#sectionDesc').text('Organization-scoped defaults unless a Plan, Period, or User override is selected above. Highlighted labels differ from catalog defaults.');
+        var host = $('#fields').empty();
+        currentFields = [];
+        var q = ($('#fSearch').dxTextBox('instance').option('value') || '').toLowerCase();
+        sec.settings.filter(function (d) { return !q || (d.label + ' ' + d.key).toLowerCase().indexOf(q) > -1; }).forEach(function (def) {
+            var f = fieldWidget(host, def);
+            if (!def.isDefault) f.wrap.find('label').css('color', '#16a34a');
+            currentFields.push(f);
+            host.append(f.wrap);
+        });
+        if (!host.children().length) host.html('<div class="epms-empty">No settings match the search filter.</div>');
+    }
+
+    function markDirty() {
+        var dirty = Object.keys(state.dirty).length > 0;
+        $('#unsavedNote').css('display', dirty ? 'block' : 'none');
+    }
+
+    function scopePayload() {
+        var scope = scopeBox.dxSelectBox('instance').option('value');
+        var scopeIdVal = (needsScope && scopeIdBox) ? scopeIdBox.option('value') : null;
+        return { scope: scope, scopeId: (scope === 'Organization' || scope === 'Global') ? null : (scopeIdVal || null) };
+    }
+
+    function scopePayloadSafe() {
+        try { return scopePayload(); } catch (e) { return { scope: 'Organization', scopeId: null }; }
+    }
+
+    function saveSection() {
+        currentFields.forEach(function (f) { state.dirty[f.def.key] = f.getValue(); });
+        var keys = Object.keys(state.dirty).filter(function (k) { return state.dirty[k] !== undefined && state.dirty[k] !== null; });
+        if (!keys.length) { window.epms.toast('No changes to save.'); return; }
+        var sp = scopePayload();
+        if (needsScope && !sp.scopeId) { window.epms.toast('Select a target ' + sp.scope + ' override scope.', 'warning'); return; }
+        var chain = Promise.resolve();
+        keys.forEach(function (k) {
+            chain = chain.then(function () {
+                return $.ajax({
+                    url: '/api/v1/settings/' + encodeURIComponent(k), type: 'PUT',
+                    contentType: 'application/json', dataType: 'json', headers: apiHeaders(),
+                    data: JSON.stringify({ value: String(state.dirty[k]), scope: sp.scope, scopeId: sp.scopeId })
+                });
+            });
+        });
+        chain.then(function () {
+            window.epms.toast('Settings saved (' + sp.scope + ').');
+            state.dirty = {}; markDirty();
+            loadAll(); loadHistory();
+        }).catch(function (xhr) {
+            var j = xhr.responseJSON || {};
+            window.epms.toast('Save rejected [' + (j.error || xhr.status) + ']: ' + (j.details ? JSON.stringify(j.details) : xhr.statusText), 'error');
+        });
+    }
+
+    function loadAll() {
+        var sp = scopePayloadSafe();
+        var url = '/api/v1/settings' + (sp.scopeId && sp.scope === 'Plan' ? '?cycleId=' + encodeURIComponent(sp.scopeId) : '');
+        $.getJSON(url).done(function (d) {
+            state.sections = d.sections || [];
+            state.canEdit = !!d.canEdit;
+            renderSections();
+            if (state.sections.length) showSection(state.current || state.sections[0].name);
+        });
+    }
+
+    function loadHistory() {
+        $.getJSON('/api/v1/settings/history?take=50').done(function (rows) {
+            $('#historyGrid').dxDataGrid({
+                dataSource: rows || [], showBorders: true,
+                keyExpr: (rows && rows[0] && 'seq' in rows[0]) ? 'seq' : 'eventSeq',
+                columns: [
+                    { dataField: 'eventSeq', caption: 'Seq', width: 80 },
+                    { dataField: 'createdAtUtc', caption: 'Timestamp', dataType: 'datetime', width: 170 },
+                    { dataField: 'eventType', caption: 'Change', width: 160 },
+                    { dataField: 'actorUserId', caption: 'Modified By', width: 160 },
+                    { dataField: 'beforePayloadJson', caption: 'Before' },
+                    { dataField: 'afterPayloadJson', caption: 'After' }
+                ],
+                paging: { pageSize: 12 }, pager: { showInfo: true }
+            });
+        });
+    }
+
+    function bindScopeSelector(scope) {
+        var kind = scope === 'Plan' ? 'cycles' : scope === 'Period' ? 'periods' : 'employees';
+        window.epms.lookupItems(kind).done(function (items) {
+            scopeIdBox = $('#fScopeId').dxSelectBox({
+                dataSource: items || [], valueExpr: 'id', displayExpr: 'label',
+                placeholder: 'Select ' + scope, width: 260, searchEnabled: true,
+                onValueChanged: function () { loadAll(); }
+            }).dxSelectBox('instance');
+        });
+    }
+
+    $('#fSearch').dxTextBox({ placeholder: 'Search settings...', width: 220, onValueChanged: function () { if (state.current) showSection(state.current); } });
+
+    scopeBox = $('#fScope').dxSelectBox({
+        dataSource: ['Organization', 'Plan', 'Period', 'User', 'Global'], value: 'Organization', width: 160,
+        onValueChanged: function (e) {
+            needsScope = ['Plan', 'Period', 'User'].indexOf(e.value) > -1;
+            $('#fScopeId').css('display', needsScope ? 'block' : 'none');
+            if (needsScope) bindScopeSelector(e.value);
+            loadAll();
+        }
+    });
+
+    $('#btnSaveAll').dxButton({ text: 'Save Section', icon: 'save', type: 'success', onClick: saveSection });
+    $('#btnResetSection').dxButton({
+        text: 'Reset Section Defaults', icon: 'refresh',
+        onClick: function () {
+            var sec = state.sections.find(function (s) { return s.name === state.current; });
+            if (!sec) return;
+            window.epms.confirmAction('Reset Section', 'Reset all settings in "' + sec.name + '" to catalog defaults at the selected scope?', function () {
+                var sp = scopePayload();
+                var chain = Promise.resolve();
+                sec.settings.filter(function (d) { return !d.isDefault; }).forEach(function (d) {
+                    chain = chain.then(function () {
+                        return $.ajax({ url: '/api/v1/settings/' + encodeURIComponent(d.key) + '/reset', type: 'POST', contentType: 'application/json', dataType: 'json', headers: apiHeaders(), data: JSON.stringify(sp) });
+                    });
+                });
+                chain.then(function () { window.epms.toast('Section reset to defaults.'); loadAll(); loadHistory(); });
+            });
+        }
+    });
+
+    $('#btnExport').dxButton({ text: 'Export JSON', icon: 'download', onClick: function () { location.href = '/api/v1/settings/export'; } });
+    $('#btnImport').dxButton({
+        text: 'Import JSON', icon: 'upload',
+        onClick: function () {
+            var input = $('<input type="file" accept=".json">');
+            input.on('change', function () {
+                var file = input[0].files[0]; if (!file) return;
+                file.text().then(function (txt) {
+                    var parsed; try { parsed = JSON.parse(txt); } catch (e) { window.epms.toast('Invalid JSON file.', 'error'); return; }
+                    var values = parsed.values || parsed;
+                    window.epms.postJson('/api/v1/settings/import', { values: values, scope: 'Organization' })
+                        .done(function (d) { window.epms.toast('Imported ' + d.saved + ' setting(s).'); loadAll(); loadHistory(); })
+                        .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                });
+            });
+            input.click();
+        }
+    });
+
+    loadAll();
+    loadHistory();
+})();
+</script>
+}

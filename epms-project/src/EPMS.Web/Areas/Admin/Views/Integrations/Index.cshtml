@@ -1,0 +1,123 @@
+@{
+    ViewData["Title"] = "Integrations & Sync Monitor";
+    ViewData["PageTitle"] = "Integrations & Sync Monitor";
+    ViewData["PageSub"] = "Register and manage external HRIS, ERP/IFMIS, and federation connectors, inspect synchronization batch outcomes, and trigger idempotent sync runs.";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("kIntTotal", "Connectors", "", "Registered systems", "mint"),
+        ("kIntEnabled", "Enabled", "", "Active endpoints", "aqua"),
+        ("kIntBatches", "Sync Batches", "", "Executed feeds", "blue"),
+        ("kIntRej", "Batches w/ Rejects", "", "Validation flags", "rose")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Registered Connectors</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnHr"></div>
+            <div id="btnErp"></div>
+            <a href="/Admin/JobRuns" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none;padding:7px 14px;border-radius:8px">Job Execution Logs</a>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Synchronization Batch History</h3>
+        <span class="epms-muted" style="font-size:12.5px">Double-click a batch row to inspect error payload details</span>
+    </div>
+    <div id="grid2"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    function refreshStats() {
+        $.when($.getJSON('/api/data/integrations', { skip: 0, take: 200 }), $.getJSON('/api/data/syncbatches', { skip: 0, take: 500 }))
+            .done(function (iRes, bRes) {
+                var ints = (iRes[0] && iRes[0].data) ? iRes[0].data : [];
+                var bats = (bRes[0] && bRes[0].data) ? bRes[0].data : [];
+                $('#kIntTotal').text(iRes[0].totalCount != null ? iRes[0].totalCount : ints.length);
+                $('#kIntEnabled').text(ints.filter(function (x) { return !!x.isEnabled; }).length);
+                $('#kIntBatches').text(bRes[0].totalCount != null ? bRes[0].totalCount : bats.length);
+                $('#kIntRej').text(bats.filter(function (b) { return (b.recordsRejected || 0) > 0; }).length);
+            });
+    }
+
+    window.epms.crudGrid('#grid', {
+        url: '/api/data/integrations',
+        keyField: 'integrationId',
+        entityLabel: 'Connector',
+        endpoint: '/api/v1/crud/IntegrationRegistry',
+        exportFileName: 'Integration_Connectors',
+        displayName: function (r) { return r.systemCode + ' — ' + r.displayName; },
+        defaultData: { isEnabled: true, authScheme: 'OAUTH2' },
+        fields: [
+            { name: 'systemCode', label: 'System Code', required: true, maxLength: 40 },
+            { name: 'displayName', label: 'Display Name', required: true, maxLength: 140 },
+            { name: 'baseUrl', label: 'Endpoint Base URL', required: true, maxLength: 260 },
+            { name: 'authScheme', label: 'Auth Scheme', type: 'select', items: ['OAUTH2', 'API_KEY', 'OIDC', 'SAML2', 'MTLS'].map(function (a) { return { id: a, text: a }; }) },
+            { name: 'isEnabled', label: 'Connector Enabled', type: 'checkbox' }
+        ],
+        columns: [
+            { dataField: 'systemCode', caption: 'Code', width: 140 },
+            { dataField: 'displayName', caption: 'Connector Name', minWidth: 200 },
+            { dataField: 'baseUrl', caption: 'Base URL', minWidth: 200 },
+            { dataField: 'authScheme', caption: 'Auth', width: 105 },
+            { dataField: 'isEnabled', caption: 'Enabled', dataType: 'boolean', width: 95 },
+            { dataField: 'lastSyncStatus', caption: 'Last Status', width: 125, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value || 'IDLE')); } },
+            { dataField: 'lastSyncAtUtc', caption: 'Last Sync', dataType: 'datetime', width: 165 }
+        ],
+        onAfterSave: refreshStats,
+        onAfterDelete: refreshStats
+    });
+
+    var grid2 = window.epms.grid('#grid2', {
+        url: '/api/data/syncbatches', keyField: 'batchId', exportFileName: 'Sync_Batch_History', filterRow: true,
+        columns: [
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'recordsReceived', caption: 'Received', width: 105, alignment: 'right' },
+            { dataField: 'recordsAccepted', caption: 'Accepted', width: 105, alignment: 'right' },
+            { dataField: 'recordsRejected', caption: 'Rejected', width: 105, alignment: 'right' },
+            { dataField: 'startedAtUtc', caption: 'Started', dataType: 'datetime', width: 165, sortOrder: 'desc' },
+            { dataField: 'completedAtUtc', caption: 'Completed', dataType: 'datetime', width: 165 }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Sync Batch ' + r.batchId, [
+                { label: 'Status', html: window.epms.statusBadge(r.status) },
+                { label: 'Received / Accepted / Rejected', value: r.recordsReceived + ' / ' + r.recordsAccepted + ' / ' + r.recordsRejected },
+                { label: 'Error Report JSON', value: r.errorReportJson || 'No errors' }
+            ], 680);
+        }
+    });
+
+    $('#btnHr').dxButton({
+        text: 'Trigger HRIS Sync', icon: 'refresh',
+        onClick: function () {
+            window.epms.postJson('/api/v1/integrations/hr/sync', { records: [] }).done(function (d) {
+                window.epms.toast('HR sync batch ' + d.batchId + ' completed (accepted: ' + d.accepted + ').');
+                grid2.refresh(); refreshStats();
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    $('#btnErp').dxButton({
+        text: 'Trigger ERP Actuals', icon: 'upload',
+        onClick: function () {
+            window.epms.postJson('/api/v1/integrations/erp/actuals', { records: [] }).done(function (d) {
+                window.epms.toast('ERP sync batch ' + d.batchId + ' completed.');
+                grid2.refresh(); refreshStats();
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+    refreshStats();
+})();
+</script>
+}

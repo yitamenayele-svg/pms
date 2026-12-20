@@ -1,0 +1,89 @@
+@{
+    ViewData["Title"] = "Employee Profile & Assignments";
+    ViewData["PageTitle"] = "Employee Profile & Assignments";
+    ViewData["PageSub"] = "Inspect employee HR master profile, reporting line, and primary or acting organizational assignments.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-split">
+    <div class="epms-card">
+        <div class="epms-toolbar"><div id="fEmp"></div></div>
+        <h3>Employee Profile</h3>
+        <div id="empForm"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Organizational Assignments</h3>
+            <div id="btnAddAssign"></div>
+        </div>
+        <div id="assignGrid"></div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+    var params = new URLSearchParams(location.search);
+    var currentEmpId = params.get('id') || null;
+    var assignGrid = null;
+
+    function loadEmployee(eid) {
+        currentEmpId = eid;
+        if (!eid) return;
+        $.getJSON('/api/v1/employees/' + eid).done(function (emp) {
+            $('#empForm').dxForm({
+                formData: emp, readOnly: true, colCount: 1, showColonAfterLabel: false,
+                items: [
+                    { dataField: 'hrExternalId', label: { text: 'HR ID' } },
+                    { dataField: 'fullNameEn', label: { text: 'Full Name' } },
+                    { dataField: 'email', label: { text: 'Email' } },
+                    { dataField: 'employmentStatus', label: { text: 'Status' } },
+                    { dataField: 'preferredCalendar', label: { text: 'Preferred Calendar' } },
+                    { dataField: 'preferredLanguage', label: { text: 'Preferred Language' } }
+                ]
+            });
+        });
+        if (!assignGrid) {
+            assignGrid = window.epms.grid('#assignGrid', {
+                url: '/api/data/assignments', keyField: 'assignmentId',
+                columns: [
+                    { dataField: 'assignmentType', caption: 'Type', width: 120 },
+                    { dataField: 'allocationPct', caption: 'Allocation %', width: 115, alignment: 'right' },
+                    { dataField: 'isPrimaryScorecard', caption: 'Primary Scorecard', width: 140, dataType: 'boolean' },
+                    { dataField: 'effectiveFrom', caption: 'Effective From', dataType: 'date', width: 120 },
+                    { dataField: 'effectiveTo', caption: 'Effective To', dataType: 'date', width: 120 }
+                ]
+            });
+        }
+        assignGrid.filter(['employeeId', '=', eid]);
+    }
+
+    window.epms.lookupItems('employees').done(function (emps) {
+        if (!currentEmpId && emps.length) currentEmpId = emps[0].id;
+        $('#fEmp').dxSelectBox({
+            dataSource: emps, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: '100%', value: currentEmpId,
+            onValueChanged: function (e) { loadEmployee(e.value); }
+        });
+        if (currentEmpId) loadEmployee(currentEmpId);
+    });
+
+    $('#btnAddAssign').dxButton({
+        text: 'Add Assignment', icon: 'add', type: 'success', onClick: function () {
+            $.when(window.epms.lookupItems('units'), window.epms.lookupItems('employees')).done(function (uRes, eRes) {
+                window.epms.openCrud({
+                    title: 'New Organizational Assignment', url: '/api/v1/employees/assignments',
+                    data: { employeeId: currentEmpId, assignmentType: 'PRIMARY', allocationPct: 100, isPrimaryScorecard: true },
+                    fields: [
+                        { name: 'unitId', label: 'Unit', type: 'select', required: true, items: (uRes[0] || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
+                        { name: 'supervisorId', label: 'Supervisor', type: 'select', items: (eRes[0] || []).map(function (e) { return { id: e.id, text: e.label }; }) },
+                        { name: 'assignmentType', label: 'Type', type: 'select', items: ['PRIMARY', 'SECONDARY', 'ACTING'].map(function (t) { return { id: t, text: t }; }) },
+                        { name: 'allocationPct', label: 'Allocation %', type: 'number', min: 1, max: 100 },
+                        { name: 'isPrimaryScorecard', label: 'Primary Scorecard', type: 'checkbox' }
+                    ],
+                    onSaved: function () { if (assignGrid) assignGrid.refresh(); }
+                });
+            });
+        }
+    });
+</script>
+}

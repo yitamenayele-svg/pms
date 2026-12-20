@@ -1,0 +1,1956 @@
+@{
+    ViewData["Title"] = "Executive Dashboard";
+    ViewData["PageTitle"] = "Executive Dashboard";
+    ViewData["PageSub"] = "Track strategic performance, perspective scores, unit execution, and governance risk.";
+    ViewData["ToolbarSlots"] = new[] { "fCycle", "fPeriod", "btnRefresh", "btnExportPack", "btnPrint" };
+    ViewData["Kpis"] = new (string, string, string, string, string)[]
+    {
+        ("kOverall", "Overall Score", "kCycleInfo", "Active planning cycle", "mint"),
+        ("kUnachieved", "Critical Lags", "kOverdueDelta", "0 overdue items", "rose"),
+        ("kExec", "Execution Rate", "kObjCount", "0 objectives", "aqua"),
+        ("kPending", "Pending Approvals", "kPendingDelta", "Workflow queue", "amber"),
+        ("kKpiTotalVal", "Active Objectives", "kObjCycle", "Across 4 perspectives", "sky"),
+        ("kKpiStats", "KPIs Achieved", "kKpiTotal", "0 total KPIs", "lavender")
+    };
+}
+
+<partial name="_PageHeader" />
+
+<section class="epms-hero-banner" aria-label="Executive Overview">
+    <div>
+        <div class="epms-hero-kicker">
+            <i class="dx-icon chart" aria-hidden="true"></i>
+            <span id="heroCycleLabel">Strategic Balanced Scorecard</span>
+        </div>
+        <h2 class="epms-hero-title">
+            <span class="accent">Executive</span> Dashboard
+        </h2>
+        <div class="epms-hero-actions">
+            <a href="/Planning/Designer" class="epms-hero-btn"><i class="dx-icon hierarchy"></i><span>Plan Designer</span></a>
+            <a href="/Scoring/UnitScorecard" class="epms-hero-btn"><i class="dx-icon chart"></i><span>Unit Scorecards</span></a>
+            <a href="/Growth/StrategyMap" class="epms-hero-btn"><i class="dx-icon flowchart"></i><span>Strategy Map</span></a>
+            <a href="/Reports/Centre" class="epms-hero-btn"><i class="dx-icon doc"></i><span>Reports</span></a>
+        </div>
+    </div>
+    <div class="epms-hero-right">
+        <div class="epms-hero-metric">
+            <div class="epms-hero-metric-top">
+                <span>Net Cycle Score</span>
+                <span class="epms-hero-metric-tag" id="heroStatusTag">Positive</span>
+            </div>
+            <div class="epms-hero-metric-val" id="heroOverallScore">—</div>
+        </div>
+        <svg viewBox="0 0 160 112" style="width:144px;height:96px" aria-hidden="true">
+            <rect x="34" y="14" width="66" height="86" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" />
+            <rect x="53" y="8" width="28" height="10" rx="4" fill="#334155" />
+            <circle cx="52" cy="40" r="10" fill="#dcfce7" stroke="#16a34a" stroke-width="2.5" />
+            <path d="M52 30 A10 10 0 0 1 62 40 L52 40 Z" fill="#16a34a" />
+            <rect x="68" y="34" width="24" height="4" rx="2" fill="#94a3b8" />
+            <rect x="68" y="42" width="18" height="4" rx="2" fill="#cbd5e1" />
+            <rect x="44" y="58" width="46" height="4" rx="2" fill="#e2e8f0" />
+            <rect x="44" y="66" width="38" height="4" rx="2" fill="#e2e8f0" />
+            <rect x="44" y="74" width="42" height="4" rx="2" fill="#e2e8f0" />
+            <rect x="92" y="30" width="46" height="62" rx="7" fill="#1e293b" />
+            <rect x="98" y="36" width="34" height="14" rx="3" fill="#ecfdf5" />
+            <rect x="99" y="56" width="8" height="7" rx="1.5" fill="#475569" />
+            <rect x="111" y="56" width="8" height="7" rx="1.5" fill="#475569" />
+            <rect x="123" y="56" width="8" height="7" rx="1.5" fill="#16a34a" />
+            <rect x="99" y="67" width="8" height="7" rx="1.5" fill="#475569" />
+            <rect x="111" y="67" width="8" height="7" rx="1.5" fill="#475569" />
+            <rect x="123" y="67" width="8" height="7" rx="1.5" fill="#16a34a" />
+            <rect x="99" y="78" width="20" height="7" rx="1.5" fill="#475569" />
+            <rect x="123" y="78" width="8" height="7" rx="1.5" fill="#f59e0b" />
+        </svg>
+    </div>
+</section>
+
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <div>
+            <h3>Quarterly Strategic Achievement Trend</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">Period-by-period enterprise achievement curve</span>
+        </div>
+        <span class="badge green">Trajectory</span>
+    </div>
+    <div id="quarterlyChart"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <div>
+            <h3>Balanced Scorecard Perspective Metrics — Quarterly Historical Trend</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">Multi-perspective achievement across fiscal quarters (click legend items to toggle series)</span>
+        </div>
+        <div id="perspTrendMode"></div>
+    </div>
+    <div id="perspQuarterlyChart"></div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Overall Achievement &amp; Distribution</h3>
+        </div>
+        <div class="epms-gauge-row">
+            <div id="gaugeOverall" class="epms-gauge-cell"></div>
+            <div id="gaugeDist" class="epms-gauge-cell"></div>
+        </div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Perspective Performance Gauges</h3>
+        </div>
+        <div id="perspGauges"></div>
+    </div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>Perspective Weighted Performance</h3></div>
+        <div id="perspChart"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>Department Performance Comparison</h3></div>
+        <div id="deptChart"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <div>
+            <h3>Executive KPI Matrix</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">DevExtreme grouped scorecard grid with inline status badges &amp; color-coded score thresholds</span>
+        </div>
+        <div id="execKpiBandBar" class="epms-band-filter-bar" role="group" aria-label="Filter KPI Matrix by threshold band"></div>
+    </div>
+    <div id="execKpiAlertStrip" class="epms-kpi-alert-strip"></div>
+    <div id="execKpiMatrixGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <div>
+            <h3>Live 6-Tier KPI Roll-Up (Individual &rarr; Company Strategy)</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">Bottom-up weighted consolidation from Employee actuals through Team/Branch, Department/ICT, Deputy DG, and Director General to Company Strategy (INV-21 deduplicated)</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <div id="btnRefreshRollup"></div>
+            <div id="btnExportRollupPdf"></div>
+            <div id="btnPersistRollup"></div>
+        </div>
+    </div>
+    <div id="execRollupFilterBar" class="epms-rollup-filter-bar" role="region" aria-label="Role-scoped roll-up filters">
+        <div class="rf-item"><span class="rf-lbl">Tier Scope</span><div id="rfExecTier"></div></div>
+        <div class="rf-item"><span class="rf-lbl">Threshold Band</span><div id="rfExecBand"></div></div>
+        <div class="rf-item"><span class="rf-lbl">Subject Type</span><div id="rfExecType"></div></div>
+        <div class="rf-item rf-reset"><div id="rfExecReset"></div></div>
+        <div class="rf-meta" id="rfExecMeta">Showing all tiers</div>
+    </div>
+    <div class="kpi-row" style="margin-bottom:14px">
+        <div class="kpi-card green"><div class="label">Company Roll-Up Score</div><div class="value epms-tabular" id="rollupCompanyScore">—</div></div>
+        <div class="kpi-card blue"><div class="label">Units Evaluated</div><div class="value epms-tabular" id="rollupUnitsCount">—</div></div>
+        <div class="kpi-card sky"><div class="label">Employees Rolled Up</div><div class="value epms-tabular" id="rollupEmpCount">—</div></div>
+        <div class="kpi-card amber"><div class="label">INV-21 Deduplicated</div><div class="value epms-tabular" id="rollupDedupCount">—</div></div>
+    </div>
+    <div id="execRollupChart" style="margin-bottom:14px"></div>
+    <div id="execRollupTree"></div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>Annual Multi-Year Performance Trend</h3></div>
+        <div id="annualChart"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Strategic Risk Matrix (5 &times; 5)</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">Click any cell to inspect risks</span>
+        </div>
+        <div id="riskMatrixHost"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Approval &amp; Governance Status</h3></div>
+    <div id="approvalChart"></div>
+    <div id="approvalSummary" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"></div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Top Strategic Risks</h3>
+            <a href="/Growth/Risks" style="font-size:12.5px;color:var(--epms-teal);font-weight:600;text-decoration:none">Risk Register &rarr;</a>
+        </div>
+        <div id="topRisksGrid"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Overdue Activities &amp; Milestones</h3>
+            <a href="/Execution/Tasks" style="font-size:12.5px;color:var(--epms-teal);font-weight:600;text-decoration:none">Tasks Board &rarr;</a>
+        </div>
+        <div id="overdueGrid"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Management Insights</h3></div>
+    <ul id="insightsList" style="margin:0;padding-left:20px;line-height:1.75"></ul>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Scorecard Snapshots Register</h3>
+        <span style="font-size:12px;color:var(--epms-muted)">Double-click a snapshot row to inspect details</span>
+    </div>
+    <div id="snapshotsGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var selectedCycleId = null;
+    var selectedPeriodId = null;
+    var latestRisks = [];
+    var latestSummary = null;
+    var perspChartType = 'line';
+
+    var CASCADE_BASELINE_ROWS = [
+        { Code: 'CO-F1', Tier: 'Company Strategy', Perspective: 'Finance', Objective: 'Measure and increase ROI', Measure: 'ROI (91)', Target: '91', Actual: '89.4', ScorePct: 98.2, WeightPct: 12, Status: 'APPROVED' },
+        { Code: 'CO-F2', Tier: 'Company Strategy', Perspective: 'Finance', Objective: 'Cost efficiency of purchasing operations', Measure: 'Cost Efficiency (85)', Target: '85', Actual: '83.5', ScorePct: 98.2, WeightPct: 13, Status: 'APPROVED' },
+        { Code: 'CO-C1', Tier: 'Company Strategy', Perspective: 'Customer', Objective: 'Improve Response Time', Measure: 'Response Time (90)', Target: '90', Actual: '88.0', ScorePct: 97.8, WeightPct: 12, Status: 'APPROVED' },
+        { Code: 'CO-C2', Tier: 'Company Strategy', Perspective: 'Customer', Objective: 'Improve Support Quality', Measure: 'Support Quality (86)', Target: '86', Actual: '85.1', ScorePct: 99.0, WeightPct: 11, Status: 'APPROVED' },
+        { Code: 'CO-C3', Tier: 'Company Strategy', Perspective: 'Customer', Objective: 'Improve On-time delivery', Measure: 'On-time delivery (93)', Target: '93', Actual: '91.2', ScorePct: 98.1, WeightPct: 12, Status: 'APPROVED' },
+        { Code: 'CO-P1', Tier: 'Company Strategy', Perspective: 'Internal Business Processes', Objective: 'Increase Use of electronic commerce', Measure: 'Electronic Commerce (92)', Target: '92', Actual: '87.6', ScorePct: 95.2, WeightPct: 15, Status: 'APPROVED' },
+        { Code: 'CO-L1', Tier: 'Company Strategy', Perspective: 'Learning & Growth', Objective: 'Improve Access to strategic information', Measure: 'Strategic Info Access (92)', Target: '92', Actual: '90.1', ScorePct: 97.9, WeightPct: 13, Status: 'APPROVED' },
+        { Code: 'CO-L2', Tier: 'Company Strategy', Perspective: 'Learning & Growth', Objective: 'Improve Employee Satisfaction', Measure: 'Employee Satisfaction (94)', Target: '94', Actual: '89.0', ScorePct: 94.7, WeightPct: 12, Status: 'APPROVED' },
+        { Code: 'DG-F1', Tier: 'Director General', Perspective: 'Finance', Objective: 'Drive overall company ROI improvement through operational efficiency', Measure: 'ROI & Cost Efficiency', Target: '91% ROI', Actual: '88.5%', ScorePct: 97.3, WeightPct: 25, Status: 'APPROVED' },
+        { Code: 'DG-C1', Tier: 'Director General', Perspective: 'Customer', Objective: 'Ensure customer response time and support quality targets are met across all departments', Measure: 'Response Time & Support Quality', Target: '90 / 86 / 93', Actual: '88.8%', ScorePct: 98.1, WeightPct: 30, Status: 'APPROVED' },
+        { Code: 'DDG-C1', Tier: 'Deputy DG', Perspective: 'Customer', Objective: 'Ensure ICT systems support fast response time and high support quality', Measure: 'Response Time & Support Quality', Target: '90 / 86', Actual: '89.5%', ScorePct: 99.4, WeightPct: 25, Status: 'APPROVED' },
+        { Code: 'ICT-C1', Tier: 'ICT Department', Perspective: 'Customer', Objective: 'Reduce average system response time', Measure: 'Response Time', Target: '90 (<250ms)', Actual: '89.0', ScorePct: 98.9, WeightPct: 20, Status: 'APPROVED' },
+        { Code: 'NET-C1', Tier: 'Network Team', Perspective: 'Customer', Objective: 'Maintain network uptime >= 99.5%', Measure: 'Response Time & On-time delivery', Target: '>= 99.5%', Actual: '99.64%', ScorePct: 100.1, WeightPct: 20, Status: 'APPROVED' },
+        { Code: 'IND-01', Tier: 'Individual', Perspective: 'Customer', Objective: 'Achieve personal network uptime contribution of >= 99.7%', Measure: 'Response Time & On-time delivery', Target: '>= 99.7%', Actual: '99.78%', ScorePct: 100.1, WeightPct: 20, Status: 'APPROVED' }
+    ];
+
+    function renderPerspectiveQuarterlyChart(rows) {
+        var data = (rows && rows.length) ? rows : [
+            { quarter: 'Q1 FY25', customer: 80.2, internalProcess: 73.8, financial: 77.4, learningGrowth: 71.5, target: 80 },
+            { quarter: 'Q2 FY25', customer: 83.5, internalProcess: 77.9, financial: 79.6, learningGrowth: 74.8, target: 82 },
+            { quarter: 'Q3 FY25', customer: 85.9, internalProcess: 80.4, financial: 81.2, learningGrowth: 76.7, target: 83 },
+            { quarter: 'Q4 FY25', customer: 87.8, internalProcess: 81.8, financial: 83.3, learningGrowth: 78.1, target: 84 }
+        ];
+        window.epms.chart('#perspQuarterlyChart', {
+            dataSource: data, height: 310,
+            commonSeriesSettings: { argumentField: 'quarter', type: perspChartType, point: { visible: perspChartType !== 'bar', size: 6 } },
+            series: [
+                { valueField: 'customer', name: 'Customer & Health Impact', color: '#16a34a' },
+                { valueField: 'internalProcess', name: 'Internal Supply Process', color: '#0284c7' },
+                { valueField: 'financial', name: 'Financial Stewardship', color: '#d97706' },
+                { valueField: 'learningGrowth', name: 'Learning, Digital & Growth', color: '#7c3aed' },
+                { valueField: 'target', name: 'Policy Target', type: 'line', color: '#64748b', dashStyle: 'dash', point: { visible: false } }
+            ],
+            valueAxis: { min: 60, max: 105, title: { text: 'Achievement %' } },
+            tooltip: { enabled: true, shared: true },
+            legend: {
+                visible: true, verticalAlignment: 'bottom', horizontalAlignment: 'center',
+                itemTextPosition: 'right'
+            },
+            onLegendClick: function (e) {
+                var series = e.target;
+                if (series.isVisible()) series.hide();
+                else series.show();
+            }
+        });
+    }
+
+    $('#perspTrendMode').dxButtonGroup({
+        items: [
+            { text: 'Line', mode: 'line' },
+            { text: 'Area', mode: 'area' },
+            { text: 'Bar', mode: 'bar' }
+        ],
+        keyExpr: 'mode',
+        selectedItemKeys: ['line'],
+        onItemClick: function (e) {
+            perspChartType = e.itemData.mode;
+            renderPerspectiveQuarterlyChart(latestSummary ? latestSummary.perspectiveQuarterlyTrend : null);
+        }
+    });
+
+    function openCellDrilldown(l, imp, cell) {
+        var score = l * imp;
+        var matching = (latestRisks || []).filter(function (r) {
+            return (r.likelihood === l && r.impact === imp) || (!r.likelihood && r.exposureScore === score);
+        });
+        window.epms.openDetail('Risk Exposure Cell L' + l + ' × I' + imp + ' (Score ' + score + ' · ' + (cell.severity || 'LOW') + ')', function (el) {
+            if (!matching.length) {
+                $('<div class="epms-empty">').text(cell.count > 0
+                    ? cell.count + ' risk(s) in this severity cell. Open the Risk Register for full filtering.'
+                    : 'No open risks currently fall into L' + l + ' × I' + imp + '.').appendTo(el);
+                return;
+            }
+            $('<div>').appendTo(el).dxDataGrid({
+                dataSource: matching, keyExpr: 'riskId', showBorders: true, rowAlternationEnabled: true,
+                columns: [
+                    { dataField: 'riskCode', caption: 'Code', width: 100 },
+                    { dataField: 'descriptionEn', caption: 'Risk Description' },
+                    { dataField: 'exposureScore', caption: 'Exposure', width: 95 },
+                    { dataField: 'status', caption: 'Status', width: 110, cellTemplate: function (c, o) { c.html(window.epms.statusBadge(o.value)); } }
+                ]
+            });
+        }, 720);
+    }
+
+    function renderRiskMatrix(cells) {
+        var host = $('#riskMatrixHost').empty();
+        var map = {};
+        (cells || []).forEach(function (c) { map[c.likelihood + ':' + c.impact] = c; });
+        var grid = $('<div class="epms-risk-matrix" role="grid" aria-label="5 by 5 risk exposure matrix">');
+        for (var l = 5; l >= 1; l--) {
+            grid.append($('<div class="risk-axis-lbl">').text('L' + l));
+            for (var imp = 1; imp <= 5; imp++) {
+                (function (lk, im) {
+                    var cell = map[lk + ':' + im] || { score: lk * im, severity: lk * im >= 15 ? 'CRITICAL' : lk * im >= 10 ? 'HIGH' : lk * im >= 5 ? 'MODERATE' : 'LOW', count: 0 };
+                    var cls = 'risk-cell band-' + String(cell.severity || 'LOW').toLowerCase();
+                    var el = $('<button type="button" class="' + cls + '">')
+                        .attr('title', 'Likelihood ' + lk + ' × Impact ' + im + ' = ' + cell.score + ' (' + cell.severity + ')')
+                        .on('click', function () { openCellDrilldown(lk, im, cell); });
+                    el.append($('<div class="rm-score">').text(cell.score));
+                    el.append($('<div class="rm-count">').text(cell.count > 0 ? cell.count + ' risk' + (cell.count > 1 ? 's' : '') : '0'));
+                    grid.append(el);
+                })(l, imp);
+            }
+        }
+        grid.append($('<div class="risk-axis-lbl">'));
+        for (var imp = 1; imp <= 5; imp++) grid.append($('<div class="risk-axis-lbl">').text('I' + imp));
+        host.append(grid);
+    }
+
+    function loadDashboard() {
+        var qs = [];
+        if (selectedCycleId) qs.push('cycleId=' + encodeURIComponent(selectedCycleId));
+        if (selectedPeriodId) qs.push('periodId=' + encodeURIComponent(selectedPeriodId));
+        var query = qs.length ? '?' + qs.join('&') : '';
+
+        $.getJSON('/api/v1/dashboards/executive/summary' + query).done(function (d) {
+            latestSummary = d;
+            latestRisks = d.topRisks || [];
+            var scoreText = (d.overallScore || 0).toFixed(2) + '%';
+            $('#kOverall').text(scoreText);
+            $('#heroOverallScore').text(scoreText);
+            $('#heroCycleLabel').text('Strategic Balanced Scorecard · ' + (d.cycleLabel || 'Active Cycle'));
+            $('#heroStatusTag').text((d.overallScore || 0) >= 75 ? 'Positive' : 'Watch');
+            $('#kCycleInfo').text((d.cycleLabel || 'No Cycle') + ' · ' + (d.cycleStatus || 'DRAFT'));
+            $('#kExec').text((d.planExecutionPct || 0).toFixed(1) + '%');
+            $('#kObjCount').text((d.totalObjectives || 0) + ' strategic objectives');
+            $('#kKpiTotalVal').text(d.totalObjectives || 0);
+            $('#kObjCycle').text('Across 4 perspectives');
+            $('#kKpiStats').text((d.achievedCount || 0) + ' / ' + (d.partiallyAchievedCount || 0));
+            $('#kKpiTotal').text((d.totalKpis || 0) + ' total KPIs');
+            $('#kUnachieved').text(d.unachievedCount || 0);
+            $('#kOverdueDelta').text((d.overdueActivities || []).length + ' overdue items');
+
+            var ap = d.approvalStatus || { pending: 0, approved: 0, returned: 0, rejected: 0 };
+            var totalSub = (ap.approved || 0) + (ap.pending || 0) + (ap.returned || 0) + (ap.rejected || 0);
+            $('#kPending').text(ap.pending || 0);
+            $('#kPendingDelta').text('Out of ' + totalSub + ' submissions');
+
+            window.epms.chart('#perspChart', {
+                dataSource: d.perspectivePerformance || [], height: 290,
+                commonSeriesSettings: { argumentField: 'perspective', type: 'bar', color: '#16a34a' },
+                series: [{ valueField: 'avgScore', name: 'Avg Achievement %' }],
+                valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
+                legend: { visible: false }
+            });
+
+            window.epms.chart('#deptChart', {
+                dataSource: d.departmentPerformance || [], height: 290,
+                commonSeriesSettings: { argumentField: 'department', type: 'bar', color: '#2563eb' },
+                series: [{ valueField: 'avgScore', name: 'Unit Score %' }],
+                argumentAxis: { label: { rotationAngle: -25, overlappingBehavior: 'rotate' } },
+                valueAxis: { min: 0, max: 120, title: { text: 'Final Score %' } },
+                legend: { visible: false }
+            });
+
+            window.epms.chart('#quarterlyChart', {
+                dataSource: d.quarterlyTrend || [], height: 280,
+                commonSeriesSettings: { argumentField: 'period', type: 'spline', color: '#38a169', point: { visible: true, size: 7 } },
+                series: [{ valueField: 'avgScore', name: 'Period Score %' }],
+                valueAxis: { min: 0, max: 120, title: { text: 'Achievement %' } },
+                legend: { visible: true, horizontalAlignment: 'center', verticalAlignment: 'bottom' }
+            });
+
+            renderPerspectiveQuarterlyChart(d.perspectiveQuarterlyTrend);
+
+            window.epms.chart('#annualChart', {
+                dataSource: d.annualTrend || [], height: 270,
+                commonSeriesSettings: { argumentField: 'year', type: 'area', color: '#0d9488' },
+                series: [{ valueField: 'avgScore', name: 'Cycle Score %' }],
+                valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
+                legend: { visible: false }
+            });
+
+            renderRiskMatrix(d.riskMatrix);
+
+            var apRows = [
+                { status: 'Approved', count: ap.approved || 0 },
+                { status: 'Pending Review', count: ap.pending || 0 },
+                { status: 'Returned', count: ap.returned || 0 },
+                { status: 'Rejected', count: ap.rejected || 0 }
+            ];
+            $('#approvalChart').dxPieChart({
+                dataSource: apRows, type: 'doughnut', height: 230,
+                palette: ['#16a34a', '#d97706', '#2563eb', '#dc2626'],
+                series: [{ argumentField: 'status', valueField: 'count', label: { visible: true, connector: { visible: true } } }],
+                tooltip: { enabled: true }
+            });
+            $('#approvalSummary').html(
+                '<span class="badge-green">Approved: ' + (ap.approved || 0) + '</span>' +
+                '<span class="badge-amber">Pending: ' + (ap.pending || 0) + '</span>' +
+                '<span class="badge-blue">Returned: ' + (ap.returned || 0) + '</span>' +
+                '<span class="badge-red">Rejected: ' + (ap.rejected || 0) + '</span>'
+            );
+
+            $('#topRisksGrid').dxDataGrid({
+                dataSource: d.topRisks || [], keyExpr: 'riskId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+                columns: [
+                    { dataField: 'riskCode', caption: 'Code', width: 95 },
+                    { dataField: 'descriptionEn', caption: 'Risk Description' },
+                    { dataField: 'exposureScore', caption: 'Exposure', width: 90, sortOrder: 'desc', alignment: 'right' },
+                    { dataField: 'severity', caption: 'Band', width: 115, cellTemplate: function (c, o) { c.html(window.epms.riskBadge(o.data.exposureScore || o.value)); } }
+                ]
+            });
+
+            $('#overdueGrid').dxDataGrid({
+                dataSource: d.overdueActivities || [], keyExpr: 'id', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+                columns: [
+                    { dataField: 'kind', caption: 'Type', width: 95 },
+                    { dataField: 'title', caption: 'Deliverable' },
+                    { dataField: 'owner', caption: 'Owner', width: 140 },
+                    { dataField: 'daysOverdue', caption: 'Days Late', width: 95, sortOrder: 'desc', alignment: 'right' }
+                ]
+            });
+
+            var ins = $('#insightsList').empty();
+            var list = d.managementInsights || [];
+            if (!list.length) ins.append($('<li style="color:var(--epms-muted)">').text('No automated management alerts for the active filter scope.'));
+            else list.forEach(function (txt) { ins.append($('<li>').text(txt)); });
+
+            renderExecutiveKpiMatrix(d.kpiMatrix || []);
+        }).fail(function (xhr) {
+            window.epms.toast('Failed to load executive summary: ' + window.epms.apiError(xhr), 'error');
+        });
+
+        var analyticsUrl = '/api/v1/dashboard-analytics' + (selectedCycleId ? '?cycleId=' + encodeURIComponent(selectedCycleId) : '');
+        $.getJSON(analyticsUrl).done(function (d) {
+            window.epms.gauge('#gaugeOverall', d.overallPct, {
+                title: 'Snapshot Mean Score',
+                subtitle: d.overallPct == null ? 'No finalized data' : d.overallPct.toFixed(1) + '%',
+                max: 120
+            });
+            var pg = $('#perspGauges').empty();
+            (d.byPerspective || []).forEach(function (p) {
+                var cell = $('<div>').appendTo(pg);
+                window.epms.linearGauge(cell, p.avgPct, {
+                    label: p.perspective + (p.lines ? ' (' + p.lines + ' KPI lines)' : ''),
+                    max: 120
+                });
+            });
+            if ((d.byPerspective || []).length === 0) {
+                pg.append($('<div class="epms-empty">').text('No perspective lines recorded in snapshots for this cycle yet.'));
+            }
+            var dist = d.distribution || [];
+            var distValues = dist.filter(function (x) { return x.bucket !== 'No data'; }).map(function (x) { return x.count; });
+            window.epms.barGauge('#gaugeDist', {
+                title: 'KPI Distribution Bands',
+                values: distValues,
+                max: Math.max(1, d.scoredLines || 1),
+                labels: false,
+                unit: ' lines'
+            });
+        });
+
+        loadHierarchicalRollup();
+    }
+
+    var latestRollupReport = null;
+    var rollupFilterState = { tier: 'ALL', band: 'ALL', type: 'ALL' };
+    var execRollupControlsReady = false;
+
+    function isGuid(val) {
+        return typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+    }
+
+    function filterRollupNodes(allNodes, state) {
+        var list = allNodes || [];
+        var tier = state.tier || 'ALL';
+        var band = state.band || 'ALL';
+        var type = state.type || 'ALL';
+        if (tier === 'ALL' && band === 'ALL' && type === 'ALL') {
+            return { nodes: list, flat: false };
+        }
+        var byId = {};
+        list.forEach(function (n) { byId[n.nodeId] = n; });
+        var matched = list.filter(function (n) {
+            if (tier !== 'ALL' && String(n.tier || '').toUpperCase() !== tier) return false;
+            if (band !== 'ALL' && String(n.thresholdBand || '').toUpperCase() !== band) return false;
+            if (type !== 'ALL') {
+                var nt = String(n.subjectType || (String(n.tier || '').toUpperCase() === 'INDIVIDUAL' ? 'EMPLOYEE' : 'UNIT')).toUpperCase();
+                if (nt !== type) return false;
+            }
+            return true;
+        });
+        // Preserve ancestor chain when filtering so hierarchy remains navigable
+        var included = {};
+        matched.forEach(function (n) {
+            var cur = n;
+            var guard = 0;
+            while (cur && guard++ < 12) {
+                included[cur.nodeId] = cur;
+                cur = cur.parentNodeId ? byId[cur.parentNodeId] : null;
+            }
+        });
+        var result = Object.keys(included).map(function (k) { return included[k]; });
+        return { nodes: result, matchedCount: matched.length, flat: false };
+    }
+
+    function ensureExecRollupFilterControls() {
+        if (execRollupControlsReady) return;
+        execRollupControlsReady = true;
+        $('#rfExecTier').dxSelectBox({
+            items: [
+                { value: 'ALL', text: 'All 6 Tiers' },
+                { value: 'COMPANY', text: 'Tier 1 · Company Strategy' },
+                { value: 'DIRECTOR_GENERAL', text: 'Tier 2 · Director General' },
+                { value: 'DEPUTY_DG', text: 'Tier 3 · Deputy DG' },
+                { value: 'DEPARTMENT', text: 'Tier 4 · Department / ICT / Hub' },
+                { value: 'TEAM', text: 'Tier 5 · Team / Branch' },
+                { value: 'INDIVIDUAL', text: 'Tier 6 · Individual' }
+            ],
+            displayExpr: 'text', valueExpr: 'value', value: rollupFilterState.tier, width: 220,
+            onValueChanged: function (ev) {
+                rollupFilterState.tier = ev.value || 'ALL';
+                if (latestRollupReport) renderHierarchicalRollupTree(latestRollupReport);
+            }
+        });
+        $('#rfExecBand').dxSelectBox({
+            items: [
+                { value: 'ALL', text: 'All Bands' },
+                { value: 'EXCEEDING', text: 'Exceeding (>=90%)' },
+                { value: 'ON_TRACK', text: 'On Track (80-89%)' },
+                { value: 'WATCH', text: 'Watch (70-79%)' },
+                { value: 'CRITICAL', text: 'Critical (<70%)' }
+            ],
+            displayExpr: 'text', valueExpr: 'value', value: rollupFilterState.band, width: 170,
+            onValueChanged: function (ev) {
+                rollupFilterState.band = ev.value || 'ALL';
+                if (latestRollupReport) renderHierarchicalRollupTree(latestRollupReport);
+            }
+        });
+        $('#rfExecType').dxSelectBox({
+            items: [
+                { value: 'ALL', text: 'Units & Individuals' },
+                { value: 'UNIT', text: 'Organizational Units' },
+                { value: 'EMPLOYEE', text: 'Individual Employees' }
+            ],
+            displayExpr: 'text', valueExpr: 'value', value: rollupFilterState.type, width: 175,
+            onValueChanged: function (ev) {
+                rollupFilterState.type = ev.value || 'ALL';
+                if (latestRollupReport) renderHierarchicalRollupTree(latestRollupReport);
+            }
+        });
+        $('#rfExecReset').dxButton({
+            text: 'Reset', icon: 'undo', stylingMode: 'text',
+            onClick: function () {
+                rollupFilterState = { tier: 'ALL', band: 'ALL', type: 'ALL' };
+                $('#rfExecTier').dxSelectBox('instance').option('value', 'ALL');
+                $('#rfExecBand').dxSelectBox('instance').option('value', 'ALL');
+                $('#rfExecType').dxSelectBox('instance').option('value', 'ALL');
+                if (latestRollupReport) renderHierarchicalRollupTree(latestRollupReport);
+            }
+        });
+    }
+
+    function exportRollupPdf(report) {
+        if (!report || !(report.nodes || []).length) {
+            window.epms.toast('Wait for roll-up data to load before exporting PDF.', 'warning');
+            return;
+        }
+        var filteredRes = filterRollupNodes(report.nodes || [], rollupFilterState);
+        var scopeLbl = 'Tier: ' + rollupFilterState.tier + ' | Band: ' + rollupFilterState.band + ' | Type: ' + rollupFilterState.type;
+        window.epms.exportStructuredPdf(
+            '6-Tier Hierarchical KPI Roll-Up Report',
+            'Cycle: ' + (report.cycleLabel || 'Active Cycle') + ' | Period: ' + (report.periodLabel || 'Current') + ' | ' + scopeLbl,
+            [
+                {
+                    heading: '1. Tier-by-Tier Consolidation Summary',
+                    columns: ['Tier', 'Nodes', 'Avg Effective %', 'At Risk Count'],
+                    rows: (report.tierSummary || []).map(function (t) {
+                        return [t.tier, t.nodesCount || 0, t.avgScorePct != null ? Number(t.avgScorePct).toFixed(1) + '%' : '—', t.atRiskCount || 0];
+                    })
+                },
+                {
+                    heading: '2. Detailed Roll-Up Tree Nodes (' + filteredRes.nodes.length + ' shown)',
+                    columns: ['Code', 'Unit / Employee', 'Tier', 'Direct %', 'Emp %', 'Child %', 'Effective %', 'Wt %', 'Contrib pts', 'KPIs', 'Band'],
+                    rows: filteredRes.nodes.map(function (n) {
+                        return [
+                            n.code || '',
+                            n.name || '',
+                            n.tier || '',
+                            n.directScorePct != null ? Number(n.directScorePct).toFixed(1) + '%' : '—',
+                            n.employeeRollupPct != null ? Number(n.employeeRollupPct).toFixed(1) + '%' : '—',
+                            n.childRollupPct != null ? Number(n.childRollupPct).toFixed(1) + '%' : '—',
+                            n.effectiveScorePct != null ? Number(n.effectiveScorePct).toFixed(1) + '%' : '—',
+                            n.weightPct != null ? Number(n.weightPct).toFixed(1) + '%' : '—',
+                            n.contributionPoints != null ? Number(n.contributionPoints).toFixed(2) : '—',
+                            n.kpiCount != null ? n.kpiCount : 0,
+                            n.thresholdBand || ''
+                        ];
+                    })
+                }
+            ],
+            'EPSS_6Tier_KPI_Rollup_' + new Date().toISOString().slice(0, 10),
+            {
+                companyName: 'Ethiopian Pharmaceuticals Supply Service (EPSS)',
+                badgeText: 'EPMS',
+                badgeSub: '6-TIER ROLLUP',
+                summaryCards: [
+                    { label: 'Company Score', value: report.companyScorePct != null ? Number(report.companyScorePct).toFixed(2) + '%' : '—' },
+                    { label: 'Units Evaluated', value: String(report.unitsEvaluated || 0) },
+                    { label: 'Employees Rolled Up', value: String(report.employeesEvaluated || 0) },
+                    { label: 'INV-21 Dedup', value: String(report.deduplicatedLinksCount || 0) },
+                    { label: 'Nodes Exported', value: String(filteredRes.nodes.length) }
+                ]
+            }
+        );
+    }
+
+    function renderHierarchicalRollupTree(report) {
+        var allNodes = report.nodes || [];
+        var filteredRes = filterRollupNodes(allNodes, rollupFilterState);
+        var isFiltered = rollupFilterState.tier !== 'ALL' || rollupFilterState.band !== 'ALL' || rollupFilterState.type !== 'ALL';
+        $('#rfExecMeta').text(
+            isFiltered
+                ? ('Matched ' + filteredRes.matchedCount + ' node(s) · ' + filteredRes.nodes.length + ' shown with parent chain')
+                : ('Showing all ' + allNodes.length + ' hierarchy nodes')
+        );
+        $('#execRollupTree').dxTreeList({
+            dataSource: filteredRes.nodes,
+            keyExpr: 'nodeId',
+            parentIdExpr: 'parentNodeId',
+            rootValue: null,
+            showBorders: true,
+            showRowLines: true,
+            rowAlternationEnabled: true,
+            autoExpandAll: true,
+            columnAutoWidth: true,
+            wordWrapEnabled: false,
+            scrolling: { mode: 'standard', useNative: true },
+            searchPanel: { visible: true, width: 220, placeholder: 'Search tier, unit, employee...' },
+            columns: [
+                { dataField: 'code', caption: 'Code', width: 110 },
+                { dataField: 'name', caption: 'Organizational Unit / Employee', minWidth: 220 },
+                { dataField: 'tier', caption: 'Tier', width: 145, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'directScorePct', caption: 'Direct %', width: 92, alignment: 'right', format: '#,##0.0' },
+                { dataField: 'employeeRollupPct', caption: 'Emp Roll-Up %', width: 112, alignment: 'right', format: '#,##0.0' },
+                { dataField: 'childRollupPct', caption: 'Child Roll-Up %', width: 116, alignment: 'right', format: '#,##0.0' },
+                { dataField: 'effectiveScorePct', caption: 'Effective %', width: 110, alignment: 'right', cellTemplate: function (c, i) { c.html(i.value != null ? window.epms.ragBadge(i.value) : '<span class="epms-muted">—</span>'); } },
+                { dataField: 'weightPct', caption: 'Wt %', width: 78, alignment: 'right', format: '#,##0.0' },
+                { dataField: 'contributionPoints', caption: 'Contrib pts', width: 98, alignment: 'right', format: '#,##0.00' },
+                { dataField: 'kpiCount', caption: 'KPIs', width: 64, alignment: 'right' },
+                { dataField: 'thresholdBand', caption: 'Band', width: 112, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+            ]
+        });
+    }
+
+    function loadHierarchicalRollup() {
+        ensureExecRollupFilterControls();
+        var qs = [];
+        if (selectedCycleId) qs.push('cycleId=' + encodeURIComponent(selectedCycleId));
+        if (selectedPeriodId) qs.push('periodId=' + encodeURIComponent(selectedPeriodId));
+        var url = '/api/v1/scoring/hierarchical-rollup' + (qs.length ? '?' + qs.join('&') : '');
+        $.getJSON(url).done(function (report) {
+            renderHierarchicalRollup(report);
+        }).fail(function () {
+            renderHierarchicalRollup(null);
+        });
+    }
+
+    function renderHierarchicalRollup(report) {
+        ensureExecRollupFilterControls();
+        latestRollupReport = report;
+        if (!report) {
+            $('#rollupCompanyScore').text('—');
+            $('#rollupUnitsCount').text('0');
+            $('#rollupEmpCount').text('0');
+            $('#rollupDedupCount').text('0');
+            $('#rfExecMeta').text('No roll-up data loaded');
+            return;
+        }
+        $('#rollupCompanyScore').text(report.companyScorePct != null ? Number(report.companyScorePct).toFixed(2) + '%' : '—');
+        $('#rollupUnitsCount').text(report.unitsEvaluated != null ? report.unitsEvaluated : 0);
+        $('#rollupEmpCount').text(report.employeesEvaluated != null ? report.employeesEvaluated : 0);
+        $('#rollupDedupCount').text(report.deduplicatedLinksCount != null ? report.deduplicatedLinksCount : 0);
+
+        window.epms.chart('#execRollupChart', {
+            dataSource: report.tierSummary || [],
+            height: 220,
+            commonSeriesSettings: { argumentField: 'tier', type: 'bar', color: '#0d9488' },
+            series: [{ valueField: 'avgScorePct', name: 'Tier Avg Effective Score %' }],
+            valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
+            tooltip: {
+                enabled: true,
+                customizeTooltip: function (arg) {
+                    var pt = arg.point && arg.point.data ? arg.point.data : {};
+                    return {
+                        text: arg.argumentText + ': ' + (arg.value != null ? Number(arg.value).toFixed(1) + '%' : 'Unscored')
+                            + '\nNodes: ' + (pt.nodesCount || 0) + ' (At Risk: ' + (pt.atRiskCount || 0) + ')'
+                    };
+                }
+            },
+            legend: { visible: false }
+        });
+
+        renderHierarchicalRollupTree(report);
+    }
+
+    $('#btnRefreshRollup').dxButton({
+        text: 'Refresh Roll-Up',
+        icon: 'refresh',
+        stylingMode: 'outlined',
+        onClick: loadHierarchicalRollup
+    });
+
+    $('#btnExportRollupPdf').dxButton({
+        text: 'Export Roll-Up PDF',
+        icon: 'exportpdf',
+        type: 'default',
+        stylingMode: 'outlined',
+        onClick: function () { exportRollupPdf(latestRollupReport); }
+    });
+
+    $('#btnPersistRollup').dxButton({
+        text: 'Recalculate & Persist Roll-Up',
+        icon: 'save',
+        type: 'success',
+        onClick: function () {
+            var cid = (latestRollupReport && latestRollupReport.cycleId) || selectedCycleId;
+            var pid = (latestRollupReport && latestRollupReport.periodId) || selectedPeriodId;
+            if (!cid || !pid) {
+                window.epms.toast('Select a cycle and period (or wait for roll-up load) before persisting.', 'warning');
+                return;
+            }
+            window.epms.postJson('/api/v1/scoring/hierarchical-rollup/apply', { cycleId: cid, periodId: pid })
+                .done(function (res) {
+                    if (res && res.report) renderHierarchicalRollup(res.report);
+                    window.epms.toast('Persisted ' + ((res && res.persistedUnits) || 0) + ' unit roll-up summary record(s) to database.');
+                })
+                .fail(function (xhr) {
+                    window.epms.toast('Persist failed: ' + window.epms.apiError(xhr), 'error');
+                });
+        }
+    });
+
+    var activeKpiBand = 'ALL';
+    var latestKpiSource = [];
+    var kpiInspectionState = {};
+
+    var KPI_STATIC_META = {
+        'KPI-101': {
+            owner: { primaryOwner: 'Dr. Selamawit Tesfaye', ownerRole: 'Director, Essential Pharmaceuticals Supply', ownerEmail: 's.tesfaye@epss.gov.et', directorate: 'Medical Supplies & Forecasting Directorate', executiveSponsor: 'Deputy Director General (Operations)', dataSteward: 'HCMIS Central Inventory Analytics Lead', verificationLevel: 'Audit-Verified ERP Feed', slaCadence: 'Monthly · Due 5th Business Day' },
+            historicalLogs: [
+                { period: 'Q1 FY25', target: '92.0%', actual: '89.4%', scorePct: 97.2, status: 'EXCEEDING', submittedBy: 'A. Bekele', timestamp: '2025-10-08 14:20' },
+                { period: 'Q2 FY25', target: '93.0%', actual: '91.1%', scorePct: 98.0, status: 'EXCEEDING', submittedBy: 'A. Bekele', timestamp: '2026-01-07 11:05' },
+                { period: 'Q3 FY25', target: '94.0%', actual: '93.5%', scorePct: 99.5, status: 'EXCEEDING', submittedBy: 'S. Tesfaye', timestamp: '2026-04-06 16:40' },
+                { period: 'Q4 FY25', target: '95.0%', actual: '96.4%', scorePct: 101.5, status: 'EXCEEDING', submittedBy: 'S. Tesfaye', timestamp: '2026-07-05 09:50' }
+            ],
+            varianceNotes: [
+                { category: 'VERIFIED', author: 'Dr. Selamawit Tesfaye', timestamp: '2026-07-06 10:15', note: 'Line-item availability surpassed the 95% benchmark following synchronized hub buffer replenishment across Adama, Hawassa, and Bahir Dar hubs.', actionPlan: 'Maintain automated safety stock triggers for vital tracer items.' }
+            ]
+        },
+        'KPI-102': {
+            owner: { primaryOwner: 'Tewodros Alemu', ownerRole: 'Head of Public Hospital Distribution', ownerEmail: 't.alemu@epss.gov.et', directorate: 'Distribution & Fleet Operations', executiveSponsor: 'Deputy Director General (Operations)', dataSteward: 'Regional Dispatch Control Officer', verificationLevel: 'Signed POD + HCMIS Reconciliation', slaCadence: 'Bi-Weekly · Friday 16:00' },
+            historicalLogs: [
+                { period: 'Q1 FY25', target: '90.0%', actual: '85.2%', scorePct: 94.7, status: 'EXCEEDING', submittedBy: 'T. Alemu', timestamp: '2025-10-09 10:12' },
+                { period: 'Q2 FY25', target: '91.0%', actual: '87.9%', scorePct: 96.6, status: 'EXCEEDING', submittedBy: 'T. Alemu', timestamp: '2026-01-08 15:30' },
+                { period: 'Q3 FY25', target: '91.5%', actual: '89.6%', scorePct: 97.9, status: 'EXCEEDING', submittedBy: 'T. Alemu', timestamp: '2026-04-07 13:18' },
+                { period: 'Q4 FY25', target: '92.0%', actual: '90.8%', scorePct: 98.7, status: 'EXCEEDING', submittedBy: 'T. Alemu', timestamp: '2026-07-06 17:05' }
+            ],
+            varianceNotes: [
+                { category: 'VERIFIED', author: 'Tewodros Alemu', timestamp: '2026-07-07 09:20', note: 'Hospital order fill rate reached 90.8% (98.7% target attainment) after consolidating last-mile cold-chain dispatch routes.', actionPlan: 'Expand direct hospital milk-run routing to Jimma and Mekelle hubs.' }
+            ]
+        },
+        'KPI-201': {
+            owner: { primaryOwner: 'Mekdes Hailu', ownerRole: 'Director, Finance & Credit Management', ownerEmail: 'm.hailu@epss.gov.et', directorate: 'Financial Stewardship Directorate', executiveSponsor: 'Director General', dataSteward: 'IFMIS Accounts Receivable Specialist', verificationLevel: 'Internal Audit Reconciled', slaCadence: 'Monthly · Due 10th Business Day' },
+            historicalLogs: [
+                { period: 'Q1 FY25', target: '86.0%', actual: '79.8%', scorePct: 92.8, status: 'EXCEEDING', submittedBy: 'M. Hailu', timestamp: '2025-10-12 11:45' },
+                { period: 'Q2 FY25', target: '88.0%', actual: '82.5%', scorePct: 93.8, status: 'EXCEEDING', submittedBy: 'M. Hailu', timestamp: '2026-01-11 10:20' },
+                { period: 'Q3 FY25', target: '89.0%', actual: '84.9%', scorePct: 95.4, status: 'EXCEEDING', submittedBy: 'M. Hailu', timestamp: '2026-04-10 14:55' },
+                { period: 'Q4 FY25', target: '90.0%', actual: '86.2%', scorePct: 95.8, status: 'EXCEEDING', submittedBy: 'M. Hailu', timestamp: '2026-07-09 16:10' }
+            ],
+            varianceNotes: [
+                { category: 'ACTION_PLAN', author: 'Mekdes Hailu', timestamp: '2026-07-10 08:50', note: 'Revolving Drug Fund (RDF) credit collection improved 7.2 pts YoY via automated aging reminders to regional health bureaus.', actionPlan: 'Enforce 60-day credit reconciliation SLA with top 15 municipal hospitals.' }
+            ]
+        },
+        'KPI-204': {
+            owner: { primaryOwner: 'Dawit Kebede', ownerRole: 'Warehouse Quality & FEFO Lead', ownerEmail: 'd.kebede@epss.gov.et', directorate: 'Inventory Risk & Compliance', executiveSponsor: 'Deputy Director General (Operations)', dataSteward: 'Batch Expiry Monitoring Analyst', verificationLevel: 'Physical Count + ERP Audit', slaCadence: 'Monthly · Due 3rd Business Day' },
+            historicalLogs: [
+                { period: 'Q1 FY25', target: '1.8%', actual: '2.5%', scorePct: 72.0, status: 'WATCH', submittedBy: 'D. Kebede', timestamp: '2025-10-04 09:10' },
+                { period: 'Q2 FY25', target: '1.7%', actual: '2.2%', scorePct: 77.3, status: 'WATCH', submittedBy: 'D. Kebede', timestamp: '2026-01-05 11:30' },
+                { period: 'Q3 FY25', target: '1.6%', actual: '2.0%', scorePct: 80.0, status: 'ON_TRACK', submittedBy: 'D. Kebede', timestamp: '2026-04-04 14:05' },
+                { period: 'Q4 FY25', target: '1.5%', actual: '1.9%', scorePct: 78.9, status: 'WATCH', submittedBy: 'D. Kebede', timestamp: '2026-07-03 15:40' }
+            ],
+            varianceNotes: [
+                { category: 'ROOT_CAUSE', author: 'Dawit Kebede', timestamp: '2026-07-04 11:00', note: 'Wastage ratio stood at 1.9% vs 1.5% target (Lower-is-Better) due to slow-moving donor stock nearing shelf-life at two regional hubs.', actionPlan: 'Trigger 90-day pre-expiry redistribution alerts across adjacent regional hubs.' }
+            ]
+        },
+        'KPI-301': {
+            owner: { primaryOwner: 'Yonas Girma', ownerRole: 'Chief International Procurement Officer', ownerEmail: 'y.girma@epss.gov.et', directorate: 'International Tender & Contracting', executiveSponsor: 'Director General', dataSteward: 'e-GP Tender Lifecycle Analyst', verificationLevel: 'Procurement Board Minutes', slaCadence: 'Monthly · Tender Closing Audit' },
+            historicalLogs: [
+                { period: 'Q1 FY25', target: '52 Days', actual: '61 Days', scorePct: 85.2, status: 'ON_TRACK', submittedBy: 'Y. Girma', timestamp: '2025-10-10 13:25' },
+                { period: 'Q2 FY25', target: '50 Days', actual: '56 Days', scorePct: 89.3, status: 'ON_TRACK', submittedBy: 'Y. Girma', timestamp: '2026-01-09 16:00' },
+                { period: 'Q3 FY25', target: '48 Days', actual: '52 Days', scorePct: 92.3, status: 'EXCEEDING', submittedBy: 'Y. Girma', timestamp: '2026-04-08 10:50' },
+                { period: 'Q4 FY25', target: '45 Days', actual: '49 Days', scorePct: 91.8, status: 'EXCEEDING', submittedBy: 'Y. Girma', timestamp: '2026-07-08 14:15' }
+            ],
+            varianceNotes: [
+                { category: 'VERIFIED', author: 'Yonas Girma', timestamp: '2026-07-09 09:45', note: 'Digital bid opening & pre-qualification matrix reduced tender cycle duration by 19 days from baseline.', actionPlan: 'Standardize technical evaluation templates for multi-lot oncology tenders.' }
+            ]
+        },
+        'KPI-305': {
+            owner: { primaryOwner: 'Hanna Bekele', ownerRole: 'Cold-Chain Engineering & QA Lead', ownerEmail: 'h.bekele@epss.gov.et', directorate: 'Vaccine & Cold-Chain Logistics', executiveSponsor: 'Deputy Director General (Operations)', dataSteward: 'IoT Telemetry Monitoring Desk', verificationLevel: 'Continuous IoT Sensor Log', slaCadence: 'Weekly · Automated Telemetry Sync' },
+            historicalLogs: [
+                { period: 'Q1 FY25', target: '98.5%', actual: '96.1%', scorePct: 97.6, status: 'EXCEEDING', submittedBy: 'H. Bekele', timestamp: '2025-10-03 08:30' },
+                { period: 'Q2 FY25', target: '98.8%', actual: '97.0%', scorePct: 98.2, status: 'EXCEEDING', submittedBy: 'H. Bekele', timestamp: '2026-01-04 09:15' },
+                { period: 'Q3 FY25', target: '99.0%', actual: '97.4%', scorePct: 98.4, status: 'EXCEEDING', submittedBy: 'H. Bekele', timestamp: '2026-04-03 10:00' },
+                { period: 'Q4 FY25', target: '99.0%', actual: '97.6%', scorePct: 98.6, status: 'EXCEEDING', submittedBy: 'H. Bekele', timestamp: '2026-07-02 12:30' }
+            ],
+            varianceNotes: [
+                { category: 'VERIFIED', author: 'Hanna Bekele', timestamp: '2026-07-03 10:05', note: 'IoT real-time cold room telemetry prevented 14 potential excursion incidents across 19 hubs.', actionPlan: 'Install solar backup telemetry relays at Dire Dawa and Semera depots.' }
+            ]
+        },
+        'KPI-402': {
+            owner: { primaryOwner: 'Bereket Tadesse', ownerRole: 'Director, ICT & Digital Transformation', ownerEmail: 'b.tadesse@epss.gov.et', directorate: 'ICT & Strategic Information Systems', executiveSponsor: 'Deputy Director General (Corporate)', dataSteward: 'HCMIS Infrastructure & DevOps Team', verificationLevel: 'System Uptime & Sync Telemetry', slaCadence: 'Monthly · Network SLA Review' },
+            historicalLogs: [
+                { period: 'Q1 FY25', target: '88.0%', actual: '76.0%', scorePct: 86.4, status: 'ON_TRACK', submittedBy: 'B. Tadesse', timestamp: '2025-10-07 15:10' },
+                { period: 'Q2 FY25', target: '90.0%', actual: '79.5%', scorePct: 88.3, status: 'ON_TRACK', submittedBy: 'B. Tadesse', timestamp: '2026-01-06 14:40' },
+                { period: 'Q3 FY25', target: '92.0%', actual: '82.1%', scorePct: 89.2, status: 'ON_TRACK', submittedBy: 'B. Tadesse', timestamp: '2026-04-06 11:25' },
+                { period: 'Q4 FY25', target: '95.0%', actual: '85.0%', scorePct: 89.5, status: 'ON_TRACK', submittedBy: 'B. Tadesse', timestamp: '2026-07-05 16:50' }
+            ],
+            varianceNotes: [
+                { category: 'VARIANCE', author: 'Bereket Tadesse', timestamp: '2026-07-06 13:15', note: 'Two remote sub-hubs experienced intermittent MPLS link drops pending SD-WAN dual-SIM failover activation.', actionPlan: 'Complete SD-WAN failover rollout for Gambella and Assosa hubs in Q1.' }
+            ]
+        },
+        'KPI-405': {
+            owner: { primaryOwner: 'Rahel Mulugeta', ownerRole: 'Director, Human Capital & Talent Development', ownerEmail: 'r.mulugeta@epss.gov.et', directorate: 'Human Resources & Organizational Growth', executiveSponsor: 'Deputy Director General (Corporate)', dataSteward: 'L&D Certification Registry', verificationLevel: 'HR Competency Audit', slaCadence: 'Quarterly · Cycle Close' },
+            historicalLogs: [
+                { period: 'Q1 FY25', target: '80.0%', actual: '52.0%', scorePct: 65.0, status: 'CRITICAL', submittedBy: 'R. Mulugeta', timestamp: '2025-10-11 09:40' },
+                { period: 'Q2 FY25', target: '82.0%', actual: '54.5%', scorePct: 66.5, status: 'CRITICAL', submittedBy: 'R. Mulugeta', timestamp: '2026-01-10 10:15' },
+                { period: 'Q3 FY25', target: '84.0%', actual: '56.2%', scorePct: 66.9, status: 'CRITICAL', submittedBy: 'R. Mulugeta', timestamp: '2026-04-09 15:20' },
+                { period: 'Q4 FY25', target: '85.0%', actual: '57.4%', scorePct: 67.5, status: 'CRITICAL', submittedBy: 'R. Mulugeta', timestamp: '2026-07-08 11:45' }
+            ],
+            varianceNotes: [
+                { category: 'ACTION_PLAN', author: 'Rahel Mulugeta', timestamp: '2026-07-09 14:30', note: 'Critical gap in certified cold-chain and supply chain succession candidates due to delayed external accreditation cohort.', actionPlan: 'Launch fast-track internal mentorship & CIPS certification cohort for 28 senior specialists.' }
+            ]
+        }
+    };
+
+    function getKpiInspection(row) {
+        var key = row.kpiCode || row.kpiId || 'KPI';
+        if (!kpiInspectionState[key]) {
+            var preset = KPI_STATIC_META[key];
+            if (preset) {
+                kpiInspectionState[key] = {
+                    owner: Object.assign({}, preset.owner),
+                    historicalLogs: preset.historicalLogs.map(function (l) { return Object.assign({}, l); }),
+                    varianceNotes: preset.varianceNotes.map(function (n) { return Object.assign({}, n); })
+                };
+            } else {
+                var s = Number(row.scorePct || 0);
+                var b = s >= 90 ? 'EXCEEDING' : s >= 80 ? 'ON_TRACK' : s >= 70 ? 'WATCH' : 'CRITICAL';
+                kpiInspectionState[key] = {
+                    owner: {
+                        primaryOwner: 'EPMS Unit Scorecard Lead',
+                        ownerRole: 'Performance Governance Owner',
+                        ownerEmail: 'governance@epss.gov.et',
+                        directorate: row.perspective || 'Enterprise Operations',
+                        executiveSponsor: 'Executive Balanced Scorecard Committee',
+                        dataSteward: 'Strategic Planning & Monitoring Directorate',
+                        verificationLevel: 'Directorate Sign-Off',
+                        slaCadence: 'Monthly · Due 5th Business Day'
+                    },
+                    historicalLogs: [
+                        { period: 'Q1 FY25', target: String(row.targetValue), actual: String(row.baselineValue), scorePct: Math.max(55, Number((s - 6.2).toFixed(1))), status: b, submittedBy: 'Unit Lead', timestamp: '2025-10-08 11:00' },
+                        { period: 'Q2 FY25', target: String(row.targetValue), actual: String(row.baselineValue), scorePct: Math.max(58, Number((s - 3.8).toFixed(1))), status: b, submittedBy: 'Unit Lead', timestamp: '2026-01-08 14:20' },
+                        { period: 'Q3 FY25', target: String(row.targetValue), actual: String(row.targetValue), scorePct: Math.max(60, Number((s - 1.5).toFixed(1))), status: b, submittedBy: 'Unit Lead', timestamp: '2026-04-07 15:10' },
+                        { period: 'Q4 FY25', target: String(row.targetValue), actual: String(row.targetValue), scorePct: Number(s.toFixed(1)), status: b, submittedBy: 'Unit Lead', timestamp: '2026-07-06 16:00' }
+                    ],
+                    varianceNotes: [
+                        { category: s < 80 ? 'VARIANCE' : 'VERIFIED', author: 'Monitoring & Evaluation Desk', timestamp: '2026-07-07 10:00', note: 'Current period performance recorded at ' + s.toFixed(1) + '% against annual target (' + row.targetValue + ' ' + (row.unitOfMeasure || '') + ').', actionPlan: s < 80 ? 'Initiate corrective review with unit owner.' : 'Continue quarterly cadence monitoring.' }
+                    ]
+                };
+            }
+        }
+        return kpiInspectionState[key];
+    }
+
+    function exportKpiMatrixPdf(rows, bandFilter) {
+        var list = rows || [];
+        var cycleLbl = (latestSummary && latestSummary.cycleLabel) ? latestSummary.cycleLabel : 'FY 2025/26 Cycle';
+        var exceeding = list.filter(function (r) { return Number(r.scorePct || 0) >= 90; }).length;
+        var onTrack = list.filter(function (r) { var s = Number(r.scorePct || 0); return s >= 80 && s < 90; }).length;
+        var watch = list.filter(function (r) { var s = Number(r.scorePct || 0); return s >= 70 && s < 80; }).length;
+        var critical = list.filter(function (r) { return Number(r.scorePct || 0) < 70; }).length;
+        var meanScore = list.length ? (list.reduce(function (acc, r) { return acc + Number(r.scorePct || 0); }, 0) / list.length).toFixed(1) + '%' : '0.0%';
+
+        window.epms.exportStructuredPdf(
+            'Executive KPI Matrix — Branded Governance Report',
+            'Cycle: ' + cycleLbl + ' | Filter Band: ' + (bandFilter || 'ALL') + ' | Total Metrics: ' + list.length,
+            [{
+                heading: 'Executive Balanced Scorecard KPI Matrix & Owner Accountability',
+                columns: ['Code', 'KPI Measure', 'Perspective', 'Obj', 'Baseline', 'Target', 'Score %', 'Band', 'Primary Owner', 'Status'],
+                rows: list.map(function (r) {
+                    var meta = getKpiInspection(r);
+                    return [
+                        r.kpiCode,
+                        r.kpiName,
+                        r.perspective,
+                        r.objectiveCode,
+                        r.baselineValue,
+                        r.targetValue,
+                        Number(r.scorePct || 0).toFixed(1) + '%',
+                        r.thresholdBand || '',
+                        meta.owner.primaryOwner,
+                        r.status
+                    ];
+                })
+            }],
+            'EPSS_Executive_KPI_Matrix_' + new Date().toISOString().slice(0, 10),
+            {
+                companyName: 'Ethiopian Pharmaceuticals Supply Service (EPSS)',
+                badgeText: 'EPMS',
+                badgeSub: 'KPI MATRIX',
+                summaryCards: [
+                    { label: 'Total KPIs', value: String(list.length) },
+                    { label: 'Exceeding (>=90%)', value: String(exceeding) },
+                    { label: 'On Track (80-89%)', value: String(onTrack) },
+                    { label: 'Watch (70-79%)', value: String(watch) },
+                    { label: 'Critical (<70%)', value: String(critical) },
+                    { label: 'Mean Score', value: meanScore }
+                ]
+            }
+        );
+    }
+
+    function exportSingleKpiPdf(row) {
+        var meta = getKpiInspection(row);
+        var o = meta.owner;
+        window.epms.exportStructuredPdf(
+            'KPI Governance Dossier — ' + row.kpiCode + ': ' + row.kpiName,
+            'Perspective: ' + row.perspective + ' | Objective: ' + row.objectiveCode + ' | Polarity: ' + row.direction,
+            [
+                {
+                    heading: '1. Owner Accountability & Governance Profile',
+                    columns: ['Primary Owner', 'Role', 'Directorate', 'Executive Sponsor', 'Verification', 'SLA Cadence'],
+                    rows: [[o.primaryOwner, o.ownerRole, o.directorate, o.executiveSponsor, o.verificationLevel, o.slaCadence]]
+                },
+                {
+                    heading: '2. Historical Quarterly Performance Logs',
+                    columns: ['Period', 'Target', 'Actual', 'Score %', 'Status', 'Submitted By', 'Timestamp'],
+                    rows: meta.historicalLogs.map(function (h) {
+                        return [h.period, h.target, h.actual, Number(h.scorePct).toFixed(1) + '%', h.status, h.submittedBy, h.timestamp];
+                    })
+                },
+                {
+                    heading: '3. Governance Variance Notes & Corrective Actions',
+                    columns: ['Category', 'Author', 'Timestamp', 'Variance Narrative', 'Action Plan'],
+                    rows: meta.varianceNotes.map(function (n) {
+                        return [n.category, n.author, n.timestamp, n.note, n.actionPlan || '—'];
+                    })
+                }
+            ],
+            'EPSS_KPI_Dossier_' + row.kpiCode,
+            {
+                companyName: 'Ethiopian Pharmaceuticals Supply Service (EPSS)',
+                badgeText: 'EPMS',
+                badgeSub: row.kpiCode,
+                summaryCards: [
+                    { label: 'Baseline', value: String(row.baselineValue) + ' ' + (row.unitOfMeasure || '') },
+                    { label: 'Annual Target', value: String(row.targetValue) + ' ' + (row.unitOfMeasure || '') },
+                    { label: 'Current Score', value: Number(row.scorePct || 0).toFixed(1) + '%' },
+                    { label: 'Threshold Band', value: String(row.thresholdBand || '—') },
+                    { label: 'Weight %', value: String(row.weightPct) + '%' }
+                ]
+            }
+        );
+    }
+
+    var lastKpiModalAt = 0;
+    function openKpiInspectionModal(row) {
+        if (!row) return;
+        var nowMs = Date.now();
+        if (nowMs - lastKpiModalAt < 350) return;
+        lastKpiModalAt = nowMs;
+        var persistedKpi = isGuid(row.kpiId);
+        var meta = getKpiInspection(row);
+
+        function buildModal(el, activeMeta, sourceMode) {
+            el.empty();
+            var head = $('<div class="epms-kpi-modal-head">').appendTo(el);
+            var badges = $('<div class="epms-kpi-modal-badges">').appendTo(head);
+            function refreshHeaderBadges() {
+                badges.empty()
+                    .append(window.epms.ragBadge(row.scorePct))
+                    .append(window.epms.statusBadge(row.status))
+                    .append($('<span class="badge grey">').text(row.perspective))
+                    .append($('<span class="badge blue">').text('Obj: ' + row.objectiveCode))
+                    .append($('<span class="badge ' + (sourceMode === 'DB' ? 'green' : 'amber') + '">').text(sourceMode === 'DB' ? 'Database-Backed' : 'Local Preview'));
+            }
+            refreshHeaderBadges();
+            $('<div>').appendTo(head).dxButton({
+                text: 'Export Metric PDF',
+                icon: 'exportpdf',
+                type: 'success',
+                onClick: function () {
+                    kpiInspectionState[row.kpiCode] = activeMeta;
+                    exportSingleKpiPdf(row);
+                }
+            });
+
+            var tabsHost = $('<div>').appendTo(el);
+            var historyGridInst = null;
+            window.epms.tabs(tabsHost, [
+                {
+                    title: 'Overview & Telemetry',
+                    icon: 'chart',
+                    render: function (pane) {
+                        var list = $('<div class="epms-detail-list">').appendTo(pane);
+                        [
+                            { label: 'KPI Code', value: row.kpiCode },
+                            { label: 'Perspective', value: row.perspective },
+                            { label: 'Objective', value: row.objectiveCode },
+                            { label: 'Direction / Polarity', value: row.direction },
+                            { label: 'Weight %', value: row.weightPct + '%' },
+                            { label: 'Baseline', value: row.baselineValue + ' ' + (row.unitOfMeasure || '') },
+                            { label: 'Annual Target', value: row.targetValue + ' ' + (row.unitOfMeasure || '') },
+                            { label: 'Normalized Score', html: window.epms.ragBadge(row.scorePct) },
+                            { label: 'Threshold Band', value: row.thresholdBand }
+                        ].forEach(function (item) {
+                            var rEl = $('<div class="epms-detail-row">').appendTo(list);
+                            $('<div class="epms-detail-lbl">').text(item.label).appendTo(rEl);
+                            var vEl = $('<div class="epms-detail-val">').appendTo(rEl);
+                            if (item.html) vEl.html(item.html); else vEl.text(String(item.value == null ? '—' : item.value));
+                        });
+
+                        var sim = $('<div class="epms-kpi-sim-box">').appendTo(pane);
+                        $('<div style="font-size:12.5px;font-weight:700">').text(persistedKpi ? 'Log Actual Value (Saved to Database & Audit Trail)' : 'Interactive Score Simulator / Log Actual Value').appendTo(sim);
+                        var simRow = $('<div class="epms-kpi-sim-row">').appendTo(sim);
+                        var numHost = $('<div>').appendTo(simRow);
+                        var simVal = Number(row.targetValue || 0);
+                        numHost.dxNumberBox({
+                            value: simVal,
+                            width: 170,
+                            label: 'Actual (' + (row.unitOfMeasure || 'val') + ')',
+                            labelMode: 'floating',
+                            onValueChanged: function (ev) { simVal = Number(ev.value || 0); }
+                        });
+                        $('<div>').appendTo(simRow).dxButton({
+                            text: 'Recalculate & Log Entry',
+                            icon: 'check',
+                            type: 'default',
+                            onClick: function () {
+                                function applyLocal(entry) {
+                                    row.scorePct = entry.scorePct;
+                                    row.thresholdBand = entry.status;
+                                    row.status = entry.scorePct >= 80 ? 'ON_TRACK' : 'AT_RISK';
+                                    activeMeta.historicalLogs.push(entry);
+                                    kpiInspectionState[row.kpiCode] = activeMeta;
+                                    if (!Array.isArray(row.sparklineScores)) row.sparklineScores = [];
+                                    row.sparklineScores.push(Number(entry.scorePct));
+                                    if (historyGridInst) {
+                                        historyGridInst.option('dataSource', activeMeta.historicalLogs.slice().reverse());
+                                    }
+                                    refreshHeaderBadges();
+                                    runKpiToleranceScan([row], persistedKpi ? 'ACTUAL_LOGGED' : 'ACTUAL_SIMULATION', true);
+                                    renderExecutiveKpiMatrix(latestKpiSource);
+                                }
+                                if (persistedKpi) {
+                                    window.epms.postJson('/api/v1/kpis/' + encodeURIComponent(row.kpiId) + '/actual-logs', {
+                                        periodId: selectedPeriodId || null,
+                                        actualValue: simVal,
+                                        targetValue: Number(row.targetValue || 0) || null
+                                    }).done(function (saved) {
+                                        applyLocal(saved);
+                                        window.epms.toast('Logged actual to database: ' + Number(saved.scorePct).toFixed(1) + '% (' + saved.status + ').');
+                                    }).fail(function (xhr) {
+                                        window.epms.toast('Failed to log actual: ' + window.epms.apiError(xhr), 'error');
+                                    });
+                                } else {
+                                    var t = Number(row.targetValue || 1);
+                                    var newScore = (row.direction === 'LOWER_BETTER' || row.direction === 'LOWER_IS_BETTER')
+                                        ? (simVal > 0 ? Math.min(120, Number(((t / simVal) * 100).toFixed(1))) : 100)
+                                        : (t > 0 ? Math.min(120, Number(((simVal / t) * 100).toFixed(1))) : 100);
+                                    var band = newScore >= 90 ? 'EXCEEDING' : newScore >= 80 ? 'ON_TRACK' : newScore >= 70 ? 'WATCH' : 'CRITICAL';
+                                    applyLocal({
+                                        period: 'LIVE SIM',
+                                        target: row.targetValue + (row.unitOfMeasure === '%' ? '%' : ''),
+                                        actual: simVal + (row.unitOfMeasure === '%' ? '%' : ''),
+                                        scorePct: newScore,
+                                        status: band,
+                                        submittedBy: 'Executive Simulation',
+                                        timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16)
+                                    });
+                                    window.epms.toast('Simulated score updated to ' + newScore.toFixed(1) + '% (' + band + ').');
+                                }
+                            }
+                        });
+                    }
+                },
+                {
+                    title: 'Historical Logs (' + (activeMeta.historicalLogs || []).length + ')',
+                    icon: 'clock',
+                    render: function (pane) {
+                        var gridEl = $('<div>').appendTo(pane);
+                        historyGridInst = gridEl.dxDataGrid({
+                            dataSource: (activeMeta.historicalLogs || []).slice().reverse(),
+                            showBorders: true,
+                            rowAlternationEnabled: true,
+                            columnAutoWidth: true,
+                            paging: { pageSize: 6 },
+                            columns: [
+                                { dataField: 'period', caption: 'Period', width: 110 },
+                                { dataField: 'target', caption: 'Target', width: 90, alignment: 'right' },
+                                { dataField: 'actual', caption: 'Actual', width: 95, alignment: 'right' },
+                                { dataField: 'scorePct', caption: 'Score %', width: 105, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                                { dataField: 'status', caption: 'Band', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                                { dataField: 'submittedBy', caption: 'Submitted By', width: 135 },
+                                { dataField: 'timestamp', caption: 'Logged Timestamp', minWidth: 135 }
+                            ]
+                        }).dxDataGrid('instance');
+                    }
+                },
+                {
+                    title: 'Variance Notes (' + (activeMeta.varianceNotes || []).length + ')',
+                    icon: 'comment',
+                    render: function (pane) {
+                        var notesBox = $('<div class="epms-variance-list">').appendTo(pane);
+                        var editingId = null;
+                        var catVal = 'VARIANCE';
+                        var actVal = '';
+                        var noteVal = '';
+                        var catInst = null, actInst = null, txtInst = null, saveBtnInst = null, cancelBtnEl = null, formHeading = null;
+
+                        function resetForm() {
+                            editingId = null;
+                            catVal = 'VARIANCE'; actVal = ''; noteVal = '';
+                            if (catInst) catInst.option('value', 'VARIANCE');
+                            if (actInst) actInst.option('value', '');
+                            if (txtInst) txtInst.option('value', '');
+                            if (formHeading) formHeading.text(persistedKpi ? 'Record Governance Variance Note (Database + Audit Trail)' : 'Record Governance Variance Note');
+                            if (saveBtnInst) saveBtnInst.option('text', 'Append Variance Note');
+                            if (cancelBtnEl) cancelBtnEl.hide();
+                        }
+
+                        function syncRowCount() {
+                            row.varianceNoteCount = (activeMeta.varianceNotes || []).length;
+                            kpiInspectionState[row.kpiCode] = activeMeta;
+                            renderExecutiveKpiMatrix(latestKpiSource);
+                        }
+
+                        function drawNotes() {
+                            notesBox.empty();
+                            var list = activeMeta.varianceNotes || [];
+                            if (!list.length) {
+                                $('<div class="epms-muted" style="padding:10px 4px;font-size:12.5px">').text('No variance notes recorded yet for this KPI.').appendTo(notesBox);
+                                return;
+                            }
+                            list.forEach(function (n, idx) {
+                                var item = $('<div class="epms-variance-item">').appendTo(notesBox);
+                                var top = $('<div class="epms-variance-top">').appendTo(item);
+                                $('<div>').append(window.epms.statusBadge(n.category)).append($('<span style="margin-left:8px;font-weight:700;font-size:12.5px">').text(n.author || 'Reviewer')).appendTo(top);
+                                var rightSide = $('<div class="epms-variance-actions">').appendTo(top);
+                                $('<span style="font-size:11.5px;color:var(--epms-muted)">').text(n.timestamp || '').appendTo(rightSide);
+                                $('<button type="button" class="epms-mini-btn" title="Edit note">Edit</button>').on('click', function () {
+                                    editingId = n.commentId || ('local-' + idx);
+                                    catVal = n.category || 'VARIANCE';
+                                    actVal = n.actionPlan || '';
+                                    noteVal = n.note || '';
+                                    if (catInst) catInst.option('value', catVal);
+                                    if (actInst) actInst.option('value', actVal);
+                                    if (txtInst) txtInst.option('value', noteVal);
+                                    if (formHeading) formHeading.text('Edit Variance Note');
+                                    if (saveBtnInst) saveBtnInst.option('text', 'Save Changes');
+                                    if (cancelBtnEl) cancelBtnEl.show();
+                                }).appendTo(rightSide);
+                                $('<button type="button" class="epms-mini-btn is-danger" title="Delete note">Delete</button>').on('click', function () {
+                                    var doDelete = function () {
+                                        if (persistedKpi && isGuid(n.commentId)) {
+                                            window.epms.deleteJson('/api/v1/kpis/variance-notes/' + encodeURIComponent(n.commentId))
+                                                .done(function () {
+                                                    activeMeta.varianceNotes = activeMeta.varianceNotes.filter(function (x) { return x.commentId !== n.commentId; });
+                                                    if (editingId === n.commentId) resetForm();
+                                                    drawNotes();
+                                                    syncRowCount();
+                                                    window.epms.toast('Variance note deleted and audited.');
+                                                })
+                                                .fail(function (xhr) {
+                                                    window.epms.toast('Delete failed: ' + window.epms.apiError(xhr), 'error');
+                                                });
+                                        } else {
+                                            activeMeta.varianceNotes.splice(idx, 1);
+                                            drawNotes();
+                                            syncRowCount();
+                                            window.epms.toast('Variance note removed.');
+                                        }
+                                    };
+                                    if (window.epms.confirmAction) {
+                                        window.epms.confirmAction('Delete this variance note? This action is recorded in the audit log.', doDelete);
+                                    } else {
+                                        doDelete();
+                                    }
+                                }).appendTo(rightSide);
+                                $('<div style="font-size:12.5px;line-height:1.5">').text(n.note).appendTo(item);
+                                if (n.actionPlan) {
+                                    $('<div class="epms-variance-action">').html('<strong>Corrective Action:</strong> ' + window.epms.esc(n.actionPlan)).appendTo(item);
+                                }
+                            });
+                        }
+                        drawNotes();
+
+                        var formBox = $('<div class="epms-kpi-sim-box">').appendTo(pane);
+                        formHeading = $('<div style="font-size:12.5px;font-weight:700;margin-bottom:8px">').text(persistedKpi ? 'Record Governance Variance Note (Database + Audit Trail)' : 'Record Governance Variance Note').appendTo(formBox);
+                        var rowTop = $('<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px">').appendTo(formBox);
+                        catInst = $('<div>').appendTo(rowTop).dxSelectBox({
+                            items: ['VERIFIED', 'VARIANCE', 'ROOT_CAUSE', 'ACTION_PLAN'],
+                            value: catVal, width: 165,
+                            onValueChanged: function (ev) { catVal = ev.value; }
+                        }).dxSelectBox('instance');
+                        actInst = $('<div style="flex:1;min-width:200px">').appendTo(rowTop).dxTextBox({
+                            placeholder: 'Corrective / mitigation action plan (optional)...',
+                            onValueChanged: function (ev) { actVal = ev.value; }
+                        }).dxTextBox('instance');
+                        txtInst = $('<div style="margin-bottom:8px">').appendTo(formBox).dxTextArea({
+                            height: 68,
+                            placeholder: 'Enter executive governance variance note or telemetry observation...',
+                            onValueChanged: function (ev) { noteVal = ev.value; }
+                        }).dxTextArea('instance');
+                        var btnRow = $('<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">').appendTo(formBox);
+                        saveBtnInst = $('<div>').appendTo(btnRow).dxButton({
+                            text: 'Append Variance Note',
+                            icon: 'add',
+                            type: 'success',
+                            onClick: function () {
+                                var trimmed = String(noteVal || '').trim();
+                                if (!trimmed) { window.epms.toast('Enter a variance note before saving.', 'warning'); return; }
+                                var payload = { category: catVal, note: trimmed, actionPlan: String(actVal || '').trim() };
+                                if (editingId && isGuid(editingId) && persistedKpi) {
+                                    window.epms.putJson('/api/v1/kpis/variance-notes/' + encodeURIComponent(editingId), payload)
+                                        .done(function (updated) {
+                                            activeMeta.varianceNotes = activeMeta.varianceNotes.map(function (x) { return x.commentId === editingId ? updated : x; });
+                                            resetForm();
+                                            drawNotes();
+                                            syncRowCount();
+                                            window.epms.toast('Variance note updated and audited.');
+                                        })
+                                        .fail(function (xhr) {
+                                            window.epms.toast('Update failed: ' + window.epms.apiError(xhr), 'error');
+                                        });
+                                } else if (editingId && String(editingId).indexOf('local-') === 0) {
+                                    var localIdx = parseInt(String(editingId).replace('local-', ''), 10);
+                                    if (!isNaN(localIdx) && activeMeta.varianceNotes[localIdx]) {
+                                        activeMeta.varianceNotes[localIdx] = Object.assign({}, activeMeta.varianceNotes[localIdx], payload);
+                                    }
+                                    resetForm(); drawNotes(); syncRowCount();
+                                    window.epms.toast('Variance note updated.');
+                                } else if (persistedKpi) {
+                                    window.epms.postJson('/api/v1/kpis/' + encodeURIComponent(row.kpiId) + '/variance-notes', payload)
+                                        .done(function (created) {
+                                            activeMeta.varianceNotes.unshift(created);
+                                            resetForm();
+                                            drawNotes();
+                                            syncRowCount();
+                                            window.epms.toast('Governance variance note saved to database.');
+                                        })
+                                        .fail(function (xhr) {
+                                            window.epms.toast('Save failed: ' + window.epms.apiError(xhr), 'error');
+                                        });
+                                } else {
+                                    activeMeta.varianceNotes.unshift({
+                                        category: payload.category,
+                                        author: 'Executive Reviewer',
+                                        timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16),
+                                        note: payload.note,
+                                        actionPlan: payload.actionPlan
+                                    });
+                                    resetForm(); drawNotes(); syncRowCount();
+                                    window.epms.toast('Governance variance note recorded.');
+                                }
+                            }
+                        }).dxButton('instance');
+                        cancelBtnEl = $('<div>').hide().appendTo(btnRow).dxButton({
+                            text: 'Cancel Edit',
+                            stylingMode: 'text',
+                            onClick: resetForm
+                        });
+                    }
+                },
+                {
+                    title: 'Owner Accountability',
+                    icon: 'user',
+                    render: function (pane) {
+                        var o = activeMeta.owner || meta.owner;
+                        var initials = String(o.primaryOwner || 'EP').split(/\s+/).filter(function (w) { return /^[A-Za-z]/.test(w); }).slice(0, 2).map(function (w) { return w[0].toUpperCase(); }).join('') || 'EP';
+                        var card = $('<div class="epms-kpi-owner-card">').appendTo(pane);
+                        $('<div class="epms-kpi-owner-avatar">').text(initials).appendTo(card);
+                        var info = $('<div>').appendTo(card);
+                        $('<div style="font-size:14.5px;font-weight:700">').text(o.primaryOwner).appendTo(info);
+                        $('<div style="font-size:12.5px;color:var(--epms-muted)">').text(o.ownerRole + ' · ' + o.directorate).appendTo(info);
+                        $('<div style="font-size:12px;color:var(--epms-teal);margin-top:2px">').text(o.ownerEmail).appendTo(info);
+
+                        var gridAcc = $('<div class="epms-kpi-acc-grid">').appendTo(pane);
+                        [
+                            { l: 'Executive Sponsor', v: o.executiveSponsor },
+                            { l: 'Data Steward', v: o.dataSteward },
+                            { l: 'Verification Standard', v: o.verificationLevel },
+                            { l: 'Reporting SLA Cadence', v: o.slaCadence }
+                        ].forEach(function (item) {
+                            var cell = $('<div class="epms-kpi-acc-item">').appendTo(gridAcc);
+                            $('<div class="acc-lbl">').text(item.l).appendTo(cell);
+                            $('<div class="acc-val">').text(item.v).appendTo(cell);
+                        });
+                    }
+                }
+            ]);
+        }
+
+        window.epms.openDetail(row.kpiCode + ' — ' + row.kpiName, function (el) {
+            if (persistedKpi) {
+                $('<div class="epms-muted" style="padding:18px;font-size:13px">').text('Loading persisted historical logs, variance notes, and owner profile…').appendTo(el);
+                $.getJSON('/api/v1/kpis/' + encodeURIComponent(row.kpiId) + '/dossier').done(function (dossier) {
+                    var liveMeta = {
+                        owner: dossier.owner || meta.owner,
+                        historicalLogs: Array.isArray(dossier.historicalLogs) && dossier.historicalLogs.length ? dossier.historicalLogs : (meta.historicalLogs || []),
+                        varianceNotes: Array.isArray(dossier.varianceNotes) ? dossier.varianceNotes : []
+                    };
+                    kpiInspectionState[row.kpiCode] = liveMeta;
+                    buildModal(el, liveMeta, 'DB');
+                }).fail(function () {
+                    buildModal(el, meta, 'LOCAL');
+                });
+            } else {
+                buildModal(el, meta, 'LOCAL');
+            }
+        }, 900);
+    }
+
+    var kpiAlertPolicy = {
+        watchFloorPct: 80,
+        criticalFloorPct: 70,
+        maxQoqDropPct: -2.0,
+        autoEmailEnabled: true,
+        liveMonitorEnabled: true,
+        ccExecutiveEmail: 'yitamen.ayele@epss.gov.et'
+    };
+    var kpiEmailOutbox = [];
+    var kpiAlertDedupe = {};
+
+    function loadPersistedKpiAlertState() {
+        $.getJSON('/api/v1/kpi-alerts/policy').done(function (p) {
+            if (p && typeof p === 'object') {
+                kpiAlertPolicy = Object.assign({}, kpiAlertPolicy, p);
+                if (latestKpiSource && latestKpiSource.length) renderKpiAlertStrip(latestKpiSource);
+            }
+        });
+        $.getJSON('/api/v1/kpi-alerts/outbox?take=100').done(function (rows) {
+            if (Array.isArray(rows) && rows.length) {
+                kpiEmailOutbox = rows.map(function (r) {
+                    var title = String(r.title || '');
+                    var kpiMatch = title.match(/\]\s*([A-Z0-9-]+)\s/);
+                    var recParts = String(r.recipient || '').split('; CC:');
+                    return {
+                        id: r.id,
+                        timestamp: r.timestamp ? new Date(r.timestamp).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '',
+                        kpiCode: kpiMatch ? kpiMatch[1] : 'KPI',
+                        kpiName: title,
+                        severity: r.severity || 'WARNING',
+                        ruleCode: 'PERSISTED_ALERT',
+                        scorePct: null,
+                        recipientName: 'Accountable Owner',
+                        recipientEmail: recParts[0] || '',
+                        ccEmail: recParts[1] || '',
+                        subject: title,
+                        body: String(r.body || ''),
+                        status: r.status || 'SENT'
+                    };
+                });
+                if (latestKpiSource && latestKpiSource.length) renderKpiAlertStrip(latestKpiSource);
+            }
+        });
+    }
+
+    function computeKpiQoq(row) {
+        var scores = [];
+        if (row && Array.isArray(row.sparklineScores) && row.sparklineScores.length >= 2) {
+            scores = row.sparklineScores.map(function (v) { return Number(v || 0); });
+        } else {
+            var meta = getKpiInspection(row);
+            var logs = meta.historicalLogs || [];
+            scores = logs.map(function (h) { return Number(h.scorePct || 0); });
+        }
+        if (!scores.length) scores = [Number(row.scorePct || 0)];
+        var last = scores[scores.length - 1];
+        var prev = scores.length >= 2 ? scores[scores.length - 2] : last;
+        var first = scores[0];
+        return {
+            scores: scores,
+            last: last,
+            delta: Number((last - prev).toFixed(1)),
+            net: Number((last - first).toFixed(1))
+        };
+    }
+
+    function evaluateKpiToleranceRow(row) {
+        var score = Number(row.scorePct || 0);
+        var qoq = computeKpiQoq(row);
+        if (score < kpiAlertPolicy.criticalFloorPct) {
+            return {
+                breached: true,
+                severity: 'CRITICAL',
+                ruleCode: 'CRITICAL_FLOOR',
+                thresholdPct: kpiAlertPolicy.criticalFloorPct,
+                qoqDelta: qoq.delta,
+                reason: 'Score ' + score.toFixed(1) + '% fell below critical tolerance floor (' + kpiAlertPolicy.criticalFloorPct + '%).'
+            };
+        }
+        if (score < kpiAlertPolicy.watchFloorPct) {
+            return {
+                breached: true,
+                severity: 'WARNING',
+                ruleCode: 'WATCH_FLOOR',
+                thresholdPct: kpiAlertPolicy.watchFloorPct,
+                qoqDelta: qoq.delta,
+                reason: 'Score ' + score.toFixed(1) + '% breached watch tolerance floor (' + kpiAlertPolicy.watchFloorPct + '%).'
+            };
+        }
+        if (qoq.delta <= kpiAlertPolicy.maxQoqDropPct) {
+            return {
+                breached: true,
+                severity: 'WARNING',
+                ruleCode: 'QOQ_DROP',
+                thresholdPct: kpiAlertPolicy.maxQoqDropPct,
+                qoqDelta: qoq.delta,
+                reason: 'Quarter-over-quarter regression of ' + qoq.delta.toFixed(1) + ' pts breached max QoQ drop (' + kpiAlertPolicy.maxQoqDropPct + ' pts).'
+            };
+        }
+        return null;
+    }
+
+    function pushKpiBellAndEmail(row, breach, triggerSource) {
+        var meta = getKpiInspection(row);
+        var owner = meta.owner || {};
+        var nowIso = new Date().toISOString();
+        var subject = '[' + breach.severity + ' KPI ALERT] ' + row.kpiCode + ' — ' + row.kpiName + ' (' + Number(row.scorePct || 0).toFixed(1) + '%)';
+        var bodyText = 'Automated EPMS Tolerance Monitor Alert\n' +
+            'Metric: ' + row.kpiCode + ' — ' + row.kpiName + '\n' +
+            'Perspective: ' + row.perspective + ' (' + row.objectiveCode + ')\n' +
+            'Current Score: ' + Number(row.scorePct || 0).toFixed(1) + '% | Band: ' + (row.thresholdBand || breach.severity) + '\n' +
+            'Breach Rule: ' + breach.ruleCode + ' — ' + breach.reason + '\n' +
+            'Accountable Owner: ' + (owner.primaryOwner || 'KPI Owner') + ' (' + (owner.ownerEmail || 'governance@epss.gov.et') + ')\n' +
+            'Executive CC: ' + (kpiAlertPolicy.ccExecutiveEmail || 'yitamen.ayele@epss.gov.et') + '\n' +
+            'Trigger Source: ' + (triggerSource || 'LIVE_MONITOR') + ' @ ' + nowIso;
+
+        if (kpiAlertPolicy.autoEmailEnabled) {
+            kpiEmailOutbox.unshift({
+                id: 'EM-' + Date.now() + '-' + row.kpiCode,
+                timestamp: nowIso.replace('T', ' ').slice(0, 19) + ' UTC',
+                kpiCode: row.kpiCode,
+                kpiName: row.kpiName,
+                severity: breach.severity,
+                ruleCode: breach.ruleCode,
+                scorePct: Number(row.scorePct || 0),
+                recipientName: owner.primaryOwner || 'KPI Owner',
+                recipientEmail: owner.ownerEmail || 'governance@epss.gov.et',
+                ccEmail: kpiAlertPolicy.ccExecutiveEmail || '',
+                subject: subject,
+                body: bodyText,
+                status: 'SENT'
+            });
+        }
+
+        // Real-time topbar Bell badge & popover feed update
+        var badgeEl = document.getElementById('epmsBellBadge');
+        if (badgeEl) {
+            var cur = parseInt(badgeEl.textContent || '0', 10) || 0;
+            badgeEl.textContent = String(cur + 1);
+            badgeEl.hidden = false;
+        }
+        var listEl = document.getElementById('epmsNotifList');
+        if (listEl) {
+            var item = document.createElement('div');
+            item.className = 'epms-notif-item';
+            item.innerHTML =
+                '<div class="nt-title">' + window.epms.esc('[' + breach.severity + '] ' + row.kpiCode + ' (' + Number(row.scorePct || 0).toFixed(1) + '%)') + '</div>' +
+                '<span>' + window.epms.esc(breach.reason + (kpiAlertPolicy.autoEmailEnabled ? ' Email dispatched to ' + (owner.ownerEmail || 'owner') + '.' : '')) + '</span>' +
+                '<div class="nt-meta">' + window.epms.esc(new Date().toLocaleTimeString()) + ' · ' + window.epms.esc(breach.ruleCode) + '</div>';
+            listEl.prepend(item);
+        }
+
+        window.epms.toast(
+            '[' + breach.severity + '] ' + row.kpiCode + ': ' + breach.reason +
+            (kpiAlertPolicy.autoEmailEnabled ? ' Automated email queued to ' + (owner.ownerEmail || 'owner') + '.' : ''),
+            breach.severity === 'CRITICAL' ? 'error' : 'warning'
+        );
+
+        if (kpiAlertPolicy.autoEmailEnabled && window.epms && window.epms.postJson) {
+            window.epms.postJson('/api/v1/kpi-alerts/dispatch', {
+                kpiCode: row.kpiCode,
+                kpiName: row.kpiName,
+                scorePct: Number(row.scorePct || 0),
+                toleranceThreshold: Number(breach.thresholdPct || 0),
+                severity: breach.severity,
+                ruleCode: breach.ruleCode,
+                recipientEmail: owner.ownerEmail || 'governance@epss.gov.et',
+                recipientName: owner.primaryOwner || 'KPI Owner',
+                ccEmail: kpiAlertPolicy.ccExecutiveEmail || null,
+                summary: breach.reason
+            }).fail(function () { /* Preserve local audit trail if API session is offline */ });
+        }
+    }
+
+    function runKpiToleranceScan(rows, triggerSource, force) {
+        if (!kpiAlertPolicy.liveMonitorEnabled && !force) return [];
+        var breaches = [];
+        (rows || []).forEach(function (r) {
+            var b = evaluateKpiToleranceRow(r);
+            if (!b) return;
+            breaches.push({ row: r, breach: b });
+            var key = r.kpiCode + '|' + b.ruleCode + '|' + Number(r.scorePct || 0).toFixed(1);
+            if (force || !kpiAlertDedupe[key]) {
+                kpiAlertDedupe[key] = true;
+                pushKpiBellAndEmail(r, b, triggerSource);
+            }
+        });
+        return breaches;
+    }
+
+    function openKpiEmailOutboxModal() {
+        window.epms.openDetail('Automated KPI Threshold Email Trigger Outbox (' + kpiEmailOutbox.length + ')', function (el) {
+            $('<div class="epms-callout" style="margin-bottom:10px">').text(
+                'Automated SMTP/TLS escalation audit log for KPI scores breaching Watch (< ' + kpiAlertPolicy.watchFloorPct + '%), Critical (< ' + kpiAlertPolicy.criticalFloorPct + '%), or QoQ drop (<= ' + kpiAlertPolicy.maxQoqDropPct + ' pts) thresholds.'
+            ).appendTo(el);
+
+            var previewBox = $('<div class="epms-kpi-sim-box" style="margin-top:12px">').appendTo(el);
+            $('<div style="font-size:12px;font-weight:700">').text('Click any dispatch row above to inspect full SMTP payload & CC headers.').appendTo(previewBox);
+
+            $('<div style="margin-top:8px">').prependTo(el).dxDataGrid({
+                dataSource: kpiEmailOutbox,
+                keyExpr: 'id',
+                showBorders: true,
+                rowAlternationEnabled: true,
+                paging: { pageSize: 6 },
+                columns: [
+                    { dataField: 'timestamp', caption: 'Dispatched (UTC)', width: 165 },
+                    { dataField: 'kpiCode', caption: 'KPI', width: 90 },
+                    { dataField: 'severity', caption: 'Severity', width: 105, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                    { dataField: 'ruleCode', caption: 'Rule', width: 125 },
+                    { dataField: 'scorePct', caption: 'Score %', width: 90, alignment: 'right', cellTemplate: function (c, i) { c.html(i.value != null ? window.epms.ragBadge(i.value) : '<span class="epms-muted">—</span>'); } },
+                    { dataField: 'recipientEmail', caption: 'Owner Recipient', minWidth: 170 },
+                    { dataField: 'ccEmail', caption: 'Executive CC', width: 185 },
+                    { dataField: 'status', caption: 'Delivery', width: 95, cellTemplate: function (c, i) { c.html('<span class="badge green">' + window.epms.esc(i.value) + '</span>'); } }
+                ],
+                onRowClick: function (ev) {
+                    if (!ev.data) return;
+                    previewBox.empty()
+                        .append($('<div style="font-size:12.5px;font-weight:700;margin-bottom:4px">').text(ev.data.subject))
+                        .append($('<div style="font-size:11.5px;color:var(--epms-muted);margin-bottom:6px">').text('To: ' + ev.data.recipientName + ' <' + ev.data.recipientEmail + '> | CC: ' + (ev.data.ccEmail || 'None')))
+                        .append($('<pre style="margin:0;white-space:pre-wrap;font-size:11.5px;line-height:1.45">').text(ev.data.body));
+                }
+            });
+        }, 920);
+    }
+
+    function openKpiTolerancePolicyModal() {
+        var draft = Object.assign({}, kpiAlertPolicy);
+        window.epms.openDetail('Configure KPI Tolerance Bands & Email Escalation Rules', function (el) {
+            var formEl = $('<div>').appendTo(el);
+            formEl.dxForm({
+                formData: draft,
+                colCount: 2,
+                items: [
+                    { dataField: 'watchFloorPct', label: { text: 'Watch Threshold Floor (%)' }, editorType: 'dxNumberBox', editorOptions: { min: 40, max: 95, showSpinButtons: true } },
+                    { dataField: 'criticalFloorPct', label: { text: 'Critical Escalation Floor (%)' }, editorType: 'dxNumberBox', editorOptions: { min: 20, max: 85, showSpinButtons: true } },
+                    { dataField: 'maxQoqDropPct', label: { text: 'Max QoQ Regression (pts)' }, editorType: 'dxNumberBox', editorOptions: { min: -25, max: -0.5, step: 0.5, showSpinButtons: true } },
+                    { dataField: 'ccExecutiveEmail', label: { text: 'Executive CC Email' }, editorType: 'dxTextBox' },
+                    { dataField: 'autoEmailEnabled', label: { text: 'Auto-Dispatch Email Triggers' }, editorType: 'dxCheckBox' },
+                    { dataField: 'liveMonitorEnabled', label: { text: 'Live Tolerance Monitor Active' }, editorType: 'dxCheckBox' }
+                ]
+            });
+            var actions = $('<div class="epms-form-actions">').appendTo(el);
+            $('<div>').appendTo(actions).dxButton({
+                text: 'Save & Rescan Matrix',
+                icon: 'check',
+                type: 'success',
+                onClick: function () {
+                    if (Number(draft.criticalFloorPct) >= Number(draft.watchFloorPct)) {
+                        window.epms.toast('Critical floor must be lower than Watch floor.', 'warning');
+                        return;
+                    }
+                    window.epms.putJson('/api/v1/kpi-alerts/policy', draft)
+                        .done(function (saved) {
+                            kpiAlertPolicy = Object.assign({}, draft, saved || {});
+                            kpiAlertDedupe = {};
+                            runKpiToleranceScan(latestKpiSource, 'POLICY_UPDATE', true);
+                            renderExecutiveKpiMatrix(latestKpiSource);
+                            window.epms.toast('KPI tolerance policy saved to database and matrix rescanned.');
+                        })
+                        .fail(function (xhr) {
+                            window.epms.toast('Failed to save policy: ' + window.epms.apiError(xhr), 'error');
+                        });
+                }
+            });
+        }, 720);
+    }
+
+    function simulateKpiDeviation() {
+        if (!latestKpiSource || !latestKpiSource.length) return;
+        var target = latestKpiSource.filter(function (r) { return Number(r.scorePct || 0) >= kpiAlertPolicy.watchFloorPct; })[0] || latestKpiSource[0];
+        var nextScore = Number(target.scorePct || 0) >= kpiAlertPolicy.watchFloorPct ? 66.4 : 74.8;
+        target.scorePct = nextScore;
+        target.thresholdBand = nextScore >= 90 ? 'EXCEEDING' : nextScore >= 80 ? 'ON_TRACK' : nextScore >= 70 ? 'WATCH' : 'CRITICAL';
+        target.status = nextScore >= 80 ? 'ON_TRACK' : 'AT_RISK';
+        var meta = getKpiInspection(target);
+        meta.historicalLogs.push({
+            period: 'LIVE ALERT',
+            target: String(target.targetValue) + (target.unitOfMeasure === '%' ? '%' : ''),
+            actual: nextScore.toFixed(1) + '%',
+            scorePct: nextScore,
+            status: target.thresholdBand,
+            submittedBy: 'Telemetry Monitor',
+            timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16)
+        });
+        runKpiToleranceScan([target], 'LIVE_DEVIATION_SIM', true);
+        renderExecutiveKpiMatrix(latestKpiSource);
+    }
+
+    function renderKpiAlertStrip(source) {
+        var host = $('#execKpiAlertStrip').empty();
+        if (!host.length) return;
+        var breaches = (source || []).map(function (r) { return evaluateKpiToleranceRow(r); }).filter(Boolean);
+        var criticalCount = breaches.filter(function (b) { return b.severity === 'CRITICAL'; }).length;
+
+        var left = $('<div class="epms-kpi-alert-left">').appendTo(host);
+        left.append($('<span class="epms-alert-pill ' + (kpiAlertPolicy.liveMonitorEnabled ? 'is-live' : 'is-warn') + '">')
+            .html('<i class="dx-icon ' + (kpiAlertPolicy.liveMonitorEnabled ? 'check' : 'warning') + '"></i> Live Tolerance Monitor: ' + (kpiAlertPolicy.liveMonitorEnabled ? 'ON' : 'Paused')));
+        left.append($('<span class="epms-alert-pill ' + (criticalCount > 0 ? 'is-breach' : breaches.length > 0 ? 'is-warn' : 'is-live') + '">')
+            .text(breaches.length + ' Active Breach' + (breaches.length === 1 ? '' : 'es') + ' (' + criticalCount + ' Critical)'));
+        left.append($('<span style="font-size:11.5px;color:var(--epms-muted)">')
+            .text('Watch < ' + kpiAlertPolicy.watchFloorPct + '% · Critical < ' + kpiAlertPolicy.criticalFloorPct + '% · QoQ <= ' + kpiAlertPolicy.maxQoqDropPct + 'p · CC: ' + (kpiAlertPolicy.ccExecutiveEmail || 'None')));
+
+        var right = $('<div class="epms-kpi-alert-right">').appendTo(host);
+        $('<div>').appendTo(right).dxButton({
+            text: 'Simulate Deviation',
+            icon: 'warning',
+            type: 'danger',
+            stylingMode: 'outlined',
+            onClick: simulateKpiDeviation
+        });
+        $('<div>').appendTo(right).dxButton({
+            text: 'Tolerance Rules',
+            icon: 'preferences',
+            stylingMode: 'outlined',
+            onClick: openKpiTolerancePolicyModal
+        });
+        $('<div>').appendTo(right).dxButton({
+            text: 'Email Triggers (' + kpiEmailOutbox.length + ')',
+            icon: 'message',
+            type: 'default',
+            onClick: openKpiEmailOutboxModal
+        });
+    }
+
+    function renderExecutiveKpiMatrix(rows) {
+        var source = (rows && rows.length) ? rows : [
+            { kpiId: 'k1', kpiCode: 'KPI-101', kpiName: 'Essential Medicines Line-Item Availability Rate', perspective: 'Customer & Health Impact', objectiveCode: 'SO-C1', direction: 'HIGHER_BETTER', unitOfMeasure: '%', weightPct: 10, baselineValue: 88.5, targetValue: 95.0, scorePct: 101.5, thresholdBand: 'EXCEEDING', status: 'ON_TRACK' },
+            { kpiId: 'k2', kpiCode: 'KPI-102', kpiName: 'Public Hospital Order Fill Rate (Vital Tracer List)', perspective: 'Customer & Health Impact', objectiveCode: 'SO-C2', direction: 'HIGHER_BETTER', unitOfMeasure: '%', weightPct: 8, baselineValue: 84.0, targetValue: 92.0, scorePct: 98.7, thresholdBand: 'EXCEEDING', status: 'ON_TRACK' },
+            { kpiId: 'k3', kpiCode: 'KPI-201', kpiName: 'RDF Credit Receivable Collection Efficiency', perspective: 'Financial Stewardship', objectiveCode: 'SO-F1', direction: 'HIGHER_BETTER', unitOfMeasure: '%', weightPct: 8, baselineValue: 79.0, targetValue: 90.0, scorePct: 95.8, thresholdBand: 'EXCEEDING', status: 'ON_TRACK' },
+            { kpiId: 'k4', kpiCode: 'KPI-204', kpiName: 'Pharmaceutical Expiry & Wastage Ratio', perspective: 'Financial Stewardship', objectiveCode: 'SO-F2', direction: 'LOWER_BETTER', unitOfMeasure: '%', weightPct: 6, baselineValue: 2.8, targetValue: 1.5, scorePct: 78.9, thresholdBand: 'WATCH', status: 'AT_RISK' },
+            { kpiId: 'k5', kpiCode: 'KPI-301', kpiName: 'International Tender Evaluation Cycle Time', perspective: 'Internal Supply Process', objectiveCode: 'SO-P1', direction: 'LOWER_BETTER', unitOfMeasure: 'Days', weightPct: 8, baselineValue: 68, targetValue: 45, scorePct: 91.8, thresholdBand: 'EXCEEDING', status: 'ON_TRACK' },
+            { kpiId: 'k6', kpiCode: 'KPI-305', kpiName: 'Cold-Chain Temperature Excursion-Free Compliance', perspective: 'Internal Supply Process', objectiveCode: 'SO-P2', direction: 'HIGHER_BETTER', unitOfMeasure: '%', weightPct: 9, baselineValue: 94.2, targetValue: 99.0, scorePct: 98.6, thresholdBand: 'EXCEEDING', status: 'ON_TRACK' },
+            { kpiId: 'k7', kpiCode: 'KPI-402', kpiName: 'Hubs Operating Real-Time HCMIS Replenishment', perspective: 'Learning, Digital & Growth', objectiveCode: 'SO-L1', direction: 'HIGHER_BETTER', unitOfMeasure: '%', weightPct: 7, baselineValue: 74.0, targetValue: 95.0, scorePct: 89.5, thresholdBand: 'ON_TRACK', status: 'ON_TRACK' },
+            { kpiId: 'k8', kpiCode: 'KPI-405', kpiName: 'Critical Supply Roles with Certified Successors', perspective: 'Learning, Digital & Growth', objectiveCode: 'SO-L2', direction: 'HIGHER_BETTER', unitOfMeasure: '%', weightPct: 6, baselineValue: 62.0, targetValue: 85.0, scorePct: 67.5, thresholdBand: 'CRITICAL', status: 'AT_RISK' }
+        ];
+        latestKpiSource = source;
+        runKpiToleranceScan(source, 'AUTO_SCAN', false);
+        renderKpiAlertStrip(source);
+
+        var bands = [
+            { key: 'ALL', label: 'All (' + source.length + ')' },
+            { key: 'EXCEEDING', label: '>=90% Exceeding' },
+            { key: 'ON_TRACK', label: '80-89% On Track' },
+            { key: 'WATCH', label: '70-79% Watch' },
+            { key: 'CRITICAL', label: '<70% Critical' }
+        ];
+        var bar = $('#execKpiBandBar').empty();
+        bands.forEach(function (b) {
+            $('<button type="button">')
+                .addClass('epms-band-btn' + (activeKpiBand === b.key ? ' is-active' : ''))
+                .attr('data-band', b.key)
+                .text(b.label)
+                .on('click', function () {
+                    activeKpiBand = b.key;
+                    renderExecutiveKpiMatrix(source);
+                })
+                .appendTo(bar);
+        });
+
+        var filtered = activeKpiBand === 'ALL'
+            ? source
+            : source.filter(function (r) { return r.thresholdBand === activeKpiBand; });
+
+        window.epms.grid('#execKpiMatrixGrid', {
+            data: filtered,
+            keyField: 'kpiId',
+            allowGrouping: true,
+            filterRow: true,
+            exportFileName: 'Executive_KPI_Matrix',
+            pageSize: 15,
+            extraToolbar: [
+                {
+                    location: 'before',
+                    widget: 'dxButton',
+                    options: {
+                        text: 'Export PDF',
+                        icon: 'exportpdf',
+                        type: 'success',
+                        hint: 'Generate branded Executive KPI Matrix PDF with company header & timestamp',
+                        onClick: function () { exportKpiMatrixPdf(filtered, activeKpiBand); }
+                    }
+                }
+            ],
+            columns: [
+                { dataField: 'kpiCode', caption: 'Code', width: 95 },
+                { dataField: 'kpiName', caption: 'KPI Measure', minWidth: 210 },
+                { dataField: 'perspective', caption: 'Perspective', groupIndex: 0, width: 190 },
+                { dataField: 'objectiveCode', caption: 'Objective', width: 90 },
+                { dataField: 'direction', caption: 'Polarity', width: 110 },
+                { dataField: 'weightPct', caption: 'Weight %', width: 80, alignment: 'right', format: '#,##0.0' },
+                { dataField: 'baselineValue', caption: 'Baseline', width: 85, alignment: 'right', format: '#,##0.##' },
+                { dataField: 'targetValue', caption: 'Target', width: 85, alignment: 'right', format: '#,##0.##' },
+                {
+                    caption: 'QoQ Trend (4Q+)',
+                    width: 190,
+                    allowSorting: false,
+                    allowFiltering: false,
+                    cellTemplate: function (el, info) {
+                        var row = info.data;
+                        var qoq = computeKpiQoq(row);
+                        var s = Number(row.scorePct || 0);
+                        var color = s >= 90 ? '#16a34a' : s >= 80 ? '#2563eb' : s >= 70 ? '#d97706' : '#dc2626';
+                        var cell = $('<div class="epms-spark-cell">').appendTo(el.empty());
+                        var sparkHost = $('<div>').appendTo(cell);
+                        sparkHost.dxSparkline({
+                            dataSource: qoq.scores,
+                            type: 'area',
+                            lineColor: color,
+                            lineWidth: 2,
+                            areaOpacity: 0.22,
+                            showMinMax: true,
+                            minColor: '#dc2626',
+                            maxColor: '#16a34a',
+                            size: { width: 105, height: 30 },
+                            tooltip: {
+                                enabled: true,
+                                customizeTooltip: function (arg) {
+                                    return { text: Number(arg.originalValue || 0).toFixed(1) + '%' };
+                                }
+                            }
+                        });
+                        var cls = qoq.delta > 0.05 ? 'up' : qoq.delta < -0.05 ? 'down' : 'flat';
+                        var sign = qoq.delta > 0 ? '+' : '';
+                        $('<span class="epms-spark-delta ' + cls + ' epms-tabular">')
+                            .text(sign + qoq.delta.toFixed(1) + 'p')
+                            .attr('title', 'Net multi-quarter span: ' + (qoq.net > 0 ? '+' : '') + qoq.net.toFixed(1) + ' pts')
+                            .appendTo(cell);
+                    }
+                },
+                {
+                    dataField: 'scorePct', caption: 'Score Threshold', width: 175, sortOrder: 'desc',
+                    cellTemplate: function (el, info) {
+                        var s = Number(info.value || 0);
+                        var band = s >= 90 ? 'exceeding' : s >= 80 ? 'ontrack' : s >= 70 ? 'watch' : 'critical';
+                        var lbl = s >= 90 ? 'Exceeding' : s >= 80 ? 'On Track' : s >= 70 ? 'Watch' : 'Critical';
+                        var pct = Math.min(100, Math.max(0, s));
+                        var box = $('<div class="epms-score-band-cell band-' + band + '">');
+                        var top = $('<div class="sb-top">')
+                            .append($('<span class="sb-lbl">').text(lbl))
+                            .append($('<span class="sb-val epms-tabular">').text(s.toFixed(1) + '%'));
+                        var track = $('<div class="sb-track">').append($('<div class="sb-fill">').css('width', pct + '%'));
+                        box.append(top).append(track);
+                        el.empty().append(box);
+                    }
+                },
+                {
+                    dataField: 'status', caption: 'Status', width: 150,
+                    cellTemplate: function (el, info) {
+                        var b = evaluateKpiToleranceRow(info.data);
+                        var badge = window.epms.statusBadge(info.value);
+                        if (b) {
+                            badge += ' <span class="badge red" style="margin-left:3px" title="' + window.epms.esc(b.reason) + '">ALERT</span>';
+                        }
+                        el.html(badge);
+                    }
+                }
+            ],
+            onRowClick: function (e) {
+                if (e.rowType === 'data' && e.data) openKpiInspectionModal(e.data);
+            },
+            onRowDblClick: function (e) {
+                if (e.rowType === 'data' && e.data) openKpiInspectionModal(e.data);
+            }
+        });
+    }
+
+    function loadPeriods(cycleId) {
+        if (!cycleId) return;
+        window.epms.lookupItems('periods', cycleId).done(function (items) {
+            var ds = [{ id: null, label: 'All Periods in Cycle' }].concat(items || []);
+            $('#fPeriod').dxSelectBox({
+                dataSource: ds, valueExpr: 'id', displayExpr: 'label', value: selectedPeriodId, width: 210,
+                onValueChanged: function (e) { selectedPeriodId = e.value; loadDashboard(); }
+            });
+        });
+    }
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        selectedCycleId = cycles && cycles.length ? cycles[0].id : null;
+        $('#fCycle').dxSelectBox({
+            dataSource: cycles || [], valueExpr: 'id', displayExpr: 'label', value: selectedCycleId, width: 200, placeholder: 'Select Planning Cycle',
+            onValueChanged: function (e) {
+                selectedCycleId = e.value;
+                selectedPeriodId = null;
+                loadPeriods(selectedCycleId);
+                loadDashboard();
+            }
+        });
+        loadPeriods(selectedCycleId);
+        loadPersistedKpiAlertState();
+        loadDashboard();
+    });
+
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', type: 'normal', onClick: loadDashboard });
+    $('#btnPrint').dxButton({ text: 'Print', icon: 'print', type: 'normal', onClick: function () { window.print(); } });
+
+    window.epms.createExportToolbar('#btnExportPack', {
+        scope: 'full',
+        onExportExcel: function (scope) {
+            var d = latestSummary || {};
+            var sheets = [];
+            if (scope === 'full' || scope === 'scorecard') {
+                sheets.push({
+                    name: 'Executive Summary',
+                    rows: [
+                        { Metric: 'Planning Cycle', Value: d.cycleLabel || 'Active Cycle' },
+                        { Metric: 'Overall Score (%)', Value: Number((d.overallScore || 0).toFixed(2)) },
+                        { Metric: 'Plan Execution Rate (%)', Value: Number((d.planExecutionPct || 0).toFixed(1)) },
+                        { Metric: 'Total Objectives', Value: d.totalObjectives || 0 },
+                        { Metric: 'Total KPIs', Value: d.totalKpis || 0 },
+                        { Metric: 'KPIs Achieved', Value: d.achievedCount || 0 }
+                    ]
+                });
+                sheets.push({
+                    name: 'Perspective Quarterly',
+                    rows: (d.perspectiveQuarterlyTrend || []).map(function (q) {
+                        return {
+                            Quarter: q.quarter,
+                            CustomerPct: q.customer,
+                            InternalProcessPct: q.internalProcess,
+                            FinancialPct: q.financial,
+                            LearningGrowthPct: q.learningGrowth,
+                            TargetPct: q.target
+                        };
+                    })
+                });
+                sheets.push({
+                    name: 'Unit Scorecards',
+                    rows: (d.departmentPerformance || []).map(function (u) {
+                        return { Code: u.unitCode, Department: u.department, AvgScorePct: u.avgScore, CompletenessPct: u.completenessPct };
+                    })
+                });
+            }
+            if (scope === 'full' || scope === 'cascade') {
+                sheets.push({ name: 'Cascaded Goal Alignment', rows: CASCADE_BASELINE_ROWS });
+            }
+            window.epms.exportWorkbookXls(sheets, 'EPMS_Executive_Scorecard_' + scope);
+        },
+        onExportPdf: function (scope) {
+            var d = latestSummary || {};
+            var sections = [];
+            if (scope === 'full' || scope === 'scorecard') {
+                sections.push({
+                    heading: '1. Balanced Scorecard Perspective Summary',
+                    columns: ['Code', 'Perspective', 'Weight %', 'KPIs', 'Avg Score %'],
+                    rows: (d.perspectivePerformance || []).map(function (p) {
+                        return [p.code, p.perspective, p.weightPct + '%', p.kpiCount, (p.avgScore || 0).toFixed(1) + '%'];
+                    })
+                });
+                sections.push({
+                    heading: '2. Perspective Quarterly Historical Progression',
+                    columns: ['Quarter', 'Customer', 'Internal Process', 'Financial', 'Learning & Growth', 'Target'],
+                    rows: (d.perspectiveQuarterlyTrend || []).map(function (q) {
+                        return [q.quarter, q.customer + '%', q.internalProcess + '%', q.financial + '%', q.learningGrowth + '%', q.target + '%'];
+                    })
+                });
+                sections.push({
+                    heading: '3. Organizational Unit Standings',
+                    columns: ['Code', 'Organizational Unit', 'Final Score %', 'Completeness %'],
+                    rows: (d.departmentPerformance || []).map(function (u) {
+                        return [u.unitCode, u.department, (u.avgScore || 0).toFixed(1) + '%', u.completenessPct + '%'];
+                    })
+                });
+            }
+            if (scope === 'full' || scope === 'cascade') {
+                sections.push({
+                    heading: '4. Cascaded Metrics Alignment (Company -> DG -> DDG -> ICT -> Network -> Individual)',
+                    columns: ['Code', 'Tier', 'Perspective', 'Objective', 'Measure', 'Target', 'Score %'],
+                    rows: CASCADE_BASELINE_ROWS.map(function (r) {
+                        return [r.Code, r.Tier, r.Perspective, r.Objective, r.Measure, r.Target, r.ScorePct + '%'];
+                    })
+                });
+            }
+            window.epms.exportStructuredPdf(
+                'EPMS Executive Balanced Scorecard & Cascaded Metrics',
+                'Cycle: ' + (d.cycleLabel || 'Active') + ' | Overall Score: ' + (d.overallScore || 0).toFixed(2) + '% | Generated: ' + new Date().toLocaleDateString(),
+                sections,
+                'EPMS_Executive_Report_' + scope
+            );
+        }
+    });
+
+    window.epms.grid('#snapshotsGrid', {
+        url: '/api/data/snapshots', keyField: 'snapshotId', filterRow: true, exportFileName: 'Executive_Scorecard_Snapshots',
+        columns: [
+            { dataField: 'subjectType', caption: 'Scope', width: 110, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'subjectId', caption: 'Subject ID', width: 230 },
+            { dataField: 'snapshotVersion', caption: 'Version', width: 90, alignment: 'right' },
+            { dataField: 'finalScore', caption: 'Final Score %', width: 130, alignment: 'right', cellTemplate: function (el, i) { el.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'finalRating', caption: 'Rating', width: 90, alignment: 'right' },
+            { dataField: 'completenessPct', caption: 'Completeness %', width: 130, alignment: 'right', format: '#,##0.0' },
+            { dataField: 'finalizedAtUtc', caption: 'Finalized At', dataType: 'datetime', width: 170, sortOrder: 'desc' }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            window.epms.openDetail('Snapshot ' + (e.data.snapshotVersion ? 'v' + e.data.snapshotVersion : ''), [
+                { label: 'Snapshot ID', value: e.data.snapshotId },
+                { label: 'Subject Type', value: e.data.subjectType },
+                { label: 'Subject ID', value: e.data.subjectId },
+                { label: 'Final Score', html: window.epms.ragBadge(e.data.finalScore) },
+                { label: 'Rating', value: (e.data.finalRating || '—') + ' / 5' },
+                { label: 'Completeness', value: (e.data.completenessPct || 0) + '%' },
+                { label: 'Finalized At', value: e.data.finalizedAtUtc ? new Date(e.data.finalizedAtUtc).toLocaleString() : '—' }
+            ]);
+        }
+    });
+})();
+</script>
+}

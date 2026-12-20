@@ -1,0 +1,421 @@
+@{
+    ViewData["Title"] = "Strategy Map";
+    ViewData["PageTitle"] = "Balanced Scorecard Strategy Map";
+    ViewData["PageSub"] = "Interactive cause-and-effect vector canvas linking Financial, Customer, Internal Process, and Learning & Growth perspectives.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fCycle" aria-label="Cycle"></div>
+        <div id="fPeriod" aria-label="Period (optional)"></div>
+        <div id="fTheme" aria-label="Theme filter"></div>
+        <div id="fMapVersion" aria-label="Saved Version"></div>
+        <div id="btnFlipFlow"></div>
+        <div id="btnResetFocus"></div>
+        <div id="btnLoad"></div>
+        <div id="btnSaveLayout"></div>
+    </div>
+    <div id="mapTabs"></div>
+</div>
+
+@section Scripts {
+<script>
+    var cycleBox = null, periodBox = null, themeBox = null, versionBox = null;
+    var lastData = null, lastCycle = null, lastPeriod = null, treeInst = null;
+    var selectedObjectiveId = null;
+    var outcomeTopFlow = true;
+    var mapResizeObserver = null;
+
+    var DEFAULT_FALLBACK_MAP = {
+        perspectives: [
+            { perspectiveId: 'p-fin', perspectiveCode: 'FIN', nameEn: 'Financial Stewardship', weightPct: 20 },
+            { perspectiveId: 'p-cus', perspectiveCode: 'CUS', nameEn: 'Customer & Health Impact', weightPct: 30 },
+            { perspectiveId: 'p-int', perspectiveCode: 'INT', nameEn: 'Internal Supply Process', weightPct: 35 },
+            { perspectiveId: 'p-lrn', perspectiveCode: 'LRN', nameEn: 'Learning, Digital & Growth', weightPct: 15 }
+        ],
+        themes: [],
+        objectives: [
+            { objectiveId: 'SO-F1', objectiveCode: 'SO-F1', titleEn: 'Strengthen RDF collection & working capital', perspectiveId: 'p-fin', weightPct: 12, ownerUnitName: 'Finance & Accounts', achievementPct: 86.1, rag: 'ON_TRACK', ragColor: '#0d9488' },
+            { objectiveId: 'SO-F2', objectiveCode: 'SO-F2', titleEn: 'Optimize procurement unit cost & reduce expiry', perspectiveId: 'p-fin', weightPct: 8, ownerUnitName: 'Procurement & Tender', achievementPct: 84.3, rag: 'ON_TRACK', ragColor: '#0d9488' },
+            { objectiveId: 'SO-C1', objectiveCode: 'SO-C1', titleEn: 'Ensure uninterrupted availability of vital medicines', perspectiveId: 'p-cus', weightPct: 18, ownerUnitName: 'Procurement & Tender', achievementPct: 93.2, rag: 'EXCEEDING', ragColor: '#16a34a' },
+            { objectiveId: 'SO-C2', objectiveCode: 'SO-C2', titleEn: 'Elevate public hospital order fill-rate & satisfaction', perspectiveId: 'p-cus', weightPct: 12, ownerUnitName: 'Addis Central Hub', achievementPct: 89.4, rag: 'ON_TRACK', ragColor: '#0d9488' },
+            { objectiveId: 'SO-P1', objectiveCode: 'SO-P1', titleEn: 'Compress international tender cycle times', perspectiveId: 'p-int', weightPct: 14, ownerUnitName: 'Procurement & Tender', achievementPct: 85.0, rag: 'ON_TRACK', ragColor: '#0d9488' },
+            { objectiveId: 'SO-P2', objectiveCode: 'SO-P2', titleEn: 'Maintain uninterrupted cold-chain & last-mile SLA', perspectiveId: 'p-int', weightPct: 13, ownerUnitName: 'Fleet & Cold-Chain', achievementPct: 88.6, rag: 'ON_TRACK', ragColor: '#0d9488' },
+            { objectiveId: 'SO-P3', objectiveCode: 'SO-P3', titleEn: 'Enforce FEFO warehouse accuracy & variance control', perspectiveId: 'p-int', weightPct: 8, ownerUnitName: 'Adama Regional Hub', achievementPct: 90.4, rag: 'EXCEEDING', ragColor: '#16a34a' },
+            { objectiveId: 'SO-L1', objectiveCode: 'SO-L1', titleEn: 'Scale end-to-end HCMIS/ERP automation across hubs', perspectiveId: 'p-lrn', weightPct: 9, ownerUnitName: 'HCMIS & Digital Ops', achievementPct: 86.7, rag: 'ON_TRACK', ragColor: '#0d9488' },
+            { objectiveId: 'SO-L2', objectiveCode: 'SO-L2', titleEn: 'Build high-performing supply chain workforce bench', perspectiveId: 'p-lrn', weightPct: 6, ownerUnitName: 'HR & Talent Dev', achievementPct: 79.5, rag: 'WATCH', ragColor: '#d97706' }
+        ],
+        links: [
+            { linkId: 'l1', childObjectiveId: 'SO-L1', parentObjectiveId: 'SO-P3', cascadeMode: 'DIRECT', approvalStatus: 'APPROVED' },
+            { linkId: 'l2', childObjectiveId: 'SO-L1', parentObjectiveId: 'SO-P2', cascadeMode: 'ENABLING', approvalStatus: 'APPROVED' },
+            { linkId: 'l3', childObjectiveId: 'SO-L2', parentObjectiveId: 'SO-P1', cascadeMode: 'DIRECT', approvalStatus: 'APPROVED' },
+            { linkId: 'l4', childObjectiveId: 'SO-P1', parentObjectiveId: 'SO-C1', cascadeMode: 'DIRECT', approvalStatus: 'APPROVED' },
+            { linkId: 'l5', childObjectiveId: 'SO-P2', parentObjectiveId: 'SO-C1', cascadeMode: 'DIRECT', approvalStatus: 'APPROVED' },
+            { linkId: 'l6', childObjectiveId: 'SO-P3', parentObjectiveId: 'SO-C2', cascadeMode: 'DIRECT', approvalStatus: 'APPROVED' },
+            { linkId: 'l7', childObjectiveId: 'SO-P3', parentObjectiveId: 'SO-F2', cascadeMode: 'DIRECT', approvalStatus: 'APPROVED' },
+            { linkId: 'l8', childObjectiveId: 'SO-C1', parentObjectiveId: 'SO-F1', cascadeMode: 'DIRECT', approvalStatus: 'APPROVED' },
+            { linkId: 'l9', childObjectiveId: 'SO-C2', parentObjectiveId: 'SO-F1', cascadeMode: 'ENABLING', approvalStatus: 'DRAFT' }
+        ],
+        initiatives: [],
+        hypothesisCount: 9
+    };
+
+    function tierRankForPerspective(p) {
+        var code = String((p && p.perspectiveCode) || '').toUpperCase();
+        var name = String((p && p.nameEn) || '').toLowerCase();
+        if (code === 'FIN' || name.indexOf('financ') >= 0) return { key: 'FIN', order: 0, label: 'Tier 4 · Financial Outcome', color: '#d97706' };
+        if (code === 'CUS' || name.indexOf('custom') >= 0) return { key: 'CUS', order: 1, label: 'Tier 3 · Customer Value', color: '#16a34a' };
+        if (code === 'INT' || name.indexOf('process') >= 0) return { key: 'INT', order: 2, label: 'Tier 2 · Internal Process', color: '#0284c7' };
+        return { key: 'LRN', order: 3, label: 'Tier 1 · Learning & Growth', color: '#7c3aed' };
+    }
+
+    function computeActiveChain(links, focusId) {
+        var nodes = {};
+        var edgeIds = {};
+        if (!focusId) return { nodes: nodes, edgeIds: edgeIds };
+        nodes[focusId] = true;
+        var upQ = [focusId], downQ = [focusId];
+        var vUp = {}, vDown = {};
+        vUp[focusId] = true; vDown[focusId] = true;
+        while (upQ.length) {
+            var cur = upQ.shift();
+            links.forEach(function (l) {
+                if (l.parentObjectiveId === cur) {
+                    edgeIds[l.linkId] = true;
+                    nodes[l.childObjectiveId] = true;
+                    if (!vUp[l.childObjectiveId]) { vUp[l.childObjectiveId] = true; upQ.push(l.childObjectiveId); }
+                }
+            });
+        }
+        while (downQ.length) {
+            var cur2 = downQ.shift();
+            links.forEach(function (l) {
+                if (l.childObjectiveId === cur2) {
+                    edgeIds[l.linkId] = true;
+                    nodes[l.parentObjectiveId] = true;
+                    if (!vDown[l.parentObjectiveId]) { vDown[l.parentObjectiveId] = true; downQ.push(l.parentObjectiveId); }
+                }
+            });
+        }
+        return { nodes: nodes, edgeIds: edgeIds };
+    }
+
+    function renderVectors(canvasEl, svgEl, nodeEls, links, objTierMap, focusId) {
+        var cRect = canvasEl.getBoundingClientRect();
+        if (!cRect.width || !cRect.height) return;
+        var svgNS = 'http://www.w3.org/2000/svg';
+        svgEl.setAttribute('width', canvasEl.scrollWidth);
+        svgEl.setAttribute('height', canvasEl.scrollHeight);
+        while (svgEl.lastChild && svgEl.lastChild.tagName !== 'defs') {
+            svgEl.removeChild(svgEl.lastChild);
+        }
+
+        var chain = computeActiveChain(links, focusId);
+        links.forEach(function (l, idx) {
+            var srcEl = nodeEls[l.childObjectiveId];
+            var dstEl = nodeEls[l.parentObjectiveId];
+            if (!srcEl || !dstEl) return;
+
+            var sRect = srcEl.getBoundingClientRect();
+            var dRect = dstEl.getBoundingClientRect();
+            var inChain = !focusId || !!chain.edgeIds[l.linkId];
+            var isApproved = l.approvalStatus === 'APPROVED';
+
+            var fan = ((idx % 3) - 1) * 12;
+            var x1 = sRect.left - cRect.left + sRect.width / 2 + fan;
+            var x2 = dRect.left - cRect.left + dRect.width / 2 - fan * 0.5;
+            var srcRank = objTierMap[l.childObjectiveId] != null ? objTierMap[l.childObjectiveId] : 3;
+            var dstRank = objTierMap[l.parentObjectiveId] != null ? objTierMap[l.parentObjectiveId] : 0;
+
+            var y1, y2, cp1y, cp2y;
+            if (srcRank > dstRank) {
+                y1 = sRect.top - cRect.top;
+                y2 = dRect.bottom - cRect.top + 3;
+                var dy = Math.max(32, Math.abs(y1 - y2) * 0.5);
+                cp1y = y1 - dy; cp2y = y2 + dy;
+            } else {
+                y1 = sRect.bottom - cRect.top;
+                y2 = dRect.top - cRect.top - 3;
+                var dy2 = Math.max(32, Math.abs(y2 - y1) * 0.5);
+                cp1y = y1 + dy2; cp2y = y2 - dy2;
+            }
+
+            var path = document.createElementNS(svgNS, 'path');
+            path.setAttribute('d', 'M ' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' C ' + x1.toFixed(1) + ' ' + cp1y.toFixed(1) + ', ' + x2.toFixed(1) + ' ' + cp2y.toFixed(1) + ', ' + x2.toFixed(1) + ' ' + y2.toFixed(1));
+            path.setAttribute('fill', 'none');
+            var stroke = !inChain ? '#cbd5e1' : (isApproved ? '#16a34a' : '#0284c7');
+            path.setAttribute('stroke', stroke);
+            path.setAttribute('stroke-width', inChain ? '2.2' : '1.3');
+            path.setAttribute('stroke-opacity', inChain ? '0.9' : '0.28');
+            if (!isApproved) path.setAttribute('stroke-dasharray', '6 4');
+            path.setAttribute('marker-end', !inChain ? 'url(#smapArrowMuted)' : (isApproved ? 'url(#smapArrowDirect)' : 'url(#smapArrowEnable)'));
+            svgEl.appendChild(path);
+        });
+    }
+
+    function drawMap(el, rawData, themeId) {
+        var d = (rawData && rawData.perspectives && rawData.perspectives.length) ? rawData : DEFAULT_FALLBACK_MAP;
+        el.empty();
+        var wrap = $('<div class="epms-smap-canvas">').appendTo(el);
+        var svgNS = 'http://www.w3.org/2000/svg';
+        var svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('class', 'epms-smap-svg');
+
+        var defs = document.createElementNS(svgNS, 'defs');
+        [
+            { id: 'smapArrowDirect', color: '#16a34a' },
+            { id: 'smapArrowEnable', color: '#0284c7' },
+            { id: 'smapArrowMuted', color: '#cbd5e1' }
+        ].forEach(function (m) {
+            var mk = document.createElementNS(svgNS, 'marker');
+            mk.setAttribute('id', m.id); mk.setAttribute('viewBox', '0 0 10 10');
+            mk.setAttribute('refX', '8'); mk.setAttribute('refY', '5');
+            mk.setAttribute('markerWidth', '6.5'); mk.setAttribute('markerHeight', '6.5');
+            mk.setAttribute('orient', 'auto-start-reverse');
+            var p = document.createElementNS(svgNS, 'path');
+            p.setAttribute('d', 'M 0 1.5 L 9 5 L 0 8.5 z'); p.setAttribute('fill', m.color);
+            mk.appendChild(p); defs.appendChild(mk);
+        });
+        svg.appendChild(defs);
+        wrap.append(svg);
+
+        var lanesHost = $('<div class="epms-smap-lanes">').appendTo(wrap);
+        var themeById = {}; (d.themes || []).forEach(function (t) { themeById[t.themeId] = t; });
+        var byPersp = {};
+        (d.objectives || []).forEach(function (o) {
+            if (themeId && o.themeId !== themeId) return;
+            (byPersp[o.perspectiveId] = byPersp[o.perspectiveId] || []).push(o);
+        });
+
+        var sortedPersp = (d.perspectives || []).slice().sort(function (a, b) {
+            var ra = tierRankForPerspective(a).order;
+            var rb = tierRankForPerspective(b).order;
+            return outcomeTopFlow ? (ra - rb) : (rb - ra);
+        });
+
+        var objTierMap = {};
+        var nodeEls = {};
+        var links = (d.links && d.links.length) ? d.links : DEFAULT_FALLBACK_MAP.links;
+        var chain = computeActiveChain(links, selectedObjectiveId);
+
+        sortedPersp.forEach(function (p) {
+            var tier = tierRankForPerspective(p);
+            var objs = byPersp[p.perspectiveId] || [];
+            var lane = $('<section class="epms-smap-lane">').appendTo(lanesHost);
+            var head = $('<div class="epms-smap-lane-head">').appendTo(lane);
+            head.append($('<span class="epms-smap-tier-pill">').css('borderColor', tier.color).css('color', tier.color).text(tier.label));
+            head.append($('<h4>').text(p.nameEn + ' (' + p.weightPct + '% Weight)'));
+            head.append($('<span class="epms-smap-count">').text(objs.length + ' Objectives'));
+
+            var cards = $('<div class="epms-smap-nodes">').appendTo(lane);
+            objs.forEach(function (o) {
+                objTierMap[o.objectiveId] = outcomeTopFlow ? tier.order : (3 - tier.order);
+                var isSelected = selectedObjectiveId === o.objectiveId;
+                var isDimmed = selectedObjectiveId && !chain.nodes[o.objectiveId];
+                var score = o.achievementPct != null ? Number(o.achievementPct).toFixed(1) + '%' : 'N/A';
+
+                var card = $('<button type="button" class="epms-smap-node">')
+                    .toggleClass('is-selected', isSelected)
+                    .toggleClass('is-dimmed', !!isDimmed)
+                    .appendTo(cards);
+
+                var top = $('<div class="sn-top">')
+                    .append($('<span class="sn-code">').text(o.objectiveCode + ' · ' + (o.weightPct || 0) + '%'))
+                    .append($('<span class="sn-score epms-tabular">').css('color', o.ragColor || tier.color).text(score));
+                card.append(top);
+                card.append($('<div class="sn-title">').text(o.titleEn));
+
+                var foot = $('<div class="sn-foot">')
+                    .append($('<span>').text(o.ownerUnitName || 'Enterprise Unit'));
+                if (o.themeId && themeById[o.themeId]) {
+                    foot.append($('<span class="sn-theme">').text(themeById[o.themeId].nameEn));
+                }
+                card.append(foot);
+
+                card.on('click', function () {
+                    selectedObjectiveId = (selectedObjectiveId === o.objectiveId) ? null : o.objectiveId;
+                    drawMap(el, rawData, themeId);
+                });
+                card.on('dblclick', function () {
+                    if (String(o.objectiveId).length > 10) {
+                        location.href = '/Planning/ObjectiveDetail?id=' + o.objectiveId;
+                    }
+                });
+                nodeEls[o.objectiveId] = card[0];
+            });
+        });
+
+        var legend = $('<div class="epms-smap-legend">').appendTo(el);
+        legend.html(
+            '<span><i class="leg-line direct"></i> Direct Causal Vector</span>' +
+            '<span><i class="leg-line enabling"></i> Enabling Vector</span>' +
+            '<span style="color:var(--epms-muted)">Click an objective card to trace upstream enablers &amp; downstream strategic impact (double-click to open Objective Designer).</span>'
+        );
+
+        requestAnimationFrame(function () {
+            renderVectors(wrap[0], svg, nodeEls, links, objTierMap, selectedObjectiveId);
+        });
+        if (mapResizeObserver) mapResizeObserver.disconnect();
+        if (typeof ResizeObserver !== 'undefined') {
+            mapResizeObserver = new ResizeObserver(function () {
+                renderVectors(wrap[0], svg, nodeEls, links, objTierMap, selectedObjectiveId);
+            });
+            mapResizeObserver.observe(wrap[0]);
+        }
+        return el;
+    }
+
+    function renderInitiatives(el, d, themeId) {
+        el.empty();
+        var inits = ((d && d.initiatives) || []).filter(function (i) { return !themeId || i.themeId === themeId; });
+        var gridEl = $('<div>').appendTo(el);
+        gridEl.dxDataGrid({
+            dataSource: inits, showBorders: true, paging: { pageSize: 10 }, height: 420,
+            columns: [
+                { dataField: 'initiativeCode', caption: 'Code', width: 120 },
+                { dataField: 'nameEn', caption: 'Initiative' },
+                { dataField: 'status', caption: 'Status', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'healthStatus', caption: 'Health', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'priority', caption: 'Priority', width: 100 },
+                { dataField: 'progressPct', caption: 'Progress %', width: 110, alignment: 'right' }
+            ]
+        });
+        if (d) el.append($('<div style="margin-top:8px;color:var(--epms-muted);font-size:12.5px">').text((d.hypothesisCount || 0) + ' cause-effect hypotheses tracked for this cycle.'));
+        return gridEl;
+    }
+
+    function kindChip(kind) {
+        return ({ PERSPECTIVE: '#16a34a', OBJECTIVE: '#2e7d6b', KPI: '#5b7fa6' })[kind] || '#63707f';
+    }
+
+    function loadTree() {
+        if (!lastCycle) return;
+        var url = '/api/v1/strategy-tree?cycleId=' + lastCycle + (lastPeriod ? '&periodId=' + lastPeriod : '');
+        $.getJSON(url).done(function (nodes) {
+            var host = $('#treeHost');
+            if (!host.length) return;
+            host.empty();
+            treeInst = window.epms.tree(host, {
+                data: nodes,
+                columns: [
+                    { dataField: 'label', caption: 'Perspective / Objective / KPI' },
+                    { dataField: 'kind', caption: 'Type', width: 120, cellTemplate: function (el, info) { el.append($('<span class="epms-chip">').css('background', kindChip(info.value)).text(info.value)); } },
+                    { dataField: 'code', caption: 'Code', width: 130 },
+                    { dataField: 'achievementPct', caption: 'Achievement %', width: 190, cellTemplate: function (el, info) {
+                        if (info.value == null) { el.text('—'); return; }
+                        var bar = $('<div>').appendTo(el);
+                        window.epms.progress(bar, info.value, { max: 120, label: info.data.code });
+                        el.append($('<span>').css('marginLeft', '6px').text(info.value + '% ' + (info.data.rag || '')));
+                    } },
+                    { dataField: 'themeName', caption: 'Theme', width: 180 },
+                    { dataField: 'detail', caption: 'Detail', width: 250 }
+                ]
+            });
+        });
+    }
+
+    function loadVersions(cycleId) {
+        if (!cycleId || !versionBox) return;
+        $.getJSON('/api/v1/v4/strategy-map/versions?cycleId=' + cycleId).done(function (vs) {
+            versionBox.option('dataSource', (vs || []).map(function (v) {
+                return { id: v.strategyMapVersionId, label: 'v' + v.versionNumber + ' — ' + v.versionName };
+            }));
+        });
+    }
+
+    window.epms.tabs('#mapTabs', [
+        { title: 'Interactive Vector Map', icon: 'flowchart', render: function (el) {
+            el.attr('id', 'tabMap');
+            drawMap(el, lastData || DEFAULT_FALLBACK_MAP, themeBox ? themeBox.option('value') : null);
+        } },
+        { title: 'Hierarchy (TreeList)', icon: 'hierarchy', render: function (el) {
+            el.append($('<div id="treeHost">'));
+            if (lastCycle) loadTree();
+        } },
+        { title: 'Initiatives', icon: 'chart', render: function (el) {
+            el.attr('id', 'tabInits');
+            renderInitiatives(el, lastData, themeBox ? themeBox.option('value') : null);
+        } }
+    ]);
+
+    function load(cycleId, periodId, themeId) {
+        if (!cycleId) return;
+        lastCycle = cycleId; lastPeriod = periodId;
+        loadVersions(cycleId);
+        var url = '/api/v1/strategy-map-v2?cycleId=' + cycleId + (periodId ? '&periodId=' + periodId : '');
+        $.getJSON(url).done(function (d) {
+            lastData = d;
+            var mapEl = $('#tabMap');
+            if (mapEl.length) drawMap(mapEl, d, themeId);
+            var initEl = $('#tabInits');
+            if (initEl.length) renderInitiatives(initEl, d, themeId);
+            loadTree();
+        });
+    }
+
+    periodBox = window.epms.lookupSelectBox('#fPeriod', 'periods', { placeholder: 'Latest period', width: 170, showClearButton: true });
+    themeBox = window.epms.lookupSelectBox('#fTheme', 'themes', { placeholder: 'All themes', width: 175, showClearButton: true });
+    versionBox = $('#fMapVersion').dxSelectBox({
+        dataSource: [], displayExpr: 'label', valueExpr: 'id', placeholder: 'Map Versions', width: 175, showClearButton: true,
+        onValueChanged: function (e) { if (e.value) window.epms.toast('Selected Strategy Map Version'); }
+    }).dxSelectBox('instance');
+
+    $('#btnFlipFlow').dxButton({
+        text: 'Flip Flow', icon: 'sortdown',
+        onClick: function () {
+            outcomeTopFlow = !outcomeTopFlow;
+            var mapEl = $('#tabMap');
+            if (mapEl.length) drawMap(mapEl, lastData || DEFAULT_FALLBACK_MAP, themeBox ? themeBox.option('value') : null);
+        }
+    });
+
+    $('#btnResetFocus').dxButton({
+        text: 'Show All Vectors', icon: 'refresh',
+        onClick: function () {
+            selectedObjectiveId = null;
+            var mapEl = $('#tabMap');
+            if (mapEl.length) drawMap(mapEl, lastData || DEFAULT_FALLBACK_MAP, themeBox ? themeBox.option('value') : null);
+        }
+    });
+
+    $('#btnLoad').dxButton({
+        text: 'Refresh Map', icon: 'refresh', type: 'success', onClick: function () {
+            var cid = cycleBox ? cycleBox.option('value') : null;
+            if (!cid) { window.epms.toast('Select a cycle.', 'warning'); return; }
+            load(cid, periodBox.option('value'), themeBox.option('value'));
+        }
+    });
+
+    $('#btnSaveLayout').dxButton({
+        text: 'Save Layout Version', icon: 'save',
+        onClick: function () {
+            var cid = cycleBox ? cycleBox.option('value') : null;
+            if (!cid) { window.epms.toast('Select a cycle first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Save Strategy Map Layout Version',
+                url: '/api/v1/v4/strategy-map/layout',
+                fields: [{ name: 'versionName', label: 'Version Label', required: true }],
+                data: { versionName: 'FY Layout Baseline' },
+                transform: function (d) {
+                    var positions = ((lastData && lastData.links) || []).map(function (l, idx) {
+                        return { linkId: l.linkId, posX: 120 + (idx % 4) * 200, posY: 80 + Math.floor(idx / 4) * 100 };
+                    });
+                    return { cycleId: cid, versionName: d.versionName, positions: positions };
+                },
+                onSaved: function () { loadVersions(cid); }
+            });
+        }
+    });
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        var first = cycles && cycles.length ? cycles[0].id : null;
+        cycleBox = $('#fCycle').dxSelectBox({
+            dataSource: cycles, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 205, value: first,
+            onValueChanged: function (e) { load(e.value, periodBox.option('value'), themeBox.option('value')); }
+        }).dxSelectBox('instance');
+        if (first) load(first, null, null);
+    });
+</script>
+}

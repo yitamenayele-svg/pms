@@ -1,0 +1,149 @@
+@{
+    ViewData["Title"] = "Recognition & Awards";
+    ViewData["PageTitle"] = "Peer Recognition & Merit Awards";
+    ViewData["PageSub"] = "Recognize colleague contributions aligned with institutional values and track cumulative merit points across the leaderboard.";
+    ViewData["ToolbarSlots"] = new[] { "btnRefresh" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Awards</div><div class="value" id="kAwards">—</div><div class="delta">Peer recognitions</div></div>
+    <div class="kpi-card green"><div class="label">Total Points Awarded</div><div class="value" id="kPoints">—</div><div class="delta">Leaderboard cumulative</div></div>
+    <div class="kpi-card"><div class="label">Top Honoree</div><div class="value" id="kTop" style="font-size:17px">—</div><div class="delta">Highest points</div></div>
+    <div class="kpi-card amber"><div class="label">Avg Points / Award</div><div class="value" id="kAvg">—</div><div class="delta">Visible register</div></div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Recognition Leaderboard</h3>
+            <span class="epms-muted" style="font-size:12.5px">Top 20 recipients</span>
+        </div>
+        <div id="leaderGrid"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Top Points Distribution</h3>
+            <span class="epms-muted" style="font-size:12.5px">Cumulative merit points</span>
+        </div>
+        <div id="leaderChart" style="height:300px"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Recognition Awards Register</h3>
+        <span class="epms-muted" style="font-size:12.5px">Double-click an award row for details</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {}, empItems = [];
+    var gridInst = null;
+
+    function empName(id) { return id ? (empMap[id] || String(id).slice(0, 8) + '…') : '—'; }
+
+    function pointsBadge(p) {
+        var n = Number(p || 0);
+        return '<span class="badge ' + (n >= 50 ? 'green' : n >= 20 ? 'blue' : 'amber') + ' epms-tabular">+' + n + ' pts</span>';
+    }
+
+    function openAwardDetail(r) {
+        if (!r) return;
+        window.epms.openDetail('Recognition Award', [
+            { label: 'Recognized By', value: empName(r.fromEmployeeId) },
+            { label: 'Recipient', value: empName(r.toEmployeeId) },
+            { label: 'Merit Points', html: pointsBadge(r.points) },
+            { label: 'Awarded At', value: r.createdAtUtc ? new Date(r.createdAtUtc).toLocaleString() : '—' },
+            { label: 'Contribution / Achievement', value: r.reason || '—' }
+        ], 560);
+    }
+
+    function loadLeaderboard() {
+        $.getJSON('/api/v1/recognition/leaderboard?take=20').done(function (rows) {
+            var list = (rows || []).map(function (r, idx) {
+                return {
+                    rank: idx + 1,
+                    employeeId: r.employeeId,
+                    employeeName: empName(r.employeeId),
+                    points: r.points,
+                    awards: r.awards
+                };
+            });
+            var totalPts = list.reduce(function (s, x) { return s + Number(x.points || 0); }, 0);
+            $('#kPoints').text(totalPts.toLocaleString());
+            $('#kTop').text(list.length ? list[0].employeeName : '—');
+
+            $('#leaderGrid').dxDataGrid({
+                dataSource: list, keyExpr: 'employeeId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 },
+                columns: [
+                    { dataField: 'rank', caption: '#', width: 55, alignment: 'center' },
+                    { dataField: 'employeeName', caption: 'Colleague' },
+                    { dataField: 'points', caption: 'Points', width: 110, alignment: 'right', cellTemplate: function (el, i) { el.html(pointsBadge(i.value)); } },
+                    { dataField: 'awards', caption: 'Awards', width: 90, alignment: 'right' }
+                ]
+            });
+
+            window.epms.chart('#leaderChart', {
+                dataSource: list.slice(0, 8),
+                rotated: true,
+                commonSeriesSettings: { argumentField: 'employeeName', type: 'bar', color: '#16a34a' },
+                series: [{ valueField: 'points', name: 'Merit Points' }],
+                legend: { visible: false }
+            });
+        });
+    }
+
+    window.epms.lookupItems('employees').done(function (emps) {
+        (emps || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+        empItems = (emps || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+
+        gridInst = window.epms.grid('#grid', {
+            url: '/api/data/RecognitionAward',
+            keyField: 'awardId',
+            exportFileName: 'Recognition_Awards',
+            wordWrapEnabled: true,
+            onRowDblClick: function (e) { openAwardDetail(e.data); },
+            onContentReady: function (e) {
+                var rows = e.component.getVisibleRows().map(function (r) { return r.data; }).filter(Boolean);
+                $('#kAwards').text(e.component.totalCount() >= 0 ? e.component.totalCount() : rows.length);
+                var avg = rows.length ? (rows.reduce(function (s, x) { return s + Number(x.points || 0); }, 0) / rows.length).toFixed(1) : '—';
+                $('#kAvg').text(avg);
+            },
+            columns: [
+                { dataField: 'fromEmployeeId', caption: 'From', width: 195, calculateDisplayValue: function (r) { return empName(r.fromEmployeeId); } },
+                { dataField: 'toEmployeeId', caption: 'Recipient', width: 195, calculateDisplayValue: function (r) { return empName(r.toEmployeeId); } },
+                { dataField: 'reason', caption: 'Reason / Achievement', minWidth: 250 },
+                { dataField: 'points', caption: 'Points', width: 105, alignment: 'center', cellTemplate: function (el, i) { el.html(pointsBadge(i.value)); } },
+                { dataField: 'createdAtUtc', caption: 'Date', dataType: 'datetime', width: 155, sortOrder: 'desc' }
+            ]
+        });
+
+        loadLeaderboard();
+    });
+
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', onClick: function () { if (gridInst) gridInst.refresh(); loadLeaderboard(); } });
+    $('#btnAdd').dxButton({
+        text: 'Give Recognition Award', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.openCrud({
+                title: 'Recognize Colleague',
+                url: '/api/v1/recognition',
+                data: { points: 25 },
+                fields: [
+                    { name: 'toEmployeeId', label: 'Colleague', type: 'select', required: true, items: empItems },
+                    { name: 'points', label: 'Award Points (1–100)', type: 'number', min: 1, max: 100, required: true },
+                    { name: 'reason', label: 'Contribution / Achievement', type: 'textarea', required: true, colSpan: 2 }
+                ],
+                onSaved: function () { if (gridInst) gridInst.refresh(); loadLeaderboard(); }
+            });
+        }
+    });
+})();
+</script>
+}

@@ -1,0 +1,93 @@
+@{
+    ViewData["Title"] = "Internal Auditor Dashboard";
+    ViewData["PageTitle"] = "Internal Auditor Dashboard";
+    ViewData["PageSub"] = "Cryptographic SHA-256 hash-chained score audit trail, immutable evidence custody holds, and SIEM compliance export (read-only).";
+    ViewData["ToolbarSlots"] = new[] { "btnChain", "btnSiem", "btnCompliance" };
+    ViewData["Kpis"] = new (string, string, string, string, string)[]
+    {
+        ("kEmp", "Employees in Scope", "", "Active personnel", ""),
+        ("kUnits", "Latest Snapshots", "", "Immutable scorecard records", "green"),
+        ("kHolds", "Active Legal Holds", "", "Protected audit records", "amber"),
+        ("kChain", "Chain Integrity", "kChainSub", "Run verification below", "blue")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Score Audit Trail</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">Double-click entry to inspect payload</span>
+        </div>
+        <div id="grid"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>Legal Holds Register</h3></div>
+        <div id="holdsGrid"></div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    $.getJSON('/api/v1/dashboards/executive').done(function (d) {
+        $('#kEmp').text(d.totalEmployees || 0);
+        $('#kUnits').text(d.latestSnapshots || (d.topUnits || []).length);
+    });
+    $.getJSON('/api/data/legalholds?skip=0&take=50&requireTotalCount=true').done(function (r) {
+        $('#kHolds').text(r && r.totalCount != null ? r.totalCount : ((r && r.data) ? r.data.length : 0));
+    });
+
+    window.epms.grid('#grid', {
+        url: '/api/data/audit', keyField: 'auditId', exportFileName: 'Score_Audit_Trail', filterRow: true,
+        columns: [
+            { dataField: 'eventSeq', caption: 'Seq', width: 75, alignment: 'right', sortOrder: 'desc' },
+            { dataField: 'entityType', caption: 'Entity', width: 130 },
+            { dataField: 'eventType', caption: 'Event', width: 145, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'actorUserId', caption: 'Actor', width: 150 },
+            { dataField: 'createdAtUtc', caption: 'Timestamp', dataType: 'datetime', width: 165 }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            window.epms.openDetail('Audit Event #' + e.data.eventSeq, [
+                { label: 'Entity Type', value: e.data.entityType },
+                { label: 'Entity ID', value: e.data.entityId },
+                { label: 'Event Type', html: window.epms.statusBadge(e.data.eventType) },
+                { label: 'Actor', value: e.data.actorUserId },
+                { label: 'Score Delta', value: e.data.scoreDelta },
+                { label: 'Entry SHA-256', value: e.data.entrySha256 },
+                { label: 'Prev SHA-256', value: e.data.prevEntrySha256 },
+                { label: 'Details', value: e.data.details || e.data.reason }
+            ]);
+        }
+    });
+
+    window.epms.grid('#holdsGrid', {
+        url: '/api/data/legalholds', keyField: 'legalHoldId', pageSize: 10, exportFileName: 'Legal_Holds',
+        columns: [
+            { dataField: 'subjectType', caption: 'Subject Type', width: 120 },
+            { dataField: 'reason', caption: 'Hold Reason' },
+            { dataField: 'placedBy', caption: 'Placed By', width: 140 },
+            { dataField: 'placedAtUtc', caption: 'Placed At', dataType: 'datetime', width: 155 }
+        ]
+    });
+
+    window.epms.bindButtons([
+        {
+            id: 'btnChain', text: 'Verify Hash Chain', icon: 'shield', type: 'success',
+            onClick: function () {
+                window.epms.postJson('/api/v1/snapshots/00000000-0000-0000-0000-000000000000/verify-chain', {}).done(function (d) {
+                    $('#kChain').text(d.chainValid ? 'VALID' : 'BROKEN');
+                    $('#kChainSub').text(d.checkedEntries != null ? d.checkedEntries + ' ledger entries verified' : 'SHA-256 verification completed');
+                    window.epms.toast(d.chainValid ? 'Audit chain integrity verified (SHA-256 continuous).' : 'Chain integrity break detected.', d.chainValid ? 'success' : 'error');
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            }
+        },
+        { id: 'btnSiem', text: 'Download SIEM NDJSON', icon: 'download', href: '/api/v1/compliance/siem/export' },
+        { id: 'btnCompliance', text: 'Compliance & DSAR', icon: 'lock', href: '/Admin/Compliance' }
+    ]);
+})();
+</script>
+}

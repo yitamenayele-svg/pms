@@ -1,0 +1,87 @@
+@{
+    ViewData["Title"] = "Notifications Centre";
+    ViewData["PageTitle"] = "Notifications Centre";
+    ViewData["PageSub"] = "Track workflow reminders, SLA escalations, feedback alerts, and mark items as read.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Alerts</div><div class="value epms-tabular" id="kNotifTotal">—</div></div>
+    <div class="kpi-card amber"><div class="label">Unread Alerts</div><div class="value epms-tabular" id="kNotifUnread">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Inbox Feed</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="fOnlyUnread"></div>
+            <div id="btnRead"></div>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    function refreshStats() {
+        $.getJSON('/api/v1/notifications?unreadOnly=false&pageSize=1').done(function (res) {
+            $('#kNotifTotal').text(res && res.total != null ? res.total : '—');
+            $('#kNotifUnread').text(res && res.unreadCount != null ? res.unreadCount : '—');
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/notifications', keyField: 'notificationId', exportFileName: 'Notifications', filterRow: true,
+        columns: [
+            { dataField: 'isRead', caption: 'Read', dataType: 'boolean', width: 85 },
+            { dataField: 'category', caption: 'Category', width: 135, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'title', caption: 'Title', minWidth: 200 },
+            { dataField: 'body', caption: 'Message', minWidth: 240 },
+            { dataField: 'channel', caption: 'Channel', width: 100 },
+            { dataField: 'createdAtUtc', caption: 'Received', dataType: 'datetime', width: 165, sortOrder: 'desc' }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var n = e.data;
+            window.epms.openDetail(n.title || 'Notification Detail', [
+                { label: 'Category', html: window.epms.statusBadge(n.category) },
+                { label: 'Channel', value: n.channel || 'INAPP' },
+                { label: 'Message', value: n.body || '—' },
+                { label: 'Received At', value: n.createdAtUtc ? new Date(n.createdAtUtc).toLocaleString() : '—' },
+                { label: 'Target Link', value: n.linkUrl || '—' }
+            ]);
+            if (!n.isRead) {
+                window.epms.postJson('/api/v1/notifications/' + n.notificationId + '/read', {}).done(function () {
+                    grid.refresh(); refreshStats(); window.epms.refreshNotifications(false);
+                });
+            }
+        }
+    });
+
+    $('#fOnlyUnread').dxCheckBox({
+        text: 'Unread Only', value: false,
+        onValueChanged: function (e) {
+            if (e.value) grid.filter(['isRead', '=', false]);
+            else grid.clearFilter();
+        }
+    });
+
+    $('#btnRead').dxButton({
+        text: 'Mark Selected Read', icon: 'check', type: 'success',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a notification first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/notifications/' + r.notificationId + '/read', {}).done(function () {
+                window.epms.toast('Marked as read.');
+                grid.refresh();
+                refreshStats();
+                window.epms.refreshNotifications(false);
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+    refreshStats();
+})();
+</script>
+}

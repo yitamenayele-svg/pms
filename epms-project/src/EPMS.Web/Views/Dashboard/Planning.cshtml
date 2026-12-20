@@ -1,0 +1,85 @@
+@{
+    ViewData["Title"] = "Planning Directorate Dashboard";
+    ViewData["PageTitle"] = "Planning Directorate Dashboard";
+    ViewData["PageSub"] = "Strategic cycle governance, fiscal period readiness, cascading weight validation, and enterprise consolidation status.";
+    ViewData["ToolbarSlots"] = new[] { "btnCycles", "btnCompleteness", "btnReconcile" };
+    ViewData["Kpis"] = new (string, string, string, string, string)[]
+    {
+        ("kEmp", "Employees in Scope", "", "Organization headcount", ""),
+        ("kExec", "Plan Execution Rate", "kCycleStatus", "Active planning cycle", "green"),
+        ("kCounts", "Objectives / KPIs", "", "Strategic alignment base", "amber"),
+        ("kUnits", "Units Consolidated", "", "Latest snapshot batch", "blue")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>Planning Cycles</h3></div>
+        <div id="cyclesGrid"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>KPI Achievement Band Distribution</h3></div>
+        <div id="bandChart"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Fiscal Measurement Periods</h3></div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    $.getJSON('/api/v1/dashboards/executive/summary').done(function (d) {
+        $('#kExec').text((d.planExecutionPct || 0).toFixed(1) + '%');
+        $('#kCycleStatus').text((d.cycleLabel || 'Cycle') + ' · ' + (d.cycleStatus || 'DRAFT'));
+        $('#kCounts').text((d.totalObjectives || 0) + ' / ' + (d.totalKpis || 0));
+    });
+    $.getJSON('/api/v1/dashboards/executive').done(function (d) {
+        $('#kEmp').text(d.totalEmployees || 0);
+        $('#kUnits').text((d.topUnits || []).length);
+    });
+    $.getJSON('/api/v1/dashboard-analytics').done(function (d) {
+        window.epms.chart('#bandChart', {
+            dataSource: d.distribution || [], height: 265,
+            commonSeriesSettings: { argumentField: 'bucket', type: 'bar', color: '#d98218' },
+            series: [{ valueField: 'count', name: 'KPI Lines' }],
+            legend: { visible: false }
+        });
+    });
+
+    window.epms.grid('#cyclesGrid', {
+        url: '/api/data/cycles', keyField: 'cycleId', pageSize: 6, exportFileName: 'Planning_Cycles',
+        columns: [
+            { dataField: 'fiscalYearLabel', caption: 'Fiscal Year', width: 120 },
+            { dataField: 'planLevel', caption: 'Level', width: 130 },
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'effectiveFrom', caption: 'From', dataType: 'date', width: 105 },
+            { dataField: 'effectiveTo', caption: 'To', dataType: 'date', width: 105 }
+        ]
+    });
+
+    window.epms.grid('#grid', {
+        url: '/api/data/periods', keyField: 'periodId', exportFileName: 'Fiscal_Periods', filterRow: true,
+        columns: [
+            { dataField: 'periodCode', caption: 'Period Code', width: 130 },
+            { dataField: 'periodType', caption: 'Granularity', width: 130 },
+            { dataField: 'sequenceNo', caption: 'Seq', width: 70, alignment: 'right' },
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'startDate', caption: 'Start Date', dataType: 'date', width: 115 },
+            { dataField: 'endDate', caption: 'End Date', dataType: 'date', width: 115 }
+        ]
+    });
+
+    window.epms.bindButtons([
+        { id: 'btnCycles', text: 'Planning & Cloning', icon: 'calendar', type: 'default', href: '/Planning/Cycles' },
+        { id: 'btnCompleteness', text: 'Completeness Gate', icon: 'percent', href: '/Cascading/Completeness' },
+        { id: 'btnReconcile', text: 'Weight Reconciliation', icon: 'check', href: '/Cascading/Reconciliation' }
+    ]);
+})();
+</script>
+}

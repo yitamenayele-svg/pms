@@ -1,0 +1,163 @@
+@{
+    ViewData["Title"] = "Pay Equity & Compensation Cycles";
+    ViewData["PageTitle"] = "Pay Equity & Compensation Cycles";
+    ViewData["PageSub"] = "Manage compensation budget cycles and run grade-median pay-equity diagnostics (gap bands: <= 5% WITHIN, <= 10% REVIEW, otherwise HIGH).";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("kCycles", "Compensation Cycles", "", "Budget envelopes", "mint"),
+        ("kWithin", "Within Band", "", "|Gap| <= 5%", "aqua"),
+        ("kReview", "Needs Review", "", "5% < |Gap| <= 10%", "amber"),
+        ("kHigh", "High Risk", "", "|Gap| > 10%", "rose")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Compensation Cycles</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnRun"></div>
+            <div id="btnCycle"></div>
+            <div id="btnCycleEdit"></div>
+            <div id="btnCycleStatus"></div>
+            <div id="btnCycleDel"></div>
+        </div>
+    </div>
+    <div id="cycleGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Pay-Equity Findings (Latest Run)</h3>
+    </div>
+    <div id="findGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var cyclesInst = null, empMap = {}, selectedCycle = null;
+
+    function loadCycles() {
+        $.getJSON('/api/v1/compensation-cycles').done(function (rows) {
+            var list = rows || [];
+            $('#kCycles').text(list.length);
+            cyclesInst = $('#cycleGrid').dxDataGrid({
+                dataSource: list, showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 }, keyExpr: 'cycleId',
+                selection: { mode: 'single' },
+                onSelectionChanged: function (e) { selectedCycle = (e.selectedRowsData || [])[0] || null; },
+                columns: [
+                    { dataField: 'nameEn', caption: 'Cycle', minWidth: 180 },
+                    { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                    { dataField: 'budgetAmount', caption: 'Budget', dataType: 'number', format: '#,##0.00', alignment: 'right', width: 140 },
+                    { dataField: 'currencyCode', caption: 'Currency', width: 95 },
+                    { dataField: 'totalAllocatedAmount', caption: 'Allocated', dataType: 'number', format: '#,##0.00', alignment: 'right', width: 140 },
+                    { dataField: 'approvedBy', caption: 'Approved By', width: 150 }
+                ]
+            }).dxDataGrid('instance');
+        });
+    }
+
+    function loadFindings() {
+        $.when(window.epms.lookupItems('employees'), $.getJSON('/api/v1/compensation/pay-equity/findings?take=500')).done(function (empsRes, rowsRes) {
+            (empsRes[0] || []).forEach(function (e) { empMap[e.id] = e.label; });
+            var rows = (rowsRes[0] || []).map(function (r) {
+                return Object.assign({}, r, { employeeName: empMap[r.employeeId] || r.employeeId });
+            });
+            $('#kWithin').text(rows.filter(function (r) { return r.riskBand === 'WITHIN'; }).length);
+            $('#kReview').text(rows.filter(function (r) { return r.riskBand === 'REVIEW'; }).length);
+            $('#kHigh').text(rows.filter(function (r) { return r.riskBand === 'HIGH'; }).length);
+            $('#findGrid').dxDataGrid({
+                dataSource: rows, showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 15 }, keyExpr: 'findingId',
+                columns: [
+                    { dataField: 'employeeName', caption: 'Employee', minWidth: 220 },
+                    { dataField: 'gradeCode', caption: 'Grade', width: 100 },
+                    { dataField: 'salary', caption: 'Salary', format: '#,##0.00', alignment: 'right', width: 125 },
+                    { dataField: 'gradeMedianSalary', caption: 'Grade Median', format: '#,##0.00', alignment: 'right', width: 135 },
+                    { dataField: 'gapPct', caption: 'Gap %', format: '#,##0.00', alignment: 'right', width: 100 },
+                    { dataField: 'riskBand', caption: 'Risk Band', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                    { dataField: 'analyzedAtUtc', caption: 'Analyzed', dataType: 'datetime', width: 165 }
+                ]
+            });
+        });
+    }
+
+    $('#btnRun').dxButton({
+        text: 'Run Pay-Equity Analysis', icon: 'equalizer', type: 'default',
+        onClick: function () {
+            window.epms.postJson('/api/v1/compensation/pay-equity/run', {})
+                .done(function (d) {
+                    window.epms.toast('Analyzed ' + d.employees + ' employees — WITHIN ' + d.within + ' · REVIEW ' + d.review + ' · HIGH ' + d.high);
+                    loadFindings();
+                })
+                .fail(function (x) { window.epms.toast('Analysis failed: ' + window.epms.apiError(x, 'Run compensation calculation first'), 'error'); });
+        }
+    });
+    $('#btnCycle').dxButton({
+        text: 'New Cycle', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.pickLookup('periods', 'Select fiscal period for compensation cycle').done(function (pid) {
+                window.epms.openCrud({
+                    title: 'New Compensation Cycle', url: '/api/v1/compensation-cycles',
+                    fields: [
+                        { name: 'nameEn', label: 'Cycle Name (EN)', required: true },
+                        { name: 'budgetAmount', label: 'Budget Amount', type: 'number', required: true, min: 0 },
+                        { name: 'currencyCode', label: 'Currency', type: 'select', items: ['ETB', 'USD', 'EUR', 'GBP'].map(function (s) { return { id: s, text: s }; }) }
+                    ],
+                    data: { currencyCode: 'ETB' },
+                    transform: function (d) { d.periodId = pid; return d; },
+                    onSaved: loadCycles
+                });
+            });
+        }
+    });
+    $('#btnCycleEdit').dxButton({
+        text: 'Edit Cycle', icon: 'edit',
+        onClick: function () {
+            if (!selectedCycle) { window.epms.toast('Select a cycle row first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Edit Cycle — ' + selectedCycle.nameEn,
+                url: '/api/v1/crud/CompensationCycle/' + encodeURIComponent(selectedCycle.cycleId),
+                method: 'PUT',
+                data: Object.assign({}, selectedCycle),
+                fields: [
+                    { name: 'nameEn', label: 'Cycle Name (EN)', required: true },
+                    { name: 'budgetAmount', label: 'Budget Amount', type: 'number', required: true, min: 0 },
+                    { name: 'currencyCode', label: 'Currency', type: 'select', items: ['ETB', 'USD', 'EUR', 'GBP'].map(function (s) { return { id: s, text: s }; }) }
+                ],
+                onSaved: loadCycles
+            });
+        }
+    });
+    $('#btnCycleStatus').dxButton({
+        text: 'Set Status', icon: 'check',
+        onClick: function () {
+            if (!selectedCycle) { window.epms.toast('Select a cycle row first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Cycle Status — ' + selectedCycle.nameEn,
+                url: '/api/v1/compensation-cycles/' + selectedCycle.cycleId + '/status',
+                data: { status: selectedCycle.status },
+                fields: [{ name: 'status', label: 'Status', type: 'select', required: true, items: ['DRAFT', 'OPEN', 'APPROVED', 'PAID', 'CLOSED'].map(function (s) { return { id: s, text: s }; }) }],
+                onSaved: loadCycles
+            });
+        }
+    });
+    $('#btnCycleDel').dxButton({
+        text: 'Delete Cycle', icon: 'trash', type: 'danger',
+        onClick: function () {
+            if (!selectedCycle) { window.epms.toast('Select a cycle row first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Compensation Cycle', 'Delete cycle "' + selectedCycle.nameEn + '"?', function () {
+                window.epms.deleteJson('/api/v1/crud/CompensationCycle/' + encodeURIComponent(selectedCycle.cycleId))
+                    .done(function () { window.epms.toast('Compensation cycle deleted.'); selectedCycle = null; loadCycles(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    loadCycles();
+    loadFindings();
+})();
+</script>
+}

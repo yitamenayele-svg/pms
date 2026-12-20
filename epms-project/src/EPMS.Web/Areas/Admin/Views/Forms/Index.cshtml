@@ -1,0 +1,122 @@
+@{
+    ViewData["Title"] = "Form Template Designer";
+    ViewData["PageTitle"] = "Form Template Designer";
+    ViewData["PageSub"] = "Design versioned evaluation form templates (fields JSON schema), validate syntax, and live-preview rendered DevExtreme forms.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Form Templates</div><div class="value epms-tabular" id="kFrmTotal">—</div></div>
+    <div class="kpi-card green"><div class="label">Active Templates</div><div class="value epms-tabular" id="kFrmActive">—</div></div>
+    <div class="kpi-card blue"><div class="label">Submissions Logged</div><div class="value epms-tabular" id="kFrmSub">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Form Templates</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnAdd"></div>
+            <div id="btnPrev"></div>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Recent Form Submissions</h3>
+    </div>
+    <div id="subGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    function refreshStats() {
+        $.when($.getJSON('/api/data/FormTemplate', { skip: 0, take: 500 }), $.getJSON('/api/v1/forms/submissions'))
+            .done(function (tRes, sRes) {
+                var tRows = (tRes[0] && tRes[0].data) ? tRes[0].data : [];
+                var active = tRows.filter(function (t) { return !!t.isActive; }).length;
+                $('#kFrmTotal').text(tRes[0].totalCount != null ? tRes[0].totalCount : tRows.length);
+                $('#kFrmActive').text(active);
+                var subs = Array.isArray(sRes[0]) ? sRes[0] : [];
+                $('#kFrmSub').text(subs.length);
+                $('#subGrid').dxDataGrid({
+                    dataSource: subs, keyExpr: 'submissionId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 },
+                    columns: [
+                        { dataField: 'formTemplateId', caption: 'Template ID', width: 220 },
+                        { dataField: 'subjectType', caption: 'Subject Type', width: 130, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'submittedBy', caption: 'Submitted By', width: 160 },
+                        { dataField: 'submittedAtUtc', caption: 'Submitted', dataType: 'datetime', width: 165 }
+                    ]
+                });
+            });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/FormTemplate', keyField: 'formTemplateId', exportFileName: 'Form_Templates',
+        columns: [
+            { dataField: 'name', caption: 'Template Name', minWidth: 200 },
+            { dataField: 'subjectType', caption: 'Subject Type', width: 130, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'versionNo', caption: 'Version', width: 90, alignment: 'right', format: 'v#' },
+            { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 90 },
+            { dataField: 'createdBy', caption: 'Author', width: 160 },
+            { dataField: 'createdAtUtc', caption: 'Created', dataType: 'datetime', width: 165 }
+        ]
+    });
+
+    $('#btnAdd').dxButton({
+        text: 'New Template', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.openCrud({
+                title: 'New Form Template', url: '/api/v1/form-templates',
+                fields: [
+                    { name: 'name', label: 'Template Name', type: 'text', required: true },
+                    { name: 'subjectType', label: 'Subject Type', type: 'select', items: [{ id: 'UNIT', text: 'UNIT' }, { id: 'EMPLOYEE', text: 'EMPLOYEE' }], required: true },
+                    { name: 'definitionJson', label: 'Fields JSON ([{name,label,type,required}])', type: 'textarea', height: 140, required: true, colSpan: 2 }
+                ],
+                data: { subjectType: 'EMPLOYEE', definitionJson: '[{"name":"summary","label":"Self Assessment Summary","type":"textarea","required":true},{"name":"rating","label":"Self Rating (1-5)","type":"number","required":true}]' },
+                validate: function (d) {
+                    try {
+                        var arr = JSON.parse(d.definitionJson || '[]');
+                        if (!Array.isArray(arr)) return 'Definition JSON must be an array of field objects.';
+                    } catch (e) {
+                        return 'Invalid JSON syntax in Fields JSON.';
+                    }
+                    return null;
+                },
+                onSaved: function () { grid.refresh(); refreshStats(); }
+            });
+        }
+    });
+
+    $('#btnPrev').dxButton({
+        text: 'Live Form Preview', icon: 'eyeopen', type: 'default',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a form template first.', 'warning'); return; }
+            $.getJSON('/api/v1/form-templates/' + r.formTemplateId + '/preview').done(function (d) {
+                var fields = d.fields || [];
+                window.epms.openDetail('Preview — ' + (r.name || 'Form Template'), function (el) {
+                    if (!fields.length) {
+                        $('<div class="epms-empty">').text('This template currently has no defined fields.').appendTo(el);
+                        return;
+                    }
+                    $('<div class="epms-callout" style="margin-bottom:12px">').text('Interactive preview of ' + fields.length + ' field(s):').appendTo(el);
+                    $('<div>').appendTo(el).dxForm({
+                        items: fields.map(function (f) {
+                            var t = f.type === 'number' ? 'dxNumberBox' : f.type === 'date' ? 'dxDateBox' : f.type === 'textarea' ? 'dxTextArea' : f.type === 'checkbox' ? 'dxCheckBox' : 'dxTextBox';
+                            return { dataField: f.name || 'field', label: { text: f.label || f.name }, editorType: t, isRequired: !!f.required };
+                        })
+                    });
+                }, 660);
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    refreshStats();
+})();
+</script>
+}

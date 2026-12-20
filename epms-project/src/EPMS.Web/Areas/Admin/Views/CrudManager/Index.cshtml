@@ -1,0 +1,164 @@
+@{
+    ViewData["Title"] = "Entity Manager — Full CRUD";
+    ViewData["PageTitle"] = "Entity Manager (Full CRUD)";
+    ViewData["PageSub"] = "Complete create/read/update/delete lifecycle for every manageable module — server-validated, audited, reference-safe.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fEntity"></div>
+        <div id="btnAdd"></div>
+        <div id="btnEdit"></div>
+        <div id="btnDelete"></div>
+        <div id="btnRestore"></div>
+    </div>
+    <div id="entNote" style="color:var(--epms-muted);font-size:13px;margin-bottom:10px"></div>
+    <div id="grid"></div>
+</div>
+
+<div id="crudPopup"></div>
+
+@section Scripts {
+<script>
+    var meta = null, grid = null, popupInst = null;
+
+    function currentEntity() { return meta; }
+
+    var fieldLookupMap = {
+        cycleId: 'cycles', periodId: 'periods', unitId: 'units', ownerUnitId: 'units', parentUnitId: 'units',
+        employeeId: 'employees', ownerEmployeeId: 'employees', managerEmployeeId: 'employees', subjectEmployeeId: 'employees',
+        kpiId: 'kpis', objectiveId: 'objectives', strategicPlanId: 'plans', planId: 'plans', perspectiveId: 'perspectives',
+        roleId: 'roles', userId: 'users', competencyId: 'competencies', competencyItemId: 'competencies'
+    };
+
+    function buildForm(host, entityDef, values) {
+        var fields = {};
+        entityDef.fields.forEach(function (f) {
+            if (f.isKey && values) return; // key shown read-only in edit via note
+            var wrap = $('<div style="margin-bottom:10px">');
+            wrap.append($('<label style="font-weight:600;font-size:13px">').text(f.label + (f.required ? ' *' : '')));
+            var holder = $('<div>'); wrap.append(holder);
+            var v = values ? values[f.name] : null;
+            var lookupKind = !f.isKey && f.type === 'guid' ? fieldLookupMap[f.name] : null;
+            if (f.type === 'bool') holder.dxCheckBox({ value: !!v, disabled: !entityDef.canMutate });
+            else if (f.type === 'int' || f.type === 'number') holder.dxNumberBox({ value: v, width: '100%', disabled: !entityDef.canMutate });
+            else if (f.type === 'date') holder.dxDateBox({ value: v ? new Date(v) : null, width: '100%', type: 'datetime', disabled: !entityDef.canMutate });
+            else if (lookupKind) window.epms.lookupSelectBox(holder, lookupKind, { width: '100%', value: v || null, showClearButton: !f.required, placeholder: 'Select ' + f.label + '…' });
+            else holder.dxTextBox({ value: v === null || v === undefined ? '' : String(v), width: '100%', disabled: !entityDef.canMutate, placeholder: f.type === 'guid' ? 'Reference ID' : '' });
+            host.append(wrap);
+            fields[f.name] = holder;
+        });
+        return fields;
+    }
+
+    function collectValues(fields, entityDef) {
+        var out = {};
+        entityDef.fields.forEach(function (f) {
+            var holder = fields[f.name]; if (!holder) return;
+            var el = holder.hasClass('dx-widget') ? holder : holder.find('.dx-widget').first();
+            var widget = el.hasClass('dx-checkbox') ? 'dxCheckBox'
+                : el.hasClass('dx-numberbox') ? 'dxNumberBox'
+                : el.hasClass('dx-datebox') ? 'dxDateBox'
+                : el.hasClass('dx-selectbox') ? 'dxSelectBox'
+                : 'dxTextBox';
+            var v = el[widget]('instance').option('value');
+            if (v === null || v === undefined || v === '') return;
+            out[f.name] = f.type === 'date' && v ? new Date(v).toISOString() : v;
+        });
+        return out;
+    }
+
+    function openEditor(title, values, onSave) {
+        var entityDef = currentEntity();
+        var content = $('<div>');
+        if (values) content.append($('<div style="font-size:12.5px;color:var(--epms-muted);margin-bottom:8px">').text('Key: ' + values[entityDef.keyField] + ' (immutable)'));
+        var fields = buildForm(content, entityDef, values);
+        content.append($('<div style="text-align:right;margin-top:14px">')
+            .append($('<span style="margin-right:8px">').dxButton({ text: 'Cancel', icon: 'close', onClick: function () { popupInst.hide(); } }))
+            .append($('<span>').dxButton({
+                text: 'Save', icon: 'save', type: 'success', onClick: function () {
+                    var payload = collectValues(fields, entityDef);
+                    onSave(payload, function () { popupInst.hide(); });
+                }
+            })));
+        popupInst = $('#crudPopup').dxPopup({
+            title: title, width: 640, height: 'auto', showTitle: true, closeOnOutsideClick: false,
+            contentTemplate: function (el) { el.append(content); }
+        }).dxPopup('instance');
+        popupInst.show();
+    }
+
+    function errText(xhr) {
+        var j = xhr.responseJSON || {};
+        if (j.details) return (j.error ? j.error + ' — ' : '') + (Array.isArray(j.details) ? j.details.join(' ') : j.details);
+        return j.error || xhr.statusText;
+    }
+
+    function bindGrid(entityDef) {
+        meta = entityDef;
+        if (grid) $('#grid').dxDataGrid('dispose');
+        grid = window.epms.grid('#grid', { url: '/api/data/' + entityDef.entity, keyField: entityDef.keyField });
+        $('#entNote').html('<b>' + entityDef.entity + '</b> · ' + entityDef.module + ' · key <code>' + entityDef.keyField + '</code>'
+            + (entityDef.immutable ? ' · <span style="color:#b3261e;font-weight:600">immutable historical records — read only</span>' : '')
+            + (entityDef.softDelete ? ' · delete = deactivate (restorable)' : '')
+            + (!entityDef.canMutate ? ' · <span style="color:#b3261e;font-weight:600">your role is read-only for this entity</span>' : ''));
+        var dis = !entityDef.canMutate || entityDef.immutable;
+        ['#btnAdd', '#btnEdit', '#btnDelete'].forEach(function (b) { $(b).dxButton('instance').option('disabled', dis); });
+        $('#btnRestore').dxButton('instance').option('disabled', !entityDef.canMutate);
+    }
+
+    $.getJSON('/api/v1/crud/entities').done(function (entities) {
+        var grouped = {};
+        entities.forEach(function (e) { (grouped[e.module] = grouped[e.module] || []).push(e); });
+        var items = [];
+        Object.keys(grouped).forEach(function (m) { grouped[m].forEach(function (e) { items.push({ value: e.entity, text: e.entity, group: m, def: e }); }); });
+        $('#fEntity').dxSelectBox({
+            dataSource: items, displayExpr: 'text', valueExpr: 'value', width: 360, grouped: true,
+            groupTemplate: function (g) { return $('<div>').text(g.key); },
+            placeholder: 'Select entity (module)…',
+            onValueChanged: function (e) {
+                var found = items.find(function (i) { return i.value === e.value; });
+                if (found) bindGrid(found.def);
+            }
+        });
+        // toolbar buttons (created after grid helper exists)
+        $('#btnAdd').dxButton({ text: 'Add new', icon: 'add', type: 'success', onClick: function () {
+            openEditor('New ' + meta.entity, null, function (payload, done) {
+                window.epms.postJson('/api/v1/crud/' + meta.entity, payload)
+                    .done(function () { window.epms.toast('Created.'); done(); grid.refresh(); })
+                    .fail(function (xhr) { window.epms.toast('Create rejected: ' + errText(xhr), 'error'); });
+            });
+        }});
+        $('#btnEdit').dxButton({ text: 'Edit selected', icon: 'edit', onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a row first.', 'warning'); return; }
+            openEditor('Edit ' + meta.entity, r, function (payload, done) {
+                window.epms.postJson('/api/v1/crud/' + meta.entity + '/' + encodeURIComponent(r[meta.keyField]), payload, 'PUT')
+                    .done(function () { window.epms.toast('Updated.'); done(); grid.refresh(); })
+                    .fail(function (xhr) { window.epms.toast('Update rejected: ' + errText(xhr), 'error'); });
+            });
+        }});
+        $('#btnDelete').dxButton({ text: 'Delete / deactivate', icon: 'trash', type: 'danger', onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a row first.', 'warning'); return; }
+            window.epms.confirmAction('Delete record', 'Delete/deactivate ' + meta.entity + ' ' + r[meta.keyField] + '? ' + (meta.softDelete ? 'It will be deactivated and can be restored.' : 'Hard delete is blocked while other records reference it.'), function () {
+                $.ajax({ url: '/api/v1/crud/' + meta.entity + '/' + encodeURIComponent(r[meta.keyField]), type: 'DELETE', headers: window.epms.headers() })
+                    .done(function (d) { window.epms.toast(d.deactivated ? 'Deactivated (soft delete).' : 'Deleted.'); grid.refresh(); })
+                    .fail(function (xhr) { window.epms.toast('Delete rejected: ' + errText(xhr), 'error'); });
+            });
+        }});
+        $('#btnRestore').dxButton({ text: 'Restore selected', icon: 'refresh', onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a row first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/crud/' + meta.entity + '/' + encodeURIComponent(r[meta.keyField]) + '/restore', {})
+                .done(function () { window.epms.toast('Restored.'); grid.refresh(); })
+                .fail(function (xhr) { window.epms.toast('Restore rejected: ' + errText(xhr), 'error'); });
+        }});
+        // default selection: KPI
+        var kpi = items.find(function (i) { return i.value === 'KPI'; });
+        if (kpi) bindGrid(kpi.def);
+    }).fail(function () { window.epms.toast('Could not load CRUD metadata.', 'error'); });
+</script>
+}

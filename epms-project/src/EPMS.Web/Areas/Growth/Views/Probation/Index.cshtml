@@ -1,0 +1,115 @@
+@{
+    ViewData["Title"] = "Probation Reviews";
+    ViewData["PageTitle"] = "Probation Reviews";
+    ViewData["PageSub"] = "Day-90 and month-6 probation evaluations with automated review generation, overdue tracking, and PASS / EXTEND / FAIL outcomes.";
+    ViewData["ToolbarSlots"] = new[] { "btnRefresh", "btnComplete" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Visible Reviews</div><div class="value" id="kTotal">—</div><div class="delta">Current page / filter</div></div>
+    <div class="kpi-card amber"><div class="label">Open Due</div><div class="value" id="kOpen">—</div><div class="delta">Awaiting manager evaluation</div></div>
+    <div class="kpi-card red"><div class="label">Overdue</div><div class="value" id="kOverdue">—</div><div class="delta">Past due date</div></div>
+    <div class="kpi-card green"><div class="label">Completed</div><div class="value" id="kDone">—</div><div class="delta">Finalized outcomes</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Probation Review Queue</h3>
+        <span class="epms-muted" style="font-size:12.5px">Select an OPEN review to complete evaluation, or double-click for details</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {};
+    var gridInst = null;
+
+    function empName(id) { return id ? (empMap[id] || String(id).slice(0, 8) + '…') : '—'; }
+
+    function isOverdue(r) {
+        return r && r.status === 'OPEN' && r.dueDateUtc && new Date(r.dueDateUtc).getTime() < Date.now();
+    }
+
+    function openDetail(r) {
+        if (!r) return;
+        window.epms.openDetail('Probation Review — ' + empName(r.employeeId), [
+            { label: 'Employee', value: empName(r.employeeId) },
+            { label: 'Review Stage', html: window.epms.statusBadge(r.reviewStage) },
+            { label: 'Status', html: window.epms.statusBadge(isOverdue(r) ? 'OVERDUE' : r.status) },
+            { label: 'Due Date', value: r.dueDateUtc ? new Date(r.dueDateUtc).toLocaleDateString() : '—' },
+            { label: 'Score', html: r.score != null ? window.epms.ragBadge(r.score) : '—' },
+            { label: 'Outcome', html: r.outcome ? window.epms.statusBadge(r.outcome) : '—' },
+            { label: 'Manager Comment', value: r.managerComment || 'No manager comments recorded yet.' }
+        ], 580);
+    }
+
+    window.epms.lookupItems('employees').done(function (emps) {
+        (emps || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+
+        gridInst = window.epms.grid('#grid', {
+            url: '/api/data/ProbationReview',
+            keyField: 'probationReviewId',
+            exportFileName: 'Probation_Reviews',
+            onRowDblClick: function (e) { openDetail(e.data); },
+            onRowPrepared: function (e) {
+                if (e.rowType === 'data' && isOverdue(e.data)) {
+                    e.rowElement.css('border-left', '3px solid var(--epms-red)');
+                }
+            },
+            onContentReady: function (e) {
+                var rows = e.component.getVisibleRows().map(function (r) { return r.data; }).filter(Boolean);
+                $('#kTotal').text(e.component.totalCount() >= 0 ? e.component.totalCount() : rows.length);
+                $('#kOpen').text(rows.filter(function (x) { return x.status === 'OPEN'; }).length);
+                $('#kOverdue').text(rows.filter(isOverdue).length);
+                $('#kDone').text(rows.filter(function (x) { return x.status === 'COMPLETED'; }).length);
+            },
+            columns: [
+                { dataField: 'employeeId', caption: 'Employee', width: 220, calculateDisplayValue: function (r) { return empName(r.employeeId); } },
+                { dataField: 'reviewStage', caption: 'Stage', width: 120, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 125, sortOrder: 'asc' },
+                { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(isOverdue(i.data) ? 'OVERDUE' : i.value)); } },
+                { dataField: 'score', caption: 'Score', width: 100, alignment: 'right', cellTemplate: function (el, i) { el.html(i.value != null ? window.epms.ragBadge(i.value) : '<span class="epms-muted">—</span>'); } },
+                { dataField: 'outcome', caption: 'Outcome', width: 115, cellTemplate: function (el, i) { el.html(i.value ? window.epms.statusBadge(i.value) : '<span class="epms-muted">Pending</span>'); } },
+                { dataField: 'managerComment', caption: 'Manager Comment', minWidth: 200 }
+            ]
+        });
+    });
+
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', onClick: function () { if (gridInst) gridInst.refresh(); } });
+    $('#btnComplete').dxButton({
+        text: 'Complete Review', icon: 'check', type: 'default',
+        onClick: function () {
+            var sel = gridInst ? gridInst.getSelectedRowsData() : [];
+            if (!sel.length) { window.epms.toast('Select a probation review row first.', 'warning'); return; }
+            var r = sel[0];
+            window.epms.openCrud({
+                title: 'Complete Probation Review — ' + empName(r.employeeId),
+                url: '/api/v1/probation/' + r.probationReviewId + '/complete',
+                data: { score: r.score || 80, outcome: r.outcome || 'PASS', managerComment: r.managerComment || '' },
+                fields: [
+                    { name: 'score', label: 'Evaluation Score (0–100)', type: 'number', min: 0, max: 100, required: true },
+                    { name: 'outcome', label: 'Probation Outcome', type: 'select', required: true, items: ['PASS', 'EXTEND', 'FAIL'].map(function (s) { return { id: s, text: s }; }) },
+                    { name: 'managerComment', label: 'Manager Evaluation Notes', type: 'textarea', required: true, colSpan: 2 }
+                ],
+                onSaved: function () { if (gridInst) gridInst.refresh(); }
+            });
+        }
+    });
+    $('#btnGen').dxButton({
+        text: 'Generate Due Reviews', icon: 'runner', type: 'success',
+        onClick: function () {
+            window.epms.confirmAction('Generate Probation Reviews', 'Scan active employees past 85 days since hire and create open DAY_90 / MONTH_6 reviews where none exist?', function () {
+                window.epms.postJson('/api/v1/probation/generate', { minimumDaysSinceHire: 85 })
+                    .done(function (d) { window.epms.toast('Considered ' + d.considered + ' · created ' + d.created + ' review(s).'); if (gridInst) gridInst.refresh(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+})();
+</script>
+}

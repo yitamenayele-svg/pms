@@ -1,0 +1,286 @@
+@{
+    ViewData["Title"] = "Performance Actuals Entry";
+    ViewData["PageTitle"] = "Performance Actuals & Evidence Entry";
+    ViewData["PageSub"] = "Record periodic KPI actuals across Annual, Semester, Quarterly, or Monthly periods, preview capped achievement scoring, attach SHA-256 hashed evidence, and submit for verification.";
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Recorded Actuals</div><div class="value epms-tabular" id="kActualTotal">—</div></div>
+    <div class="kpi-card green"><div class="label">Approved / Verified</div><div class="value epms-tabular" id="kActualAppr">—</div></div>
+    <div class="kpi-card amber"><div class="label">Draft / Submitted</div><div class="value epms-tabular" id="kActualPend">—</div></div>
+    <div class="kpi-card blue"><div class="label">Offline Queue</div><div class="value epms-tabular" id="kOfflineCount">0</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Record / Update KPI Actual</h3>
+        <span id="liveEstBadge"></span>
+    </div>
+    <div class="epms-toolbar">
+        <div id="fCycle"></div>
+        <div id="fPeriod"></div>
+        <div id="fSubjectType"></div>
+        <div id="fSubject"></div>
+    </div>
+    <div class="epms-toolbar" style="margin-top:8px">
+        <div id="fPerspFilter"></div>
+        <div id="fKpi"></div>
+        <div id="fTarget"></div>
+        <div id="fActual"></div>
+        <div id="btnSaveActual"></div>
+        <div id="btnSubmitSelected"></div>
+        <div id="fileUp"></div>
+    </div>
+    <div id="kpiPreviewNote" class="epms-callout" style="font-size:12.5px;margin-top:8px">Select a KPI and enter an actual value to preview baseline/target alignment and ceiling cap rules.</div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Recorded Actuals Register</h3>
+        <span class="epms-muted" style="font-size:12.5px">Double-click a row to inspect submission metadata and achievement breakdown</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var kpiMeta = {};
+    var periodBox, subjectBox, kpiBox, targetBox, actualBox, syncBtn;
+
+    function refreshStats() {
+        var offlineN = window.epmsOffline ? window.epmsOffline.count() : 0;
+        $('#kOfflineCount').text(offlineN);
+        if (syncBtn) syncBtn.option({ disabled: offlineN === 0, text: offlineN ? ('Sync Offline (' + offlineN + ')') : 'Offline Queue Clear' });
+
+        $.getJSON('/api/data/actuals', { skip: 0, take: 1000 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var appr = 0, pend = 0;
+            rows.forEach(function (r) {
+                var s = String(r.status || '').toUpperCase();
+                if (s === 'APPROVED' || s === 'VERIFIED') appr++;
+                else if (s === 'DRAFT' || s === 'SUBMITTED' || s === 'PENDING') pend++;
+            });
+            $('#kActualTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kActualAppr').text(appr);
+            $('#kActualPend').text(pend);
+        });
+    }
+
+    function updateLiveEstimate() {
+        var kid = kpiBox ? kpiBox.option('value') : null;
+        var tgt = targetBox ? targetBox.option('value') : null;
+        var act = actualBox ? actualBox.option('value') : null;
+        var meta = kid ? kpiMeta[kid] : null;
+        if (tgt == null || act == null || Number(tgt) === 0) {
+            $('#liveEstBadge').html('');
+            return;
+        }
+        var raw = Number(act) / Number(tgt) * 100;
+        if (meta && String(meta.direction || '').toUpperCase() === 'LOWER_IS_BETTER') {
+            raw = Number(act) > 0 ? (Number(tgt) / Number(act) * 100) : 100;
+        }
+        var floor = (meta && meta.floorPct != null) ? Number(meta.floorPct) : 0;
+        var cap = (meta && meta.capPct != null) ? Number(meta.capPct) : 120;
+        var est = Math.max(floor, Math.min(cap, raw));
+        $('#liveEstBadge').html('<span style="font-size:12px;color:var(--epms-muted);margin-right:6px">Estimated Achievement:</span>' + window.epms.ragBadge(est));
+    }
+
+    syncBtn = $('#btnSyncOffline').dxButton({
+        text: 'Offline Queue Clear', icon: 'upload', disabled: true,
+        onClick: function () {
+            if (!window.epmsOffline) return;
+            window.epmsOffline.flush().then(function (n) {
+                window.epms.toast(n ? ('Synced ' + n + ' offline record(s).') : 'No pending offline records.');
+                refreshStats();
+                grid.refresh();
+            });
+        }
+    }).dxButton('instance');
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/actuals',
+        keyField: 'actualId',
+        exportFileName: 'Performance_Actuals',
+        filterRow: true,
+        columns: [
+            { dataField: 'kpiId', caption: 'KPI Reference', visible: false },
+            { dataField: 'subjectType', caption: 'Subject Type', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'targetValue', caption: 'Target', dataType: 'number', format: '#,##0.##', width: 110, alignment: 'right' },
+            { dataField: 'rawActualValue', caption: 'Actual', dataType: 'number', format: '#,##0.##', width: 110, alignment: 'right' },
+            { dataField: 'achievementPct', caption: 'Achievement %', width: 135, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'status', caption: 'Status', width: 130, cellTemplate: function (c, o) { c.html(window.epms.statusBadge(o.value)); } },
+            { dataField: 'submittedBy', caption: 'Submitted By', width: 150 },
+            { dataField: 'serverReceivedAtUtc', caption: 'Recorded At', dataType: 'datetime', width: 165, sortOrder: 'desc' }
+        ],
+        updateUrl: function (key) {
+            var row = grid.getRowByKey(key);
+            var d = row ? row.data : {};
+            return '/api/v1/actuals/' + d.kpiId + '/periods/' + d.periodId + '?subjectId=' + encodeURIComponent(d.subjectId) + '&subjectType=' + encodeURIComponent(d.subjectType || 'UNIT');
+        },
+        editing: { mode: 'popup', allowUpdating: true, allowAdding: false, allowDeleting: false },
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Actual Submission Details', [
+                { label: 'Actual ID', value: r.actualId },
+                { label: 'Subject Type', value: r.subjectType },
+                { label: 'Target Value', value: r.targetValue },
+                { label: 'Raw Actual Value', value: r.rawActualValue },
+                { label: 'Achievement %', html: window.epms.ragBadge(r.achievementPct) },
+                { label: 'Status', html: window.epms.statusBadge(r.status) },
+                { label: 'Submitted By', value: r.submittedBy || '—' },
+                { label: 'Recorded At (UTC)', value: r.serverReceivedAtUtc ? new Date(r.serverReceivedAtUtc).toLocaleString() : '—' }
+            ]);
+        }
+    });
+
+    function loadPeriods(cycleId) {
+        window.epms.lookupItems('periods', cycleId).done(function (rows) {
+            periodBox.option('dataSource', rows || []);
+            if (rows && rows.length && !periodBox.option('value')) {
+                var monthly = rows.find(function (p) { return String(p.code || '').indexOf('M') === 0; });
+                periodBox.option('value', (monthly || rows[0]).id);
+            }
+        });
+    }
+
+    function loadSubjects(subjectType) {
+        var kind = subjectType === 'EMPLOYEE' ? 'employees' : 'units';
+        window.epms.lookupItems(kind).done(function (rows) {
+            subjectBox.option('dataSource', rows || []);
+            if (rows && rows.length) subjectBox.option('value', rows[0].id);
+        });
+    }
+
+    var perspFilterBox = null;
+    function loadPerspectives(cycleId) {
+        window.epms.lookupItems('perspectives', cycleId).done(function (ps) {
+            var items = [{ id: null, label: 'All Perspectives' }].concat(ps || []);
+            if (perspFilterBox) {
+                perspFilterBox.option({ dataSource: items, value: null });
+            } else {
+                perspFilterBox = $('#fPerspFilter').dxSelectBox({
+                    dataSource: items, valueExpr: 'id', displayExpr: 'label', width: 210,
+                    placeholder: 'Filter Perspective', searchEnabled: true, value: null,
+                    onValueChanged: function (e) { loadKpis(e.value || null); }
+                }).dxSelectBox('instance');
+            }
+        });
+    }
+
+    function loadKpis(perspectiveId) {
+        window.epms.lookupItems('kpis', null, perspectiveId).done(function (rows) {
+            kpiBox.option({ dataSource: rows || [], value: null });
+        });
+    }
+
+    periodBox = $('#fPeriod').dxSelectBox({
+        dataSource: [], valueExpr: 'id', displayExpr: function (x) { return x ? (x.code + ' — ' + x.label) : ''; },
+        width: 240, placeholder: 'Measurement Period', searchEnabled: true
+    }).dxSelectBox('instance');
+
+    $('#fSubjectType').dxSelectBox({
+        dataSource: ['UNIT', 'EMPLOYEE'], value: 'UNIT', width: 130,
+        onValueChanged: function (e) { loadSubjects(e.value); }
+    });
+
+    subjectBox = $('#fSubject').dxSelectBox({
+        dataSource: [], valueExpr: 'id', displayExpr: function (x) { return x ? (x.code + ' — ' + x.label) : ''; },
+        width: 250, placeholder: 'Select Unit or Employee', searchEnabled: true
+    }).dxSelectBox('instance');
+
+    kpiBox = $('#fKpi').dxSelectBox({
+        dataSource: [], valueExpr: 'id', displayExpr: function (x) { return x ? (x.code + ' — ' + x.label) : ''; },
+        width: 290, placeholder: 'Select KPI', searchEnabled: true,
+        onValueChanged: function (e) {
+            if (!e.value) return;
+            $.getJSON('/api/v1/kpis/' + e.value + '/measurement-config').done(function (d) {
+                kpiMeta[e.value] = d;
+                if (d.annualTargetValue != null) targetBox.option('value', d.annualTargetValue);
+                $('#kpiPreviewNote').text(
+                    'KPI ' + d.kpiCode + ' · Direction: ' + d.direction + ' · Floor: ' + d.floorPct + '% · Cap: ' + d.capPct + '% · Evidence: ' + d.evidenceRequired
+                );
+                updateLiveEstimate();
+            });
+        }
+    }).dxSelectBox('instance');
+
+    targetBox = $('#fTarget').dxNumberBox({ placeholder: 'Target', width: 120, format: '#,##0.##', showSpinButtons: true, onValueChanged: updateLiveEstimate }).dxNumberBox('instance');
+    actualBox = $('#fActual').dxNumberBox({ placeholder: 'Actual Value', width: 130, format: '#,##0.##', showSpinButtons: true, onValueChanged: updateLiveEstimate }).dxNumberBox('instance');
+
+    $('#btnSaveActual').dxButton({
+        text: 'Save Actual', icon: 'save', type: 'success',
+        onClick: function () {
+            var kpiId = kpiBox.option('value');
+            var periodId = periodBox.option('value');
+            var subjectId = subjectBox.option('value');
+            var subjectType = $('#fSubjectType').dxSelectBox('instance').option('value');
+            var actual = actualBox.option('value');
+            var target = targetBox.option('value');
+            if (!kpiId || !periodId || !subjectId) {
+                window.epms.toast('Select period, subject, and KPI first.', 'warning');
+                return;
+            }
+            if (actual === null || actual === undefined) {
+                window.epms.toast('Enter an actual numeric value.', 'warning');
+                return;
+            }
+            var url = '/api/v1/actuals/' + kpiId + '/periods/' + periodId + '?subjectId=' + encodeURIComponent(subjectId) + '&subjectType=' + encodeURIComponent(subjectType);
+            window.epms.postJson(url, { actualValue: actual, targetValue: target }, 'PUT').done(function (res) {
+                window.epms.toast('Actual saved (Achievement: ' + (res.achievementPct != null ? Number(res.achievementPct).toFixed(2) + '%' : 'calculated') + ').');
+                grid.refresh();
+                refreshStats();
+            }).fail(function (xhr) {
+                window.epms.toast('Save failed: ' + window.epms.apiError(xhr), 'error');
+            });
+        }
+    });
+
+    $('#btnSubmitSelected').dxButton({
+        text: 'Submit Selected', icon: 'check', type: 'default',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an actual row from the grid first.', 'warning'); return; }
+            window.epms.confirmAction('Submit Actual for Verification', 'Submit this KPI actual record into the verification workflow?', function () {
+                window.epms.postJson('/api/v1/actuals/' + r.actualId + '/submit', {}).done(function () {
+                    window.epms.toast('Actual submitted for verification.');
+                    grid.refresh();
+                    refreshStats();
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    var _t = window.epms.headers().RequestVerificationToken;
+    $('#fileUp').dxFileUploader({
+        uploadUrl: '/api/v1/evidence/upload',
+        uploadHeaders: { 'RequestVerificationToken': _t },
+        multiple: false,
+        selectButtonText: 'Attach Evidence',
+        onValueChanged: function (e) {
+            var r = grid.getSelectedRowsData()[0];
+            if (r) e.component.option('uploadUrl', '/api/v1/evidence/upload?actualId=' + encodeURIComponent(r.actualId));
+        },
+        onUploaded: function () { window.epms.toast('Evidence uploaded and SHA-256 hashed.'); grid.refresh(); },
+        onUploadError: function () { window.epms.toast('Evidence upload rejected (check file size/extension policy).', 'error'); }
+    });
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        var cid = cycles && cycles.length ? cycles[0].id : null;
+        $('#fCycle').dxSelectBox({
+            dataSource: cycles || [], valueExpr: 'id', displayExpr: 'label', value: cid, width: 170,
+            onValueChanged: function (e) { loadPeriods(e.value); loadPerspectives(e.value); loadKpis(null); }
+        });
+        loadPeriods(cid);
+        loadPerspectives(cid);
+        loadSubjects('UNIT');
+        loadKpis(null);
+    });
+    refreshStats();
+})();
+</script>
+}

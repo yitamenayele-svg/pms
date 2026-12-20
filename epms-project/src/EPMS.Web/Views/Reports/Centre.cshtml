@@ -1,0 +1,222 @@
+@using DevExpress.AspNetCore
+@{
+    ViewData["Title"] = "Reports & Subscriptions Centre";
+    ViewData["PageTitle"] = "Enterprise Reports & Subscriptions Centre";
+    ViewData["PageSub"] = "Unified reporting hub — standard catalogue, signed PDF certificates, DevExpress XtraReports WebDocumentViewer, governed exports (RPT-01..12), and recurring Quartz.NET subscriptions.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Analytics & Pivot Explorer", "/Reports/Explorer") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Standard Reports</div><div class="value epms-tabular" id="kRptCat">—</div></div>
+    <div class="kpi-card blue"><div class="label">Export Jobs</div><div class="value epms-tabular" id="kRptJobs">—</div></div>
+    <div class="kpi-card green"><div class="label">Completed</div><div class="value epms-tabular" id="kRptDone">—</div></div>
+    <div class="kpi-card amber"><div class="label">XtraReport Engine</div><div class="value">DevExpress 26.1</div></div>
+</div>
+
+<div class="epms-card">
+    <div id="reportsHubTabs"></div>
+</div>
+
+<div class="epms-card" style="margin-top:16px">
+    <div class="epms-card-header">
+        <h3>Unit Scorecard XtraReport Viewer</h3>
+        <span class="epms-muted" style="font-size:12.5px">Print, search, or export UnitScorecardReport via DevExpress WebDocumentViewer</span>
+    </div>
+    <div style="height:640px">
+        @Html.DevExpress().WebDocumentViewer("WebDocumentViewer").Bind("UnitScorecardReport")
+    </div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var qsTab = (new URLSearchParams(location.search).get('tab') || '').toLowerCase();
+    var initialIndex = qsTab === 'exports' ? 1 : qsTab === 'subscriptions' ? 2 : 0;
+
+    function refreshExportStats() {
+        $.getJSON('/api/data/exports', { skip: 0, take: 500 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var done = rows.filter(function (r) { return String(r.status || '').toUpperCase() === 'COMPLETED'; }).length;
+            $('#kRptJobs').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kRptDone').text(done);
+        });
+    }
+
+    window.epms.tabs('#reportsHubTabs', [
+        {
+            title: 'Catalogue & Certificates',
+            icon: 'print',
+            render: function (el) {
+                var split = $('<div class="epms-split">').appendTo(el);
+                var left = $('<div>').appendTo(split);
+                var right = $('<div>').appendTo(split);
+
+                var catBar = $('<div class="epms-toolbar">').appendTo(left);
+                var fmtBox = $('<div>').appendTo(catBar).dxSelectBox({ dataSource: ['CSV', 'XLSX'], value: 'CSV', width: 95 }).dxSelectBox('instance');
+                var btnExp = $('<div>').appendTo(catBar);
+                var catHost = $('<div>').appendTo(left);
+
+                right.append('<h4 style="margin-top:0">Certificate &amp; Contract PDFs (XtraReports)</h4>');
+                right.append('<p class="epms-muted" style="font-size:12.5px">Generate signed PDF deliverables directly from finalized snapshots.</p>');
+                var pdfBar = $('<div class="epms-toolbar">').appendTo(right);
+                var empBox = $('<div>').appendTo(pdfBar).dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 220, placeholder: 'Select Employee', searchEnabled: true }).dxSelectBox('instance');
+                var periodBox = $('<div>').appendTo(pdfBar).dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 210, placeholder: 'Select Fiscal Period', searchEnabled: true }).dxSelectBox('instance');
+                var pdfBtns = $('<div class="epms-toolbar" style="margin-top:8px">').appendTo(right);
+
+                $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('periods')).done(function (eRes, pRes) {
+                    var emps = eRes[0] || [], ps = pRes[0] || [];
+                    empBox.option({ dataSource: emps, value: emps.length ? emps[0].id : null });
+                    periodBox.option({ dataSource: ps, value: ps.length ? ps[0].id : null });
+                });
+
+                var catGrid = null;
+                $.getJSON('/api/v1/reports/catalogue').done(function (rows) {
+                    $('#kRptCat').text((rows || []).length);
+                    catGrid = catHost.dxDataGrid({
+                        dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, keyExpr: 'code',
+                        paging: { pageSize: 8 }, selection: { mode: 'single' }, searchPanel: { visible: true, width: 200 },
+                        columns: [
+                            { dataField: 'code', caption: 'Code', width: 110 },
+                            { dataField: 'name', caption: 'Report Title' },
+                            { dataField: 'kind', caption: 'Category', width: 130, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+                        ]
+                    }).dxDataGrid('instance');
+                });
+
+                btnExp.dxButton({
+                    text: 'Export Selected', icon: 'exportselected', type: 'success',
+                    onClick: function () {
+                        var r = catGrid ? catGrid.getSelectedRowsData()[0] : null;
+                        if (!r) { window.epms.toast('Select a report row from the catalogue first.', 'warning'); return; }
+                        window.epms.postJson('/api/v1/reports/export-async', { reportCode: r.code, format: fmtBox.option('value') || 'CSV' })
+                            .done(function (d) { window.epms.toast('Export completed: ' + d.reportCode); refreshExportStats(); })
+                            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                });
+                $('<div>').appendTo(pdfBtns).dxButton({
+                    text: 'Employee Contract PDF', icon: 'exportpdf', type: 'success',
+                    onClick: function () {
+                        var eid = empBox.option('value'), pid = periodBox.option('value');
+                        if (!eid || !pid) { window.epms.toast('Select both employee and fiscal period.', 'warning'); return; }
+                        location.href = '/api/v1/reports/pdf/employee-contract?employeeId=' + encodeURIComponent(eid) + '&periodId=' + encodeURIComponent(pid);
+                    }
+                });
+                $('<div>').appendTo(pdfBtns).dxButton({
+                    text: 'Period-Close Certificate PDF', icon: 'exportpdf',
+                    onClick: function () {
+                        var pid = periodBox.option('value');
+                        if (!pid) { window.epms.toast('Select a fiscal period.', 'warning'); return; }
+                        location.href = '/api/v1/reports/pdf/period-close?periodId=' + encodeURIComponent(pid);
+                    }
+                });
+            }
+        },
+        {
+            title: 'Governed Exports (RPT-01..12)',
+            icon: 'download',
+            render: function (el) {
+                var reportCodes = ['RPT-01','RPT-02','RPT-03','RPT-04','RPT-05','RPT-06','RPT-07','RPT-08','RPT-09','RPT-10','RPT-11','RPT-12'];
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                var rptBox = $('<div>').appendTo(tb).dxSelectBox({ items: reportCodes.map(function (c) { return { id: c, text: c }; }), displayExpr: 'text', valueExpr: 'id', value: 'RPT-04', width: 140 }).dxSelectBox('instance');
+                var fmtBox = $('<div>').appendTo(tb).dxSelectBox({ items: ['CSV', 'XLSX', 'HTML'].map(function (c) { return { id: c, text: c }; }), displayExpr: 'text', valueExpr: 'id', value: 'CSV', width: 105 }).dxSelectBox('instance');
+                var paramBox = $('<div style="flex:1;min-width:220px">').appendTo(tb).dxTextBox({ placeholder: 'Parameters JSON (optional), e.g. {"cycleId":"..."}' }).dxTextBox('instance');
+                var expHost = $('<div>').appendTo(el);
+
+                function loadExports() {
+                    $.getJSON('/api/v1/enterprise/reports/exports?take=100').done(function (rows) {
+                        expHost.dxDataGrid({
+                            dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 12 }, keyExpr: 'exportId',
+                            columns: [
+                                { dataField: 'reportCode', caption: 'Report', width: 110 },
+                                { dataField: 'format', caption: 'Format', width: 90 },
+                                { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                                { dataField: 'artifactSizeBytes', caption: 'Bytes', width: 110, alignment: 'right', format: '#,##0' },
+                                { dataField: 'error', caption: 'Error', minWidth: 180 },
+                                { dataField: 'completedAtUtc', caption: 'Completed', dataType: 'datetime', width: 165, sortOrder: 'desc' },
+                                { caption: 'Download', width: 115, cellTemplate: function (c, info) {
+                                    if (info.data.status === 'COMPLETED') $('<a class="badge blue" style="text-decoration:none">').attr('href', '/api/v1/enterprise/reports/exports/' + info.data.exportId + '/download').text('Download').appendTo(c);
+                                } }
+                            ]
+                        });
+                    });
+                }
+
+                $('<div>').appendTo(tb).dxButton({
+                    text: 'Generate Export', icon: 'download', type: 'success',
+                    onClick: function () {
+                        var p = paramBox.option('value');
+                        if (p) { try { JSON.parse(p); } catch (e) { window.epms.toast('Parameters must be valid JSON.', 'warning'); return; } }
+                        window.epms.postJson('/api/v1/enterprise/reports/exports', {
+                            reportCode: rptBox.option('value'), format: fmtBox.option('value'), parametersJson: p || null
+                        }).done(function (d) {
+                            window.epms.toast('Export ' + (d.status || '') + ' — ' + d.reportCode, d.status === 'FAILED' ? 'error' : 'success');
+                            loadExports(); refreshExportStats();
+                        }).fail(function (x) { window.epms.toast(window.epms.apiError(x), 'error'); });
+                    }
+                });
+                loadExports();
+            }
+        },
+        {
+            title: 'Subscriptions & Schedules',
+            icon: 'clock',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                var subHost = $('<div>').appendTo(el);
+
+                function loadSubs() {
+                    $.getJSON('/api/v1/enterprise/reports/subscriptions').done(function (rows) {
+                        subHost.dxDataGrid({
+                            dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 10 }, keyExpr: 'subscriptionId', selection: { mode: 'single' },
+                            columns: [
+                                { dataField: 'reportCode', caption: 'Report', width: 110 },
+                                { dataField: 'format', caption: 'Format', width: 90 },
+                                { dataField: 'scheduleCron', caption: 'Cron Schedule', minWidth: 160 },
+                                { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 90 },
+                                { dataField: 'nextRunAtUtc', caption: 'Next Run', dataType: 'datetime', width: 165 },
+                                { dataField: 'lastRunAtUtc', caption: 'Last Run', dataType: 'datetime', width: 165 }
+                            ]
+                        });
+                    });
+                }
+
+                $('<div>').appendTo(tb).dxButton({
+                    text: 'New Subscription', icon: 'add', type: 'success',
+                    onClick: function () {
+                        window.epms.openCrud({
+                            title: 'New Report Subscription', url: '/api/v1/enterprise/reports/subscriptions',
+                            fields: [
+                                { name: 'reportCode', label: 'Report Code', required: true, pattern: '^RPT-\\d{2}$', patternMessage: 'Use a code like RPT-04.' },
+                                { name: 'format', label: 'Format', type: 'select', items: ['CSV', 'XLSX', 'HTML'].map(function (c) { return { id: c, text: c }; }) },
+                                { name: 'scheduleCron', label: 'Cron Expression', required: true, hintText: 'Quartz cron: sec min hour day month weekday' },
+                                { name: 'recipientsJson', label: 'Recipients JSON', required: true }
+                            ],
+                            data: { recipientsJson: '[]', format: 'CSV', scheduleCron: '0 0 8 * * ?' },
+                            onSaved: loadSubs
+                        });
+                    }
+                });
+                $('<div>').appendTo(tb).dxButton({
+                    text: 'Delete Selected', icon: 'trash', type: 'danger',
+                    onClick: function () {
+                        var inst = subHost.data('dxDataGrid');
+                        var sel = inst ? inst.getSelectedRowsData() : [];
+                        if (!sel.length) { window.epms.toast('Select a subscription row first.', 'warning'); return; }
+                        window.epms.confirmAction('Delete Subscription', 'Delete subscription for ' + sel[0].reportCode + '?', function () {
+                            window.epms.deleteJson('/api/v1/enterprise/reports/subscriptions/' + sel[0].subscriptionId)
+                                .done(function () { window.epms.toast('Subscription deleted.'); loadSubs(); })
+                                .fail(function () { window.epms.toast('Delete failed.', 'error'); });
+                        });
+                    }
+                });
+                loadSubs();
+            }
+        }
+    ], { selectedIndex: initialIndex });
+
+    refreshExportStats();
+})();
+</script>
+}

@@ -1,0 +1,17 @@
+@{ ViewData["Title"] = "Error"; }
+
+<div class="epms-card" style="text-align:center;padding:52px 24px;max-width:680px;margin:24px auto">
+    <div style="font-size:48px;color:var(--epms-teal)"><i class="dx-icon warning"></i></div>
+    <h1 class="epms-page-title" style="margin:10px 0 6px">Unable to Complete Request</h1>
+    <p style="color:var(--epms-muted);max-width:520px;margin:0 auto 20px;line-height:1.55">
+        An unexpected error occurred while processing your request. Any saved drafts remain intact. Please retry or contact your system administrator if the issue continues.
+    </p>
+    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+        <a href="/Dashboard/Mine" class="dx-button dx-button-default dx-button-mode-contained" style="text-decoration:none">
+            <span class="dx-button-content"><span class="dx-button-text">Return to My Dashboard</span></span>
+        </a>
+        <a href="/Help/Index" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none">
+            <span class="dx-button-content"><span class="dx-button-text">Operator Guide</span></span>
+        </a>
+    </div>
+</div>

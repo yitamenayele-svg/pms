@@ -1,0 +1,160 @@
+@{
+    ViewData["Title"] = "Objective Detail & KPI Designer";
+    ViewData["PageTitle"] = "Objective Detail & KPI Designer";
+    ViewData["PageSub"] = "Inspect objective alignment and maintain weighted Key Performance Indicators (KPIs) with targets, bounds, and ownership.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fPerspective"></div>
+        <div id="fObjective"></div>
+        <div id="tbKpi"></div>
+    </div>
+    <div id="objSummary" style="color:var(--epms-muted);font-size:13px;margin-bottom:10px">Select an objective to view and manage its KPIs.</div>
+    <div id="kpiGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+    var params = new URLSearchParams(location.search);
+    var currentObjId = params.get('id') || params.get('objectiveId') || null;
+    var currentPerspectiveId = null, allObjs = [], perspMap = {};
+    var selectedKpi = null, kpiGridInst = null, objSelectInst = null;
+
+    function loadObjectiveKpis(objId) {
+        currentObjId = objId;
+        selectedKpi = null;
+        if (!objId) return;
+        $.getJSON('/api/v1/objectives?pageSize=200').done(function (res) {
+            var o = (res.items || []).find(function (x) { return x.objectiveId === objId; });
+            if (o) {
+                currentPerspectiveId = o.perspectiveId;
+                var pLbl = perspMap[o.perspectiveId] || 'Assigned Perspective';
+                $('#objSummary').html('<b>' + window.epms.esc(o.objectiveCode) + '</b> — ' + window.epms.esc(o.titleEn)
+                    + ' · ' + window.epms.statusBadge(pLbl)
+                    + ' · Weight: <b>' + o.weightPct + '%</b> · ' + window.epms.statusBadge(o.approvalStatus));
+            }
+        });
+        $.getJSON('/api/v1/kpis?objectiveId=' + objId + '&pageSize=200').done(function (res) {
+            var rows = res.items || [];
+            if (!kpiGridInst) {
+                kpiGridInst = window.epms.grid('#kpiGrid', {
+                    data: rows, keyField: 'kpiId',
+                    columns: [
+                        { dataField: 'kpiCode', caption: 'Code', width: 120 },
+                        { dataField: 'nameEn', caption: 'KPI Name' },
+                        { dataField: 'category', caption: 'Category', width: 115 },
+                        { dataField: 'kpiType', caption: 'Direction', width: 150 },
+                        { dataField: 'accumulationMethod', caption: 'Accumulation', width: 145 },
+                        { dataField: 'annualTargetValue', caption: 'Target', width: 110, alignment: 'right' },
+                        { dataField: 'unitOfMeasure', caption: 'Unit', width: 80 },
+                        { dataField: 'weightPct', caption: 'Weight %', width: 95, alignment: 'right' },
+                        { dataField: 'capPct', caption: 'Cap %', width: 80, alignment: 'right' }
+                    ],
+                    onSelectionChanged: function (e) { selectedKpi = (e.selectedRowsData || [])[0] || null; },
+                    onRowDblClick: function (e) { if (e.data) location.href = '/Planning/KpiDetail?id=' + e.data.kpiId; }
+                });
+            } else {
+                kpiGridInst.option('dataSource', rows);
+            }
+        });
+    }
+
+    function openKpiModal(existing) {
+        if (!currentObjId) { window.epms.toast('Select an objective first.', 'warning'); return; }
+        $.when(window.epms.lookupItems('units'), window.epms.lookupItems('employees')).done(function (uRes, eRes) {
+            var dupTimer = null;
+            var fields = [
+                { name: 'kpiCode', label: 'KPI Code', required: true, maxLength: 32 },
+                { name: 'kpiType', label: 'Scoring Direction', type: 'select', required: true, items: ['HIGHER_IS_BETTER', 'LOWER_IS_BETTER', 'BAND_TOLERANCE', 'BINARY', 'MILESTONE'].map(function (t) { return { id: t, text: t }; }) },
+                { name: 'nameEn', label: 'KPI Name (EN)', required: true, maxLength: 250, colSpan: 2 },
+                { name: 'accumulationMethod', label: 'Accumulation Method', type: 'select', required: true, items: ['CUMULATIVE_SUM', 'PERIOD_RATE', 'POINT_IN_TIME', 'LATEST_VALUE', 'WEIGHTED_AVERAGE'].map(function (a) { return { id: a, text: a }; }) },
+                { name: 'unitOfMeasure', label: 'Unit of Measure', required: true, maxLength: 24 },
+                { name: 'annualTargetValue', label: 'Annual Target', type: 'number' },
+                { name: 'weightPct', label: 'Weight %', type: 'number', required: true, min: 0, max: 100 },
+                { name: 'floorPct', label: 'Floor %', type: 'number', min: 0, max: 100 },
+                { name: 'capPct', label: 'Cap %', type: 'number', min: 100, max: 300 },
+                { name: 'evidenceRequired', label: 'Evidence Policy', type: 'select', items: ['OPTIONAL', 'MANDATORY'].map(function (e) { return { id: e, text: e }; }) },
+                { name: 'ownerUnitId', label: 'Owner Unit', type: 'select', items: (uRes[0] || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
+                { name: 'ownerEmployeeId', label: 'Owner Employee', type: 'select', items: (eRes[0] || []).map(function (e) { return { id: e.id, text: e.label }; }) },
+                { name: 'isLeadingIndicator', label: 'Leading Indicator', type: 'checkbox' },
+                { name: 'description', label: 'Definition / Notes', type: 'textarea', colSpan: 2 }
+            ];
+            function runDupCheck(fd, setWarning) {
+                clearTimeout(dupTimer);
+                if (!fd.kpiCode && !fd.nameEn) { setWarning('', false); return; }
+                dupTimer = setTimeout(function () {
+                    var qs = 'objectiveId=' + encodeURIComponent(currentObjId)
+                        + '&perspectiveId=' + encodeURIComponent(currentPerspectiveId || '')
+                        + '&code=' + encodeURIComponent(fd.kpiCode || '')
+                        + '&name=' + encodeURIComponent(fd.nameEn || '')
+                        + (existing ? '&excludeId=' + encodeURIComponent(existing.kpiId) : '');
+                    $.getJSON('/api/v1/kpis/check-duplicate?' + qs).done(function (res) {
+                        if (res && res.duplicate && res.matches && res.matches.length) {
+                            var m = res.matches[0];
+                            setWarning('Duplicate prevented: "' + m.code + ' — ' + m.name + '" already exists under this Balanced Scorecard Perspective. Please reuse the existing KPI.', true);
+                        } else {
+                            setWarning('', false);
+                        }
+                    });
+                }, 260);
+            }
+            window.epms.openCrud({
+                title: existing ? 'Edit KPI — ' + existing.kpiCode : 'New KPI',
+                intro: 'This KPI automatically inherits the parent objective\'s Balanced Scorecard Perspective (' + (perspMap[currentPerspectiveId] || 'Assigned') + ').',
+                url: existing ? '/api/v1/kpis/' + existing.kpiId : '/api/v1/kpis',
+                method: existing ? 'PUT' : 'POST',
+                data: existing ? Object.assign({}, existing, { perspectiveId: currentPerspectiveId }) : { objectiveId: currentObjId, perspectiveId: currentPerspectiveId, kpiType: 'HIGHER_IS_BETTER', accumulationMethod: 'PERIOD_RATE', unitOfMeasure: '%', weightPct: 25, floorPct: 0, capPct: 120, evidenceRequired: 'OPTIONAL' },
+                fields: fields,
+                onFieldChanged: function (ev, form, fd, setWarning) {
+                    if (ev.dataField === 'kpiCode' || ev.dataField === 'nameEn') runDupCheck(fd, setWarning);
+                },
+                onSaved: function () { loadObjectiveKpis(currentObjId); }
+            });
+        });
+    }
+
+    $.when(window.epms.lookupItems('perspectives'), window.epms.lookupItems('objectives')).done(function (pRes, oRes) {
+        var persps = pRes[0] || [];
+        allObjs = oRes[0] || [];
+        persps.forEach(function (p) { perspMap[p.id] = p.label; });
+        $('#fPerspective').dxSelectBox({
+            dataSource: [{ id: null, label: 'All Perspectives' }].concat(persps),
+            displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 220, value: null,
+            placeholder: 'Filter Perspective',
+            onValueChanged: function (e) {
+                var filtered = e.value ? allObjs.filter(function (o) { return o.perspectiveId === e.value; }) : allObjs;
+                if (objSelectInst) objSelectInst.option({ dataSource: filtered, value: filtered.length ? filtered[0].id : null });
+            }
+        });
+        if (!currentObjId && allObjs.length) currentObjId = allObjs[0].id;
+        objSelectInst = $('#fObjective').dxSelectBox({
+            dataSource: allObjs, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 340, value: currentObjId,
+            onValueChanged: function (e) { loadObjectiveKpis(e.value); }
+        }).dxSelectBox('instance');
+        if (currentObjId) loadObjectiveKpis(currentObjId);
+    });
+
+    window.epms.toolbar('#tbKpi', [
+        { text: 'New KPI', icon: 'add', type: 'success', onClick: function () { openKpiModal(null); } },
+        { text: 'Edit KPI', icon: 'edit', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }
+            openKpiModal(selectedKpi);
+        } },
+        { text: 'Formulas & Measurement', icon: 'chart', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }
+            location.href = '/Planning/KpiDetail?id=' + selectedKpi.kpiId;
+        } },
+        { text: 'Delete KPI', icon: 'trash', type: 'danger', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }
+            window.epms.confirmAction('Delete KPI', 'Delete KPI "' + selectedKpi.kpiCode + '"?', function () {
+                window.epms.deleteJson('/api/v1/kpis/' + selectedKpi.kpiId)
+                    .done(function () { window.epms.toast('KPI deleted.'); loadObjectiveKpis(currentObjId); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        } }
+    ]);
+</script>
+}

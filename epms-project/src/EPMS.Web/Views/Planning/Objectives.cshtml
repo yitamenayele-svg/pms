@@ -1,0 +1,171 @@
+@{
+    ViewData["Title"] = "Strategic Objectives";
+    ViewData["PageTitle"] = "Strategic Objectives";
+    ViewData["PageSub"] = "Define strategic objectives aligned to Balanced Scorecard perspectives, strategic themes, and organizational units.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fCycle"></div>
+        <div id="fPerspective"></div>
+        <div id="tbObj"></div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+    var selectedObj = null, gridInst = null, currentCycle = null, currentPerspective = null;
+    var perspMap = {}, perspBox = null;
+
+    function applyObjFilter() {
+        if (!gridInst) return;
+        var filters = [];
+        if (currentCycle) filters.push(['cycleId', '=', currentCycle]);
+        if (currentPerspective) filters.push(['perspectiveId', '=', currentPerspective]);
+        if (filters.length === 0) gridInst.clearFilter();
+        else if (filters.length === 1) gridInst.filter(filters[0]);
+        else gridInst.filter([filters[0], 'and', filters[1]]);
+    }
+
+    function loadPerspectivesForCycle(cid) {
+        if (!cid) return;
+        window.epms.lookupItems('perspectives', cid).done(function (ps) {
+            perspMap = {};
+            (ps || []).forEach(function (p) { perspMap[p.id] = p.label; });
+            var items = [{ id: null, label: 'All Perspectives' }].concat(ps || []);
+            if (perspBox) {
+                perspBox.option({ dataSource: items, value: null });
+            } else {
+                perspBox = $('#fPerspective').dxSelectBox({
+                    dataSource: items, displayExpr: 'label', valueExpr: 'id', searchEnabled: true,
+                    placeholder: 'Filter by Perspective', width: 240, value: null,
+                    onValueChanged: function (e) { currentPerspective = e.value || null; applyObjFilter(); }
+                }).dxSelectBox('instance');
+            }
+            if (gridInst) gridInst.repaint();
+        });
+    }
+
+    function reloadGrid() {
+        var url = '/api/data/objectives';
+        if (gridInst) { gridInst.refresh(); return; }
+        gridInst = window.epms.grid('#grid', {
+            url: url, keyField: 'objectiveId',
+            columns: [
+                { dataField: 'objectiveCode', caption: 'Code', width: 130 },
+                { dataField: 'perspectiveId', caption: 'BSC Perspective', width: 200, calculateDisplayValue: function (r) { return perspMap[r.perspectiveId] || '—'; }, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.text || '—')); } },
+                { dataField: 'titleEn', caption: 'Strategic Objective (EN)' },
+                { dataField: 'titleAm', caption: 'Amharic Title', width: 200, visible: false },
+                { dataField: 'weightPct', caption: 'Weight %', width: 100, alignment: 'right' },
+                { dataField: 'approvalStatus', caption: 'Status', width: 120, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
+                { dataField: 'isInheritedConfig', caption: 'Cloned', width: 85, dataType: 'boolean' },
+                { dataField: 'isLocallyOverridden', caption: 'Overridden', width: 95, dataType: 'boolean' },
+                { dataField: 'versionNo', caption: 'Ver', width: 65, alignment: 'right' }
+            ],
+            onSelectionChanged: function (e) { selectedObj = (e.selectedRowsData || [])[0] || null; },
+            onRowDblClick: function (e) { if (e.data) location.href = '/Planning/ObjectiveDetail?id=' + e.data.objectiveId; }
+        });
+    }
+
+    function openObjectiveModal(existing) {
+        var cid = existing ? existing.cycleId : currentCycle;
+        if (!cid) { window.epms.toast('Select a planning cycle first.', 'warning'); return; }
+        $.when(
+            window.epms.lookupItems('perspectives', cid),
+            window.epms.lookupItems('units'),
+            window.epms.lookupItems('employees'),
+            window.epms.lookupItems('themes', cid)
+        ).done(function (pRes, uRes, eRes, tRes) {
+            var dupTimer = null;
+            var fields = [
+                { name: 'objectiveCode', label: 'Objective Code', required: true, maxLength: 32 },
+                { name: 'perspectiveId', label: 'BSC Perspective', type: 'select', required: true, items: (pRes[0] || []).map(function (x) { return { id: x.id, text: x.label }; }) },
+                { name: 'titleEn', label: 'Title (EN)', required: true, maxLength: 250, colSpan: 2 },
+                { name: 'titleAm', label: 'Title (AM)', maxLength: 250, colSpan: 2 },
+                { name: 'ownerUnitId', label: 'Owner Unit', type: 'select', required: true, items: (uRes[0] || []).map(function (x) { return { id: x.id, text: x.code + ' — ' + x.label }; }) },
+                { name: 'ownerEmployeeId', label: 'Owner Employee', type: 'select', items: (eRes[0] || []).map(function (x) { return { id: x.id, text: x.label }; }) },
+                { name: 'themeId', label: 'Strategic Theme', type: 'select', items: (tRes[0] || []).map(function (x) { return { id: x.id, text: x.label }; }) },
+                { name: 'weightPct', label: 'Weight %', type: 'number', required: true, min: 0, max: 100 },
+                { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 }
+            ];
+            function runDupCheck(formData, setWarning) {
+                clearTimeout(dupTimer);
+                if (!formData.perspectiveId || (!formData.objectiveCode && !formData.titleEn)) { setWarning('', false); return; }
+                dupTimer = setTimeout(function () {
+                    var qs = 'cycleId=' + encodeURIComponent(cid)
+                        + '&perspectiveId=' + encodeURIComponent(formData.perspectiveId)
+                        + '&code=' + encodeURIComponent(formData.objectiveCode || '')
+                        + '&title=' + encodeURIComponent(formData.titleEn || '')
+                        + (existing ? '&excludeId=' + encodeURIComponent(existing.objectiveId) : '');
+                    $.getJSON('/api/v1/objectives/check-duplicate?' + qs).done(function (res) {
+                        if (res && res.duplicate && res.matches && res.matches.length) {
+                            var m = res.matches[0];
+                            setWarning('Duplicate prevented: "' + m.code + ' — ' + m.title + '" already exists under this Balanced Scorecard Perspective. Please reuse the existing objective instead of creating a duplicate.', true);
+                        } else {
+                            setWarning('', false);
+                        }
+                    });
+                }, 260);
+            }
+            window.epms.openCrud({
+                title: existing ? 'Edit Objective — ' + existing.objectiveCode : 'New Strategic Objective',
+                intro: 'Every Strategic Objective must be assigned to a Balanced Scorecard Perspective. Duplicate codes or titles within the same perspective are blocked.',
+                url: existing ? '/api/v1/objectives/' + existing.objectiveId : '/api/v1/objectives',
+                method: existing ? 'PUT' : 'POST',
+                data: existing ? Object.assign({}, existing) : { cycleId: cid, perspectiveId: currentPerspective || null, weightPct: 25 },
+                fields: fields,
+                onFieldChanged: function (ev, form, fd, setWarning) {
+                    if (ev.dataField === 'perspectiveId' || ev.dataField === 'objectiveCode' || ev.dataField === 'titleEn') runDupCheck(fd, setWarning);
+                },
+                onSaved: reloadGrid
+            });
+        });
+    }
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        var first = cycles && cycles.length ? cycles[0].id : null;
+        currentCycle = first;
+        $('#fCycle').dxSelectBox({
+            dataSource: cycles, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 240, value: first,
+            onValueChanged: function (e) {
+                currentCycle = e.value;
+                currentPerspective = null;
+                loadPerspectivesForCycle(currentCycle);
+                applyObjFilter();
+            }
+        });
+        reloadGrid();
+        loadPerspectivesForCycle(first);
+        applyObjFilter();
+    });
+
+    window.epms.toolbar('#tbObj', [
+        { text: 'New Objective', icon: 'add', type: 'success', onClick: function () { openObjectiveModal(null); } },
+        { text: 'Edit Selected', icon: 'edit', onClick: function () {
+            if (!selectedObj) { window.epms.toast('Select an objective row first.', 'warning'); return; }
+            openObjectiveModal(selectedObj);
+        } },
+        { text: 'Open KPIs & Detail', icon: 'bulletedlist', onClick: function () {
+            if (!selectedObj) { window.epms.toast('Select an objective row first.', 'warning'); return; }
+            location.href = '/Planning/ObjectiveDetail?id=' + selectedObj.objectiveId;
+        } },
+        { text: 'Approve', icon: 'check', onClick: function () {
+            if (!selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/objectives/' + selectedObj.objectiveId + '/transition', { action: 'APPROVE' })
+                .done(function () { window.epms.toast('Objective approved.'); reloadGrid(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Delete Selected', icon: 'trash', type: 'danger', onClick: function () {
+            if (!selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Objective', 'Delete objective "' + selectedObj.objectiveCode + '"?', function () {
+                window.epms.deleteJson('/api/v1/objectives/' + selectedObj.objectiveId)
+                    .done(function () { window.epms.toast('Deleted.'); selectedObj = null; reloadGrid(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        } }
+    ]);
+</script>
+}

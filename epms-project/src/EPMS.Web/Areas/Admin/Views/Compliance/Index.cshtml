@@ -1,0 +1,108 @@
+@{
+    ViewData["Title"] = "Compliance — DSAR & SIEM Export";
+    ViewData["PageTitle"] = "Compliance — DSAR & SIEM Export";
+    ViewData["PageSub"] = "Process GDPR/data-subject access (export) and erasure requests, and stream tamper-evident audit logs as SIEM-ready NDJSON.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Audit Trail", "/Audit/ScoreTrail") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total DSAR Requests</div><div class="value epms-tabular" id="kDsarTotal">—</div></div>
+    <div class="kpi-card amber"><div class="label">Open / Pending</div><div class="value epms-tabular" id="kDsarOpen">—</div></div>
+    <div class="kpi-card green"><div class="label">Completed</div><div class="value epms-tabular" id="kDsarDone">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Data-Subject Requests (DSAR)</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnAdd"></div>
+            <div id="btnDsarDone"></div>
+            <div id="btnSiem"></div>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {};
+
+    function refreshStats() {
+        $.getJSON('/api/data/DsarRequest', { skip: 0, take: 500 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var done = rows.filter(function (r) { return String(r.status || '').toUpperCase() === 'COMPLETED'; }).length;
+            $('#kDsarTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kDsarDone').text(done);
+            $('#kDsarOpen').text(rows.length - done);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/DsarRequest', keyField: 'dsarId', exportFileName: 'DSAR_Requests', filterRow: true,
+        columns: [
+            { dataField: 'subjectEmployeeId', caption: 'Subject Employee', minWidth: 190, calculateDisplayValue: function (r) { return empMap[r.subjectEmployeeId] || r.subjectEmployeeId; } },
+            { dataField: 'requestType', caption: 'Request Type', width: 130, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'requestedBy', caption: 'Requested By', width: 150 },
+            { dataField: 'createdAtUtc', caption: 'Opened At', dataType: 'datetime', width: 165, sortOrder: 'desc' },
+            { dataField: 'completedAtUtc', caption: 'Completed At', dataType: 'datetime', width: 165 }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('DSAR Request Detail', [
+                { label: 'DSAR ID', value: r.dsarId },
+                { label: 'Subject Employee', value: empMap[r.subjectEmployeeId] || r.subjectEmployeeId },
+                { label: 'Type', html: window.epms.statusBadge(r.requestType) },
+                { label: 'Status', html: window.epms.statusBadge(r.status) },
+                { label: 'Artifact / Payload', value: r.payloadJson || 'Pending completion' }
+            ]);
+        }
+    });
+
+    window.epms.lookupItems('employees').done(function (emps) {
+        (emps || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+        grid.refresh();
+    });
+
+    $('#btnAdd').dxButton({
+        text: 'New DSAR Request', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.lookupItems('employees').done(function (emps) {
+                var items = (emps || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+                window.epms.openCrud({
+                    title: 'New DSAR Request', url: '/api/v1/compliance/dsar',
+                    fields: [
+                        { name: 'subjectEmployeeId', label: 'Subject Employee', type: 'select', items: items, required: true },
+                        { name: 'requestType', label: 'Request Type', type: 'select', items: [{ id: 'EXPORT', text: 'EXPORT (Subject Data Copy)' }, { id: 'DELETE', text: 'DELETE (Erasure)' }], required: true }
+                    ],
+                    data: { requestType: 'EXPORT' },
+                    onSaved: function () { grid.refresh(); refreshStats(); }
+                });
+            });
+        }
+    });
+
+    $('#btnDsarDone').dxButton({
+        text: 'Complete Selected', icon: 'check',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a DSAR request first.', 'warning'); return; }
+            window.epms.confirmAction('Execute DSAR ' + r.requestType, 'Process this DSAR request for ' + (empMap[r.subjectEmployeeId] || r.subjectEmployeeId) + '?', function () {
+                window.epms.postJson('/api/v1/compliance/dsar/' + r.dsarId + '/complete', {}).done(function () {
+                    window.epms.toast('DSAR completed.');
+                    grid.refresh();
+                    refreshStats();
+                }).fail(function (x) { window.epms.toast(window.epms.apiError(x), 'error'); });
+            });
+        }
+    });
+
+    $('#btnSiem').dxButton({ text: 'Export SIEM NDJSON', icon: 'download', type: 'default', onClick: function () { location.href = '/api/v1/compliance/siem/export'; } });
+    refreshStats();
+})();
+</script>
+}

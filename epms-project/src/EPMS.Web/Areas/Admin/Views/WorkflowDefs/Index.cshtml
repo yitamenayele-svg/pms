@@ -1,0 +1,137 @@
+@{
+    ViewData["Title"] = "Workflow Definitions";
+    ViewData["PageTitle"] = "Workflow Definitions Administration";
+    ViewData["PageSub"] = "Create, edit, deactivate, and test versioned approval workflow templates specifying ordered steps, quorum rules, and SLA hours.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="btnDef"></div>
+        <div id="btnDefEdit"></div>
+        <div id="btnDefDel"></div>
+    </div>
+    <h3 style="margin-top:0">Workflow Definitions</h3>
+    <div id="defGrid"></div>
+</div>
+
+<div class="epms-card">
+    <h3 style="margin-top:0">Launch Workflow Instance</h3>
+    <div class="epms-toolbar">
+        <div id="fDef"></div>
+        <div id="fEntityType"></div>
+        <div id="fEntityLookup"></div>
+        <div id="btnStart"></div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+    var entityBox, entityLookupBox, selectedDef = null;
+
+    function loadEntityLookup(kind) {
+        var lk = kind === 'StrategicObjective' ? 'objectives' : kind === 'PlanningCycle' ? 'cycles' : 'units';
+        window.epms.lookupItems(lk).done(function (items) {
+            entityLookupBox.option('dataSource', items || []);
+            if (items && items.length) entityLookupBox.option('value', items[0].id);
+        });
+    }
+
+    function loadDefs() {
+        $.getJSON('/api/v1/workflow-definitions').done(function (rows) {
+            $('#defGrid').dxDataGrid({
+                dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 10 }, keyExpr: 'definitionId',
+                selection: { mode: 'single' },
+                onSelectionChanged: function (e) { selectedDef = (e.selectedRowsData || [])[0] || null; },
+                columns: [
+                    { dataField: 'code', caption: 'Code', width: 140 },
+                    { dataField: 'nameEn', caption: 'Name' },
+                    { dataField: 'versionNo', caption: 'Version', width: 90 },
+                    { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 90 },
+                    { dataField: 'effectiveFromUtc', caption: 'Effective From', dataType: 'datetime', width: 165 },
+                    { dataField: 'definitionJson', caption: 'Steps Definition', width: 340 }
+                ]
+            });
+            $('#fDef').dxSelectBox({
+                dataSource: (rows || []).filter(function (r) { return r.isActive; }),
+                displayExpr: 'nameEn', valueExpr: 'definitionId', placeholder: 'Select Workflow Definition', width: 260
+            });
+        });
+    }
+
+    entityBox = $('#fEntityType').dxSelectBox({
+        dataSource: ['StrategicObjective', 'PlanningCycle', 'OrganizationalUnit'],
+        value: 'StrategicObjective', width: 200,
+        onValueChanged: function (e) { loadEntityLookup(e.value); }
+    }).dxSelectBox('instance');
+
+    entityLookupBox = $('#fEntityLookup').dxSelectBox({
+        dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 260, placeholder: 'Select Target Record', searchEnabled: true
+    }).dxSelectBox('instance');
+
+    loadEntityLookup('StrategicObjective');
+
+    $('#btnDef').dxButton({
+        text: 'New Definition Version', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.openCrud({
+                title: 'New Workflow Definition',
+                url: '/api/v1/workflow-definitions',
+                fields: [
+                    { name: 'code', label: 'Definition Code', required: true },
+                    { name: 'nameEn', label: 'Name (EN)', required: true },
+                    { name: 'definitionJson', label: 'Steps JSON Array', type: 'textarea', required: true },
+                    { name: 'effectiveFromUtc', label: 'Effective From', type: 'date' }
+                ],
+                data: { definitionJson: '[{"code":"REVIEW","quorum":1,"slaHours":48},{"code":"APPROVE","quorum":1,"slaHours":72}]' },
+                onSaved: loadDefs
+            });
+        }
+    });
+    $('#btnDefEdit').dxButton({
+        text: 'Edit Definition', icon: 'edit',
+        onClick: function () {
+            if (!selectedDef) { window.epms.toast('Select a workflow definition first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Edit Workflow Definition — ' + selectedDef.code,
+                url: '/api/v1/crud/WorkflowDefinition/' + encodeURIComponent(selectedDef.definitionId),
+                method: 'PUT',
+                data: Object.assign({}, selectedDef),
+                fields: [
+                    { name: 'nameEn', label: 'Name (EN)', required: true },
+                    { name: 'definitionJson', label: 'Steps JSON Array', type: 'textarea', required: true },
+                    { name: 'isActive', label: 'Active', type: 'checkbox' }
+                ],
+                onSaved: loadDefs
+            });
+        }
+    });
+    $('#btnDefDel').dxButton({
+        text: 'Deactivate', icon: 'trash', type: 'danger',
+        onClick: function () {
+            if (!selectedDef) { window.epms.toast('Select a workflow definition first.', 'warning'); return; }
+            window.epms.confirmAction('Deactivate Workflow Definition', 'Deactivate "' + selectedDef.nameEn + '"?', function () {
+                window.epms.deleteJson('/api/v1/crud/WorkflowDefinition/' + encodeURIComponent(selectedDef.definitionId))
+                    .done(function () { window.epms.toast('Workflow definition deactivated.'); selectedDef = null; loadDefs(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    $('#btnStart').dxButton({
+        text: 'Start Workflow', icon: 'play', type: 'success',
+        onClick: function () {
+            var defId = $('#fDef').dxSelectBox('instance').option('value');
+            var et = entityBox.option('value');
+            var eid = entityLookupBox.option('value');
+            if (!defId || !et || !eid) { window.epms.toast('Select definition, entity type, and target record.', 'warning'); return; }
+            window.epms.postJson('/api/v1/workflows/start', { definitionId: defId, entityType: et, entityId: eid })
+                .done(function (w) { window.epms.toast('Workflow started at step ' + w.currentStepCode); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    loadDefs();
+</script>
+}

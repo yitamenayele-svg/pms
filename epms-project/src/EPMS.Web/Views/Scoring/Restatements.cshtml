@@ -1,0 +1,84 @@
+@{
+    ViewData["Title"] = "Scorecard Restatements";
+    ViewData["PageTitle"] = "Governed Scorecard Restatements (Version v+1)";
+    ViewData["PageSub"] = "Issue audited v+1 restatement snapshots without altering historical finalized records. Mandatory written justification is recorded in the immutable audit trail.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Audit Trail", "/Audit/ScoreTrail") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Snapshots</div><div class="value epms-tabular" id="kResTotal">—</div></div>
+    <div class="kpi-card amber"><div class="label">Restated Versions (v2+)</div><div class="value epms-tabular" id="kResCount">—</div></div>
+    <div class="kpi-card green"><div class="label">Max Snapshot Version</div><div class="value epms-tabular" id="kResMaxVer">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Snapshot Lineage &amp; Restatement Actions</h3>
+        <div class="epms-toolbar" style="margin:0"><div id="btnRestate"></div></div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    function refreshKpis() {
+        $.getJSON('/api/data/snapshots', { skip: 0, take: 1000 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var resCount = 0, maxV = 1;
+            rows.forEach(function (r) {
+                var v = r.snapshotVersion || 1;
+                if (v > 1) resCount++;
+                if (v > maxV) maxV = v;
+            });
+            $('#kResTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kResCount').text(resCount);
+            $('#kResMaxVer').text('v' + maxV);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/snapshots', keyField: 'snapshotId', exportFileName: 'Snapshot_Restatements', filterRow: true,
+        columns: [
+            { dataField: 'subjectType', caption: 'Subject', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'snapshotVersion', caption: 'Version', width: 85, alignment: 'right', format: 'v#' },
+            { dataField: 'finalScore', caption: 'Final Score', width: 120, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'finalRating', caption: 'Rating', width: 80, alignment: 'right' },
+            { dataField: 'finalizationReason', caption: 'Finalization / Restatement Reason', minWidth: 220 },
+            { dataField: 'finalizedBy', caption: 'Actor', width: 150 },
+            { dataField: 'finalizedAtUtc', caption: 'Timestamp', dataType: 'datetime', width: 165, sortOrder: 'desc' }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Snapshot Version v' + (r.snapshotVersion || 1), [
+                { label: 'Snapshot ID', value: r.snapshotId },
+                { label: 'Parent Snapshot', value: r.parentSnapshotId || 'Root v1' },
+                { label: 'Final Score', html: window.epms.ragBadge(r.finalScore) },
+                { label: 'Reason', value: r.finalizationReason || '—' },
+                { label: 'Payload SHA-256', value: r.payloadSha256 },
+                { label: 'Finalized By', value: r.finalizedBy }
+            ]);
+        }
+    });
+
+    $('#btnRestate').dxButton({
+        text: 'Restate Selected Snapshot', icon: 'refresh', type: 'default',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a finalized snapshot first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Governed Restatement (v' + ((r.snapshotVersion || 1) + 1) + ')',
+                intro: 'Creates a superseding v' + ((r.snapshotVersion || 1) + 1) + ' snapshot linked to ' + r.snapshotId + '. Original history remains sealed.',
+                url: '/api/v1/scorecards/' + r.snapshotId + '/restate',
+                fields: [{ name: 'reason', label: 'Restatement Justification', type: 'textarea', required: true, maxLength: 500 }],
+                onSaved: function () { grid.refresh(); refreshKpis(); }
+            });
+        }
+    });
+    refreshKpis();
+})();
+</script>
+}

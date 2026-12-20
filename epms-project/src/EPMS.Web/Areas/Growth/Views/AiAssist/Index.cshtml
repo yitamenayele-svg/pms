@@ -1,0 +1,119 @@
+@{
+    ViewData["Title"] = "Governed AI Review Assist";
+    ViewData["PageTitle"] = "Governed Performance Review Assist";
+    ViewData["PageSub"] = "Generate draft narrative summaries from verified metrics, flag biased phrasing, and condense evaluation text while preserving full human accountability.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-callout" style="margin-bottom:16px">
+    <strong>DEC-09 Governance Policy:</strong> AI Assist is strictly read-only on scoring records. Generated drafts never modify scores, ratings, or snapshots and require human review before inclusion in an official appraisal.
+</div>
+
+<div class="epms-card">
+    <h3 style="margin-top:0">Draft Performance Summary</h3>
+    <div class="epms-toolbar">
+        <div id="fEmp"></div>
+        <div id="fPeriod"></div>
+        <div id="btnDraft"></div>
+        <div id="btnCopy"></div>
+    </div>
+    <div id="draftOut" style="white-space:pre-wrap;background:var(--epms-surface);color:var(--epms-text);border:1px solid var(--epms-border);border-radius:8px;padding:14px;min-height:110px;line-height:1.55">Select an employee and fiscal period to generate a draft narrative...</div>
+</div>
+
+<div class="epms-card">
+    <h3 style="margin-top:0">Bias Language Check &amp; Summarization</h3>
+    <div id="fText"></div>
+    <div class="epms-toolbar" style="margin-top:10px">
+        <div id="btnBias"></div>
+        <div id="btnSum"></div>
+        <div id="btnClear"></div>
+    </div>
+    <div id="aiOut" style="white-space:pre-wrap;margin-top:8px"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var lastDraft = '';
+    var empBox = $('#fEmp').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 280, placeholder: 'Select Employee', searchEnabled: true }).dxSelectBox('instance');
+    var periodBox = $('#fPeriod').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 250, placeholder: 'Select Fiscal Period', searchEnabled: true }).dxSelectBox('instance');
+
+    $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('periods')).done(function (eRes, pRes) {
+        var emps = eRes[0] || [], periods = pRes[0] || [];
+        empBox.option('dataSource', emps);
+        periodBox.option('dataSource', periods);
+        if (emps.length) empBox.option('value', emps[0].id);
+        if (periods.length) periodBox.option('value', periods[0].id);
+    });
+
+    var textBox = $('#fText').dxTextArea({
+        placeholder: 'Paste evaluation narrative text to check for biased language or summarize...',
+        height: 130, width: '100%'
+    }).dxTextArea('instance');
+
+    $('#btnDraft').dxButton({
+        text: 'Generate Narrative Draft', icon: 'formulas', type: 'success',
+        onClick: function () {
+            var e = empBox.option('value'), p = periodBox.option('value');
+            if (!e || !p) { window.epms.toast('Select both employee and fiscal period.', 'warning'); return; }
+            window.epms.postJson('/api/v1/ai-assist/draft-review', { employeeId: e, periodId: p })
+                .done(function (d) {
+                    lastDraft = d.generatedText || '';
+                    $('#draftOut').text(lastDraft + '\n\nNotice: ' + (d.warning || ''));
+                    window.epms.toast('Draft generated.');
+                })
+                .fail(function (xhr) { window.epms.toast('Draft generation failed: ' + window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    $('#btnCopy').dxButton({
+        text: 'Copy Draft', icon: 'copy',
+        onClick: function () {
+            if (!lastDraft) { window.epms.toast('Generate a draft first.', 'warning'); return; }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(lastDraft).then(function () { window.epms.toast('Draft copied to clipboard.'); });
+            } else {
+                window.epms.toast('Clipboard unavailable in this browser context.', 'warning');
+            }
+        }
+    });
+
+    $('#btnBias').dxButton({
+        text: 'Check for Bias Language', icon: 'shield', type: 'default',
+        onClick: function () {
+            var t = textBox.option('value') || '';
+            if (!t.trim()) { window.epms.toast('Enter text to analyze first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/ai-assist/bias-check', { text: t }).done(function (d) {
+                var out = $('#aiOut').empty();
+                if (d.clean) {
+                    out.append($('<div class="epms-callout">').html('<span class="badge green">CLEAN</span> No loaded or absolute phrasing detected.'));
+                } else {
+                    var box = $('<div style="background:var(--epms-surface);border:1px solid var(--epms-border);border-radius:8px;padding:12px">').appendTo(out);
+                    box.append($('<div style="margin-bottom:8px">').html('<span class="badge red">FLAGS DETECTED (' + d.flags.length + ')</span>'));
+                    (d.flags || []).forEach(function (f) {
+                        box.append($('<div style="margin:6px 0;font-size:13px">').html('<strong>"' + window.epms.esc(f.phrase) + '"</strong> &rarr; ' + window.epms.esc(f.suggestion)));
+                    });
+                }
+            });
+        }
+    });
+
+    $('#btnSum').dxButton({
+        text: 'Summarize Text', icon: 'doc',
+        onClick: function () {
+            var t = textBox.option('value') || '';
+            if (!t.trim()) { window.epms.toast('Enter text to summarize first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/ai-assist/summarize', { text: t }).done(function (d) {
+                $('#aiOut').empty().append($('<div class="epms-callout">').html('<strong>Summary (' + (d.sentences || 0) + ' source sentence(s)):</strong><br>' + window.epms.esc(d.summary || '')));
+            });
+        }
+    });
+
+    $('#btnClear').dxButton({
+        text: 'Clear', icon: 'clear',
+        onClick: function () { textBox.option('value', ''); $('#aiOut').empty(); }
+    });
+})();
+</script>
+}

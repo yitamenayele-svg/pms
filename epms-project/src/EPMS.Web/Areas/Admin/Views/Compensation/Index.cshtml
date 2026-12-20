@@ -1,0 +1,296 @@
+@{
+    ViewData["Title"] = "Compensation, Payroll & Pay Equity";
+    ViewData["PageTitle"] = "Compensation, Payroll & Pay Equity Hub";
+    ViewData["PageSub"] = "Unified reward governance — salary grade bands, merit/bonus matrix runner, IFMIS payroll feed exports, compensation budget cycles, and grade-median pay equity diagnostics.";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("kCompBands", "Active Salary Bands", "", "Configured grade bands", "mint"),
+        ("kCompRev", "Reviews Calculated", "", "Eligible scorecards", "blue"),
+        ("kCompAppr", "Approved Awards", "", "Ready for payroll", "aqua"),
+        ("kCompPool", "Total Bonus Pool", "", "Allocated payout", "amber")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div id="compHubTabs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var qsTab = (new URLSearchParams(location.search).get('tab') || '').toLowerCase();
+    var initialIndex = qsTab === 'payroll' ? 1 : qsTab === 'equity' ? 2 : 0;
+    var empMap = {}, periodsList = [];
+
+    function refreshStats() {
+        $.when(
+            $.getJSON('/api/data/CompensationBand', { skip: 0, take: 200 }),
+            $.getJSON('/api/data/CompensationReview', { skip: 0, take: 1000 })
+        ).done(function (bRes, rRes) {
+            var bands = (bRes[0] && bRes[0].data) ? bRes[0].data : [];
+            var revs = (rRes[0] && rRes[0].data) ? rRes[0].data : [];
+            var appr = 0, pool = 0;
+            revs.forEach(function (r) {
+                if (String(r.status || '').toUpperCase() === 'APPROVED') appr++;
+                pool += Number(r.bonusAmount || 0);
+            });
+            $('#kCompBands').text(bRes[0].totalCount != null ? bRes[0].totalCount : bands.length);
+            $('#kCompRev').text(rRes[0].totalCount != null ? rRes[0].totalCount : revs.length);
+            $('#kCompAppr').text(appr);
+            $('#kCompPool').text(pool.toLocaleString(undefined, { maximumFractionDigits: 0 }));
+        });
+    }
+
+    $.when(window.epms.lookupItems('periods'), window.epms.lookupItems('employees')).done(function (pRes, eRes) {
+        periodsList = pRes[0] || [];
+        (eRes[0] || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+
+        window.epms.tabs('#compHubTabs', [
+            {
+                title: 'Bands & Merit/Bonus',
+                icon: 'box',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    var periodHost = $('<div>').appendTo(tb);
+                    var calcBtnHost = $('<div>').appendTo(tb);
+                    var approveBtnHost = $('<div>').appendTo(tb);
+                    var periodBox = periodHost.dxSelectBox({
+                        dataSource: periodsList, valueExpr: 'id', displayExpr: 'label',
+                        value: periodsList.length ? periodsList[0].id : null,
+                        width: 240, placeholder: 'Select Period', searchEnabled: true
+                    }).dxSelectBox('instance');
+
+                    el.append('<h4 style="margin:6px 0 8px">Salary Bands</h4><div id="compBandsGrid"></div>');
+                    window.epms.crudGrid('#compBandsGrid', {
+                        url: '/api/data/CompensationBand',
+                        keyField: 'bandId',
+                        entityLabel: 'Salary Band',
+                        createEndpoint: '/api/v1/compensation/bands',
+                        endpoint: '/api/v1/crud/CompensationBand',
+                        exportFileName: 'Compensation_Bands',
+                        displayName: function (r) { return r.gradeCode + ' (' + r.currency + ')'; },
+                        defaultData: { currency: 'ETB', isActive: true },
+                        fields: [
+                            { name: 'gradeCode', label: 'Grade Code', required: true, maxLength: 30 },
+                            { name: 'currency', label: 'Currency', type: 'select', items: ['ETB', 'USD', 'EUR'].map(function (c) { return { id: c, text: c }; }) },
+                            { name: 'minSalary', label: 'Minimum Salary', type: 'number', required: true, min: 0 },
+                            { name: 'midSalary', label: 'Midpoint Salary', type: 'number', required: true, min: 0 },
+                            { name: 'maxSalary', label: 'Maximum Salary', type: 'number', required: true, min: 0 },
+                            { name: 'isActive', label: 'Active', type: 'checkbox' }
+                        ],
+                        validate: function (d) {
+                            if (Number(d.minSalary) > Number(d.midSalary) || Number(d.midSalary) > Number(d.maxSalary)) return 'Salary bounds must satisfy Min <= Mid <= Max.';
+                            return null;
+                        },
+                        columns: [
+                            { dataField: 'gradeCode', caption: 'Grade Code', width: 130 },
+                            { dataField: 'currency', caption: 'Currency', width: 95 },
+                            { dataField: 'minSalary', caption: 'Min Salary', dataType: 'number', format: '#,##0.00', alignment: 'right' },
+                            { dataField: 'midSalary', caption: 'Midpoint', dataType: 'number', format: '#,##0.00', alignment: 'right' },
+                            { dataField: 'maxSalary', caption: 'Max Salary', dataType: 'number', format: '#,##0.00', alignment: 'right' },
+                            { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 90 }
+                        ],
+                        onAfterSave: refreshStats,
+                        onAfterDelete: refreshStats
+                    });
+
+                    el.append('<h4 style="margin:18px 0 8px">Compensation Reviews</h4><div id="compReviewsGrid"></div>');
+                    var revGrid = window.epms.grid('#compReviewsGrid', {
+                        url: '/api/data/CompensationReview', keyField: 'compensationId', exportFileName: 'Compensation_Reviews', filterRow: true,
+                        columns: [
+                            { dataField: 'employeeId', caption: 'Employee', minWidth: 180, calculateDisplayValue: function (r) { return empMap[r.employeeId] || r.employeeId; } },
+                            { dataField: 'finalScore', caption: 'Final Score', width: 120, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                            { dataField: 'rating', caption: 'Rating', width: 85, alignment: 'right' },
+                            { dataField: 'meritPct', caption: 'Merit %', width: 95, alignment: 'right', dataType: 'number', format: '#,##0.0' },
+                            { dataField: 'bonusPctOfSalary', caption: 'Bonus %', width: 95, alignment: 'right', dataType: 'number', format: '#,##0.0' },
+                            { dataField: 'recommendedSalary', caption: 'Rec. Salary', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                            { dataField: 'bonusAmount', caption: 'Bonus Amt', width: 125, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+                        ]
+                    });
+
+                    calcBtnHost.dxButton({
+                        text: 'Run Merit/Bonus Matrix', icon: 'formulas', type: 'success',
+                        onClick: function () {
+                            var pid = periodBox.option('value');
+                            if (!pid) { window.epms.toast('Select a fiscal period first.', 'warning'); return; }
+                            window.epms.confirmAction('Run Compensation Matrix', 'Calculate merit increase and bonus recommendations from finalized snapshots for this period?', function () {
+                                window.epms.postJson('/api/v1/compensation/calculate', { periodId: pid }).done(function (d) {
+                                    window.epms.toast('Created ' + d.created + ' review(s) · Bonus pool ' + Number(d.totalBonus || 0).toFixed(2));
+                                    revGrid.refresh();
+                                    refreshStats();
+                                }).fail(function (xhr) { window.epms.toast('Calculation failed: ' + window.epms.apiError(xhr), 'error'); });
+                            });
+                        }
+                    });
+                    approveBtnHost.dxButton({
+                        text: 'Approve Selected Review', icon: 'check', type: 'default',
+                        onClick: function () {
+                            var r = revGrid.getSelectedRowsData()[0];
+                            if (!r) { window.epms.toast('Select a compensation review first.', 'warning'); return; }
+                            window.epms.postJson('/api/v1/compensation/reviews/' + r.compensationId + '/approve', {}).done(function () {
+                                window.epms.toast('Compensation review approved for payroll.');
+                                revGrid.refresh();
+                                refreshStats();
+                            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        }
+                    });
+                }
+            },
+            {
+                title: 'Payroll & IFMIS Export',
+                icon: 'download',
+                render: function (el) {
+                    var topBar = $('<div class="epms-toolbar">').appendTo(el);
+                    var pBox = $('<div>').appendTo(topBar).dxSelectBox({
+                        dataSource: periodsList, valueExpr: 'id', displayExpr: 'label',
+                        value: periodsList.length ? periodsList[0].id : null,
+                        width: 240, placeholder: 'Select Fiscal Period', searchEnabled: true
+                    }).dxSelectBox('instance');
+                    $('<div>').appendTo(topBar).dxButton({
+                        text: 'Download Payroll CSV', icon: 'download', type: 'success',
+                        onClick: function () {
+                            var pid = pBox.option('value');
+                            if (!pid) { window.epms.toast('Select a fiscal period first.', 'warning'); return; }
+                            location.href = '/api/v1/payroll/export?periodId=' + encodeURIComponent(pid);
+                        }
+                    });
+                    var banner = $('<span class="badge grey">Checking IFMIS registry…</span>').appendTo(topBar);
+                    $.getJSON('/api/v1/payroll/ifmis-config').done(function (d) {
+                        var list = Array.isArray(d) ? d : [];
+                        banner.removeClass('grey').addClass(list.length ? 'green' : 'amber')
+                            .text(list.length ? ('Connected: ' + list.map(function (x) { return x.systemCode; }).join(', ')) : 'No IFMIS Connector Registered');
+                    }).fail(function () { banner.text('Requires Integrations Manage role'); });
+
+                    el.append('<div id="payrollFeedGrid"></div>');
+                    window.epms.grid('#payrollFeedGrid', {
+                        url: '/api/data/CompensationReview', keyField: 'compensationId', exportFileName: 'Payroll_Feed', filterRow: true,
+                        columns: [
+                            { dataField: 'employeeId', caption: 'Employee', minWidth: 180, calculateDisplayValue: function (r) { return empMap[r.employeeId] || r.employeeId; } },
+                            { dataField: 'finalScore', caption: 'Score %', width: 115, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                            { dataField: 'currentSalary', caption: 'Current Salary', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                            { dataField: 'recommendedSalary', caption: 'Rec. Salary', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                            { dataField: 'meritPct', caption: 'Merit %', width: 90, alignment: 'right' },
+                            { dataField: 'bonusAmount', caption: 'Bonus Amount', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+                        ]
+                    });
+                }
+            },
+            {
+                title: 'Pay Equity & Budget Cycles',
+                icon: 'chart',
+                render: function (el) {
+                    var selectedCycle = null;
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    var cycleHost = $('<div>').appendTo(el);
+                    el.append('<h4 style="margin:18px 0 8px">Pay-Equity Findings (Latest Run)</h4>');
+                    var findHost = $('<div>').appendTo(el);
+
+                    function loadCycles() {
+                        $.getJSON('/api/v1/compensation-cycles').done(function (rows) {
+                            cycleHost.dxDataGrid({
+                                dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 }, keyExpr: 'cycleId',
+                                selection: { mode: 'single' },
+                                onSelectionChanged: function (e) { selectedCycle = (e.selectedRowsData || [])[0] || null; },
+                                columns: [
+                                    { dataField: 'nameEn', caption: 'Cycle', minWidth: 180 },
+                                    { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                                    { dataField: 'budgetAmount', caption: 'Budget', dataType: 'number', format: '#,##0.00', alignment: 'right', width: 140 },
+                                    { dataField: 'currencyCode', caption: 'Currency', width: 95 },
+                                    { dataField: 'totalAllocatedAmount', caption: 'Allocated', dataType: 'number', format: '#,##0.00', alignment: 'right', width: 140 },
+                                    { dataField: 'approvedBy', caption: 'Approved By', width: 150 }
+                                ]
+                            });
+                        });
+                    }
+
+                    function loadFindings() {
+                        $.getJSON('/api/v1/compensation/pay-equity/findings?take=500').done(function (rows) {
+                            var mapped = (rows || []).map(function (r) {
+                                return Object.assign({}, r, { employeeName: empMap[r.employeeId] || r.employeeId });
+                            });
+                            findHost.dxDataGrid({
+                                dataSource: mapped, showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 12 }, keyExpr: 'findingId',
+                                columns: [
+                                    { dataField: 'employeeName', caption: 'Employee', minWidth: 220 },
+                                    { dataField: 'gradeCode', caption: 'Grade', width: 100 },
+                                    { dataField: 'salary', caption: 'Salary', format: '#,##0.00', alignment: 'right', width: 125 },
+                                    { dataField: 'gradeMedianSalary', caption: 'Grade Median', format: '#,##0.00', alignment: 'right', width: 135 },
+                                    { dataField: 'gapPct', caption: 'Gap %', format: '#,##0.00', alignment: 'right', width: 100 },
+                                    { dataField: 'riskBand', caption: 'Risk Band', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                                    { dataField: 'analyzedAtUtc', caption: 'Analyzed', dataType: 'datetime', width: 165 }
+                                ]
+                            });
+                        });
+                    }
+
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'Run Pay-Equity Analysis', icon: 'equalizer', type: 'default',
+                        onClick: function () {
+                            window.epms.postJson('/api/v1/compensation/pay-equity/run', {})
+                                .done(function (d) { window.epms.toast('Analyzed ' + d.employees + ' employees — WITHIN ' + d.within + ' · REVIEW ' + d.review + ' · HIGH ' + d.high); loadFindings(); })
+                                .fail(function (x) { window.epms.toast(window.epms.apiError(x, 'Run compensation calculation first'), 'error'); });
+                        }
+                    });
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'New Cycle', icon: 'add', type: 'success',
+                        onClick: function () {
+                            window.epms.pickLookup('periods', 'Select fiscal period for compensation cycle').done(function (pid) {
+                                window.epms.openCrud({
+                                    title: 'New Compensation Cycle', url: '/api/v1/compensation-cycles',
+                                    fields: [
+                                        { name: 'nameEn', label: 'Cycle Name (EN)', required: true },
+                                        { name: 'budgetAmount', label: 'Budget Amount', type: 'number', required: true, min: 0 },
+                                        { name: 'currencyCode', label: 'Currency', type: 'select', items: ['ETB', 'USD', 'EUR', 'GBP'].map(function (s) { return { id: s, text: s }; }) }
+                                    ],
+                                    data: { currencyCode: 'ETB' },
+                                    transform: function (d) { d.periodId = pid; return d; },
+                                    onSaved: loadCycles
+                                });
+                            });
+                        }
+                    });
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'Edit Cycle', icon: 'edit',
+                        onClick: function () {
+                            if (!selectedCycle) { window.epms.toast('Select a cycle row first.', 'warning'); return; }
+                            window.epms.openCrud({
+                                title: 'Edit Cycle — ' + selectedCycle.nameEn,
+                                url: '/api/v1/crud/CompensationCycle/' + encodeURIComponent(selectedCycle.cycleId),
+                                method: 'PUT', data: Object.assign({}, selectedCycle),
+                                fields: [
+                                    { name: 'nameEn', label: 'Cycle Name (EN)', required: true },
+                                    { name: 'budgetAmount', label: 'Budget Amount', type: 'number', required: true, min: 0 },
+                                    { name: 'currencyCode', label: 'Currency', type: 'select', items: ['ETB', 'USD', 'EUR', 'GBP'].map(function (s) { return { id: s, text: s }; }) }
+                                ],
+                                onSaved: loadCycles
+                            });
+                        }
+                    });
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'Delete Cycle', icon: 'trash', type: 'danger',
+                        onClick: function () {
+                            if (!selectedCycle) { window.epms.toast('Select a cycle row first.', 'warning'); return; }
+                            window.epms.confirmAction('Delete Compensation Cycle', 'Delete cycle "' + selectedCycle.nameEn + '"?', function () {
+                                window.epms.deleteJson('/api/v1/crud/CompensationCycle/' + encodeURIComponent(selectedCycle.cycleId))
+                                    .done(function () { window.epms.toast('Compensation cycle deleted.'); selectedCycle = null; loadCycles(); })
+                                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                            });
+                        }
+                    });
+
+                    loadCycles();
+                    loadFindings();
+                }
+            }
+        ], { selectedIndex: initialIndex });
+    });
+
+    refreshStats();
+})();
+</script>
+}

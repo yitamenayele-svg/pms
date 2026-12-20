@@ -1,0 +1,159 @@
+@{
+    ViewData["Title"] = "Background Jobs & Run Logs";
+    ViewData["PageTitle"] = "Background Jobs & Execution Observability";
+    ViewData["PageSub"] = "Unified Quartz.NET operations hub — trigger scheduled enterprise jobs (JOB-01..JOB-09), inspect run histories, durations, errors, and monitor sync batches.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Tracked Jobs</div><div class="value epms-tabular" id="kJrJobs">—</div></div>
+    <div class="kpi-card green"><div class="label">Succeeded Runs</div><div class="value epms-tabular" id="kJrOk">—</div></div>
+    <div class="kpi-card red"><div class="label">Failed Runs</div><div class="value epms-tabular" id="kJrFail">—</div></div>
+    <div class="kpi-card blue"><div class="label">Avg Duration</div><div class="value epms-tabular" id="kJrMs">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div id="jobsHubTabs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var qsTab = (new URLSearchParams(location.search).get('tab') || '').toLowerCase();
+    var initialIndex = qsTab === 'logs' ? 1 : qsTab === 'batches' ? 2 : 0;
+    var jobCodes = ['JOB-01','JOB-02','JOB-03','JOB-04','JOB-05','JOB-06','JOB-07','JOB-08','JOB-09'];
+    var batchGrid = null;
+
+    function loadSummaryStats() {
+        $.getJSON('/api/v1/admin/job-runs?take=200').done(function (rows) {
+            var list = rows || [];
+            var ok = 0, fail = 0, dur = 0;
+            list.forEach(function (r) {
+                var s = String(r.status || '').toUpperCase();
+                if (s === 'SUCCEEDED' || s === 'COMPLETED') ok++; else if (s === 'FAILED') fail++;
+                dur += Number(r.durationMs || 0);
+            });
+            $('#kJrOk').text(ok);
+            $('#kJrFail').text(fail);
+            $('#kJrMs').text(list.length ? Math.round(dur / list.length) + ' ms' : '—');
+        });
+        $.getJSON('/api/v1/admin/jobs').done(function (jobs) {
+            $('#kJrJobs').text((jobs || []).length);
+        });
+    }
+
+    function renderRunGrid(sel, rows) {
+        $(sel).dxDataGrid({
+            dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 15 }, keyExpr: 'runId',
+            columns: [
+                { dataField: 'jobCode', caption: 'Job', width: 100 },
+                { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'startedAtUtc', caption: 'Started', dataType: 'datetime', width: 160, sortOrder: 'desc' },
+                { dataField: 'completedAtUtc', caption: 'Completed', dataType: 'datetime', width: 160 },
+                { dataField: 'durationMs', caption: 'Duration (ms)', width: 115, alignment: 'right', dataType: 'number', format: '#,##0' },
+                { dataField: 'itemsProcessed', caption: 'Items', width: 90, alignment: 'right', dataType: 'number', format: '#,##0' },
+                { dataField: 'error', caption: 'Error', minWidth: 180 },
+                { dataField: 'detail', caption: 'Detail', minWidth: 180 }
+            ],
+            onRowDblClick: function (e) {
+                if (!e.data) return;
+                var r = e.data;
+                window.epms.openDetail('Job Execution ' + r.jobCode, [
+                    { label: 'Run ID', value: r.runId },
+                    { label: 'Status', html: window.epms.statusBadge(r.status) },
+                    { label: 'Duration / Items', value: (r.durationMs || 0) + ' ms · ' + (r.itemsProcessed || 0) + ' item(s)' },
+                    { label: 'Detail', value: r.detail || '—' },
+                    { label: 'Error', value: r.error || 'None' }
+                ]);
+            }
+        });
+    }
+
+    window.epms.tabs('#jobsHubTabs', [
+        {
+            title: 'Scheduled Jobs & Trigger Console',
+            icon: 'runner',
+            render: function (el) {
+                var host = $('<div>').appendTo(el);
+                $.getJSON('/api/v1/admin/jobs').done(function (jobs) {
+                    host.dxDataGrid({
+                        dataSource: jobs || [], keyExpr: 'code', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 12 },
+                        columns: [
+                            { dataField: 'code', caption: 'Job Code', width: 110 },
+                            { dataField: 'name', caption: 'Enterprise Job Description' },
+                            { caption: 'Execute', width: 140, alignment: 'center', cellTemplate: function (c, info) {
+                                $('<div>').appendTo(c).dxButton({
+                                    text: 'Run Now', icon: 'runner', type: 'default',
+                                    onClick: function () {
+                                        window.epms.postJson('/api/v1/admin/jobs/' + info.data.code + '/run', {}).done(function (r) {
+                                            window.epms.toast(info.data.code + ': ' + r.status);
+                                            loadSummaryStats();
+                                            if (batchGrid) batchGrid.refresh();
+                                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                                    }
+                                });
+                            } }
+                        ]
+                    });
+                });
+            }
+        },
+        {
+            title: 'Execution Run Logs',
+            icon: 'info',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                var filterEl = $('<div>').appendTo(tb);
+                var btnEl = $('<div>').appendTo(tb);
+                el.append('<h4 style="margin:6px 0 8px">Latest Run per Job</h4>');
+                var latestEl = $('<div>').appendTo(el);
+                el.append('<h4 style="margin:16px 0 8px">Full Run History</h4>');
+                var histEl = $('<div>').appendTo(el);
+
+                var jobBox = filterEl.dxSelectBox({
+                    items: [{ id: '', text: 'All jobs' }].concat(jobCodes.map(function (c) { return { id: c, text: c }; })),
+                    displayExpr: 'text', valueExpr: 'id', value: '', width: 180,
+                    onValueChanged: loadLogs
+                }).dxSelectBox('instance');
+
+                function loadLogs() {
+                    var code = jobBox.option('value');
+                    $.getJSON('/api/v1/admin/job-runs/latest').done(function (rows) {
+                        var filtered = code ? (rows || []).filter(function (r) { return r.jobCode === code; }) : (rows || []);
+                        renderRunGrid(latestEl, filtered);
+                    });
+                    $.getJSON('/api/v1/admin/job-runs?take=200' + (code ? '&jobCode=' + code : '')).done(function (rows) {
+                        renderRunGrid(histEl, rows || []);
+                        loadSummaryStats();
+                    });
+                }
+
+                btnEl.dxButton({ text: 'Refresh Logs', icon: 'refresh', type: 'success', onClick: loadLogs });
+                loadLogs();
+            }
+        },
+        {
+            title: 'Sync & Job Batches',
+            icon: 'clock',
+            render: function (el) {
+                el.append('<div id="jobsBatchGrid"></div>');
+                batchGrid = window.epms.grid('#jobsBatchGrid', {
+                    url: '/api/data/syncbatches', keyField: 'batchId', exportFileName: 'Job_Batches',
+                    columns: [
+                        { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'recordsReceived', caption: 'Received', width: 105, alignment: 'right' },
+                        { dataField: 'recordsAccepted', caption: 'Accepted', width: 105, alignment: 'right' },
+                        { dataField: 'recordsRejected', caption: 'Rejected', width: 105, alignment: 'right' },
+                        { dataField: 'startedAtUtc', caption: 'Started', dataType: 'datetime', width: 165, sortOrder: 'desc' },
+                        { dataField: 'completedAtUtc', caption: 'Completed', dataType: 'datetime', width: 165 }
+                    ]
+                });
+            }
+        }
+    ], { selectedIndex: initialIndex });
+
+    loadSummaryStats();
+})();
+</script>
+}

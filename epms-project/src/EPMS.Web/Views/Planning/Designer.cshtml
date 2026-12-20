@@ -1,0 +1,74 @@
+@{
+    ViewData["Title"] = "Strategic Plan Designer";
+    bool canConfigure = User.IsInRole("SystemAdmin") || User.IsInRole("PlanningDirector");
+    ViewData["PageTitle"] = "Enterprise Strategic Plan Designer";
+    ViewData["PageSub"] = "Design hierarchical Balanced Scorecard plans, validate weights, manage targets & formulas, reorder via drag-and-drop, and schedule delivery timelines.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Cascading Workbench", "/Cascading/Workbench"), ("All Cycles", "/Planning/Cycles") };
+}
+
+<partial name="_PageHeader" />
+
+<!-- A. Top Toolbar – Strategic Plan Management -->
+<div class="epms-card epms-designer-toolbar-card">
+    <div id="designerToolbar"></div>
+</div>
+
+<!-- Live Status & Weight Validation Bar -->
+<div class="epms-designer-statusbar" id="designerStatusBar">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span id="statusPlanBadge" class="badge blue">Loading…</span>
+        <span id="statusWeightSummary" class="epms-tabular">Validating hierarchy weights…</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span id="statusSelectionLabel" class="epms-muted">No node selected</span>
+        <span id="statusDirtyFlag" class="badge amber" hidden>Unsaved changes</span>
+    </div>
+</div>
+
+<!-- B. Main Workspace – Split Layout -->
+<div class="epms-designer-split">
+    <!-- Left Panel: Strategic Plan Hierarchy (DevExpress dxTreeList) -->
+    <section class="epms-card epms-designer-pane" aria-label="Strategic Plan Hierarchy">
+        <div class="epms-card-header">
+            <h3>Strategic Plan Hierarchy</h3>
+            <span class="epms-muted" style="font-size:12px">Right-click any item for actions · Drag to reorder/reparent</span>
+        </div>
+        <div id="planTreeList" style="flex:1;min-height:460px"></div>
+        <div id="planTreeContextMenu"></div>
+    </section>
+
+    <!-- Right Panel: Dynamic Plan Details (DevExpress dxTabPanel) -->
+    <section class="epms-card epms-designer-pane" aria-label="Plan Element Details">
+        <div class="epms-card-header">
+            <h3 id="detailPanelHeading">Element Details</h3>
+            <span id="detailNodeBadge"></span>
+        </div>
+        <div id="planDetailTabs" style="flex:1"></div>
+    </section>
+</div>
+
+<!-- C. Bottom Panel – Synchronized Strategic Plan Gantt Chart -->
+<section class="epms-card epms-gantt-panel" id="ganttSection" aria-label="Strategic Plan Gantt Chart">
+    <div class="epms-card-header">
+        <div>
+            <h3 style="margin:0">Strategic Plan Timeline (Gantt)</h3>
+            <span class="epms-muted" style="font-size:12px">Synchronized with hierarchy selection · Validates date ranges immediately</span>
+        </div>
+        <div class="epms-toolbar" style="margin-bottom:0">
+            <div id="ganttScaleSelect"></div>
+            <div id="btnGanttToday"></div>
+            <div id="btnGanttCollapse"></div>
+        </div>
+    </div>
+    <div id="planGantt"></div>
+</section>
+
+@section Scripts {
+<script>
+    window.epmsPlanDesignerConfig = {
+        canEdit: @(canConfigure ? "true" : "false"),
+        initialCycleId: @(System.Text.Json.JsonSerializer.Serialize(Context.Request.Query["cycleId"].FirstOrDefault() ?? ""))
+    };
+</script>
+<script src="~/js/plan-designer.js"></script>
+}

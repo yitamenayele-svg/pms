@@ -1,0 +1,25 @@
+@{ ViewData["Title"] = "Two-factor verification"; Layout = "_Layout"; }
+
+<div class="login-wrap">
+    <div class="login-card">
+        <h1>Two-factor verification</h1>
+        <div class="muted">Enter the 6-digit code from your authenticator app.</div>
+        @if (ViewData["Error"] is string err)
+        {
+            <div class="login-error">@err</div>
+        }
+        <form method="post" action="/Account/VerifyCode">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="returnUrl" value="@ViewData["ReturnUrl"]" />
+            <div class="field">
+                <label for="code">Authenticator code</label>
+                <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" required placeholder="000000" />
+            </div>
+            <div class="field">
+                <button type="submit" class="dx-button dx-button-default dx-button-mode-contained" style="width:100%;height:42px;border-radius:8px;font-size:15px">
+                    <span class="dx-button-content"><span class="dx-button-text">Verify and sign in</span></span>
+                </button>
+            </div>
+        </form>
+    </div>
+</div>

@@ -1,0 +1,106 @@
+@{
+    ViewData["Title"] = "My Dashboard";
+    ViewData["PageTitle"] = "My Performance Dashboard";
+    ViewData["PageSub"] = "Personal Balanced Scorecard score gauge, open operational deliverables, dual-track performance contract summary, and growth check-ins.";
+    ViewData["ToolbarSlots"] = new[] { "qaActuals", "qaTasks", "qaScorecard", "qaInbox", "qaCheckIn" };
+    ViewData["Kpis"] = new (string, string, string, string, string)[]
+    {
+        ("kScore", "Latest Final Score", "kRating", "Awaiting finalized snapshot", "green"),
+        ("kTasks", "Open Tasks", "", "Assigned to you", ""),
+        ("kNotif", "Unread Notifications", "", "Approvals, evidence & SLAs", "amber"),
+        ("kCheckIns", "Recent 1:1 Check-Ins", "", "Continuous feedback log", "blue")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>My Achievement Gauge</h3></div>
+        <div style="display:flex;justify-content:center;padding:6px 0">
+            <div id="myScoreGauge"></div>
+        </div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>My Recent 1:1 Check-Ins</h3>
+            <a href="/Growth/CheckIns" style="font-size:12.5px;color:var(--epms-teal);font-weight:600;text-decoration:none">Check-Ins &rarr;</a>
+        </div>
+        <div id="checkInsGrid"></div>
+    </div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>My Operational Tasks</h3>
+            <a href="/Execution/Tasks" style="font-size:12.5px;color:var(--epms-teal);font-weight:600;text-decoration:none">Open Board &rarr;</a>
+        </div>
+        <div id="tasksGrid"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>My Scorecard History</h3></div>
+        <div id="grid"></div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    $.getJSON('/api/v1/dashboards/mine').done(function (d) {
+        $('#kScore').text(d.latestScore != null ? d.latestScore.toFixed(2) + '%' : '—');
+        $('#kRating').text(d.latestRating ? 'Rating ' + d.latestRating + ' of 5' : 'No finalized snapshot yet');
+        $('#kTasks').text(d.openTasks || 0);
+        $('#kNotif').text(d.unreadNotifications || 0);
+        window.epms.gauge('#myScoreGauge', d.latestScore, {
+            title: 'Latest Final Score',
+            subtitle: d.latestScore == null ? 'Not finalized yet' : d.latestScore.toFixed(1) + '%',
+            max: 120
+        });
+    }).fail(function () { window.epms.toast('Personal dashboard summary unavailable.', 'error'); });
+
+    $.getJSON('/api/v1/checkins/mine?page=1&pageSize=10').done(function (rows) {
+        var list = Array.isArray(rows) ? rows : [];
+        $('#kCheckIns').text(list.length);
+        $('#checkInsGrid').dxDataGrid({
+            dataSource: list, keyExpr: 'checkInId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 5 },
+            columns: [
+                { dataField: 'createdAtUtc', caption: 'Date', dataType: 'date', width: 105, sortOrder: 'desc' },
+                { dataField: 'accomplishments', caption: 'Accomplishments' },
+                { dataField: 'energyScore', caption: 'Energy', width: 80, alignment: 'right' }
+            ]
+        });
+    });
+
+    window.epms.grid('#tasksGrid', {
+        url: '/api/data/tasks', keyField: 'taskId', exportFileName: 'My_Tasks', pageSize: 8,
+        columns: [
+            { dataField: 'title', caption: 'Deliverable' },
+            { dataField: 'priority', caption: 'Priority', width: 95, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'status', caption: 'Status', width: 110, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 110 }
+        ]
+    });
+
+    window.epms.grid('#grid', {
+        url: '/api/data/snapshots', keyField: 'snapshotId', exportFileName: 'My_Scorecards', pageSize: 8,
+        columns: [
+            { dataField: 'snapshotVersion', caption: 'Ver', width: 65, alignment: 'right' },
+            { dataField: 'finalScore', caption: 'Score %', width: 110, alignment: 'right', cellTemplate: function (el, i) { el.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'finalRating', caption: 'Rating', width: 80, alignment: 'right' },
+            { dataField: 'completenessPct', caption: 'Complete %', width: 105, alignment: 'right' },
+            { dataField: 'finalizedAtUtc', caption: 'Finalized', dataType: 'date', width: 110, sortOrder: 'desc' }
+        ]
+    });
+
+    window.epms.bindButtons([
+        { id: 'qaActuals', text: 'Enter Actuals', icon: 'edit', href: '/Execution/Actuals', type: 'default' },
+        { id: 'qaTasks', text: 'Tasks Board', icon: 'tasklist', href: '/Execution/Tasks' },
+        { id: 'qaScorecard', text: 'Contract PDF', icon: 'card', href: '/Scoring/EmployeeScorecard' },
+        { id: 'qaInbox', text: 'Approvals', icon: 'inbox', href: '/Workflow/Inbox' },
+        { id: 'qaCheckIn', text: '1:1 Check-In', icon: 'comment', href: '/Growth/CheckIns', type: 'success' }
+    ]);
+})();
+</script>
+}

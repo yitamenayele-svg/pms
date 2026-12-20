@@ -1,0 +1,174 @@
+@{
+    ViewData["Title"] = "Calendars & Holidays";
+    ViewData["PageTitle"] = "Calendars, Holidays & Working Days";
+    ViewData["PageSub"] = "Maintain official public holidays, multi-currency FX conversion rates, and localized entity translations.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+    window.epms.crudGrid('#grid', {
+        url: '/api/data/holidays',
+        keyField: 'holidayId',
+        entityLabel: 'Holiday',
+        createEndpoint: '/api/v1/admin/calendars/holidays',
+        endpoint: '/api/v1/crud/EthiopianHoliday',
+        exportFileName: 'Holidays_Calendar',
+        displayName: function (r) { return r.nameEn; },
+        defaultData: { isRecurringAnnual: false },
+        fields: [
+            { name: 'nameEn', label: 'Holiday Name (EN)', required: true },
+            { name: 'nameAm', label: 'Holiday Name (AM)' },
+            { name: 'holidayDate', label: 'Holiday Date', type: 'date', required: true },
+            { name: 'isRecurringAnnual', label: 'Recurring Annually', type: 'checkbox' }
+        ]
+    });
+</script>
+
+<div class="epms-card" style="margin-top:16px">
+    <div class="epms-card-header">
+        <h3>Multi-Currency, FX Conversion &amp; Multilingual Translations (v4.0)</h3>
+    </div>
+    <div id="calV4Tabs"></div>
+</div>
+
+<script>
+(function () {
+    var curGrid, rateGrid, transGrid;
+    function loadCurrencies() {
+        $.getJSON('/api/v1/v4/currencies').done(function (d) { if (curGrid) curGrid.option('dataSource', d || []); });
+        $.getJSON('/api/v1/v4/exchange-rates').done(function (d) { if (rateGrid) rateGrid.option('dataSource', d || []); });
+    }
+    function loadTranslations() {
+        $.getJSON('/api/v1/v4/translations').done(function (d) { if (transGrid) transGrid.option('dataSource', d || []); });
+    }
+
+    window.epms.tabs('#calV4Tabs', [
+        {
+            title: 'Currencies & FX Converter', icon: 'money',
+            render: function (el) {
+                var convBar = $('<div class="epms-toolbar" style="margin-bottom:12px">').appendTo(el);
+                $('<div id="fxAmt">').appendTo(convBar);
+                $('<div id="fxFrom">').appendTo(convBar);
+                $('<div id="fxTo">').appendTo(convBar);
+                $('<div id="btnFxConvert">').appendTo(convBar);
+                $('<div id="btnNewCurrency">').appendTo(convBar);
+                $('<div id="btnNewFxRate">').appendTo(convBar);
+                $('<div id="fxOut" style="font-variant-numeric:tabular-nums;font-weight:600;margin-bottom:12px;color:var(--epms-teal)"></div>').appendTo(el);
+
+                var amtBox = $('#fxAmt').dxNumberBox({ value: 1000, width: 130, format: '#,##0.00', showSpinButtons: true }).dxNumberBox('instance');
+                var fromBox = $('#fxFrom').dxSelectBox({ items: ['USD', 'ETB', 'EUR'], value: 'USD', width: 105 }).dxSelectBox('instance');
+                var toBox = $('#fxTo').dxSelectBox({ items: ['ETB', 'USD', 'EUR'], value: 'ETB', width: 105 }).dxSelectBox('instance');
+
+                $('#btnFxConvert').dxButton({
+                    text: 'Convert FX', icon: 'refresh', type: 'default',
+                    onClick: function () {
+                        window.epms.postJson('/api/v1/v4/currencies/convert', {
+                            amount: amtBox.option('value') || 0,
+                            fromCurrency: fromBox.option('value'),
+                            toCurrency: toBox.option('value')
+                        }).done(function (r) {
+                            $('#fxOut').text(r.originalAmount.toLocaleString() + ' ' + r.fromCurrency + ' = ' + r.convertedAmount.toLocaleString() + ' ' + r.toCurrency + ' (Rate: ' + r.exchangeRateUsed + ')');
+                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                });
+
+                $('#btnNewCurrency').dxButton({
+                    text: 'New Currency', icon: 'add', type: 'success',
+                    onClick: function () {
+                        window.epms.openCrud({
+                            title: 'Register ISO 4217 Currency', url: '/api/v1/v4/currencies',
+                            fields: [
+                                { name: 'currencyCode', label: 'ISO Code (e.g. GBP)', required: true, maxLength: 3 },
+                                { name: 'currencyName', label: 'Currency Name', required: true },
+                                { name: 'symbol', label: 'Symbol' },
+                                { name: 'isBaseCurrency', label: 'Base Currency', type: 'checkbox' }
+                            ],
+                            onSaved: loadCurrencies
+                        });
+                    }
+                });
+                $('#btnNewFxRate').dxButton({
+                    text: 'New FX Rate', icon: 'plus',
+                    onClick: function () {
+                        window.epms.openCrud({
+                            title: 'Add Effective Exchange Rate', url: '/api/v1/v4/exchange-rates',
+                            data: { fromCurrency: 'USD', toCurrency: 'ETB', rate: 126.5, source: 'National Bank' },
+                            fields: [
+                                { name: 'fromCurrency', label: 'From ISO', required: true },
+                                { name: 'toCurrency', label: 'To ISO', required: true },
+                                { name: 'rate', label: 'Rate', type: 'number', required: true },
+                                { name: 'source', label: 'Source' }
+                            ],
+                            onSaved: loadCurrencies
+                        });
+                    }
+                });
+
+                var gridRow = $('<div style="display:grid;grid-template-columns:1fr 1.4fr;gap:14px">').appendTo(el);
+                curGrid = $('<div>').appendTo(gridRow).dxDataGrid({
+                    dataSource: [], keyExpr: 'currencyId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+                    columns: [
+                        { dataField: 'currencyCode', caption: 'ISO', width: 80 },
+                        { dataField: 'currencyName', caption: 'Name' },
+                        { dataField: 'isBaseCurrency', caption: 'Base', dataType: 'boolean', width: 75 }
+                    ]
+                }).dxDataGrid('instance');
+
+                rateGrid = $('<div>').appendTo(gridRow).dxDataGrid({
+                    dataSource: [], keyExpr: 'rateId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+                    columns: [
+                        { dataField: 'fromCurrency', caption: 'From', width: 80 },
+                        { dataField: 'toCurrency', caption: 'To', width: 80 },
+                        { dataField: 'rate', caption: 'Rate', width: 100, alignment: 'right' },
+                        { dataField: 'rateDate', caption: 'Effective Date', dataType: 'date', width: 120 },
+                        { dataField: 'source', caption: 'Source' }
+                    ]
+                }).dxDataGrid('instance');
+
+                loadCurrencies();
+            }
+        },
+        {
+            title: 'Multilingual Translations', icon: 'globe',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="btnAddTranslation">').appendTo(tb);
+                transGrid = $('<div>').appendTo(el).dxDataGrid({
+                    dataSource: [], keyExpr: 'translationId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 10 },
+                    columns: [
+                        { dataField: 'entityType', caption: 'Entity Type', width: 150 },
+                        { dataField: 'languageCode', caption: 'Lang', width: 85 },
+                        { dataField: 'fieldName', caption: 'Field', width: 140 },
+                        { dataField: 'translatedText', caption: 'Translated Text' }
+                    ]
+                }).dxDataGrid('instance');
+
+                $('#btnAddTranslation').dxButton({
+                    text: 'Upsert Translation', icon: 'add', type: 'success',
+                    onClick: function () {
+                        window.epms.openCrud({
+                            title: 'Upsert Entity Translation', url: '/api/v1/v4/translations',
+                            data: { entityType: 'KPI', languageCode: 'am', fieldName: 'Name', entityId: '00000000-0000-0000-0000-000000000000' },
+                            fields: [
+                                { name: 'entityType', label: 'Entity Type', type: 'select', required: true, items: ['KPI', 'StrategicObjective', 'Perspective', 'OrganizationalUnit'].map(function (t) { return { id: t, text: t }; }) },
+                                { name: 'languageCode', label: 'Language', type: 'select', required: true, items: ['en', 'am', 'ar'].map(function (l) { return { id: l, text: l }; }) },
+                                { name: 'fieldName', label: 'Field Name', required: true },
+                                { name: 'translatedText', label: 'Translated Text', type: 'textarea', required: true, colSpan: 2 }
+                            ],
+                            onSaved: loadTranslations
+                        });
+                    }
+                });
+                loadTranslations();
+            }
+        }
+    ]);
+})();
+</script>
+}

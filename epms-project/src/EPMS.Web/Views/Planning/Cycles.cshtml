@@ -1,0 +1,318 @@
+@{
+    ViewData["Title"] = "Strategic Cycles, Hierarchical Plans & Cloning";
+    ViewData["PageTitle"] = "Strategic Cycles, Plans & Periods";
+    ViewData["PageSub"] = "Manage enterprise and subordinate planning cycles, govern fiscal periods, and selectively clone plans or scorecards into new cycles without duplicating historical actuals.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Plans</div><div class="value" id="kPlans">—</div><div class="delta">Hierarchy nodes</div></div>
+    <div class="kpi-card green"><div class="label">Active Plans</div><div class="value" id="kActive">—</div><div class="delta">Open for reporting</div></div>
+    <div class="kpi-card amber"><div class="label">Draft / Review</div><div class="value" id="kDraft">—</div><div class="delta">Pending activation</div></div>
+    <div class="kpi-card blue"><div class="label">Subordinate / Cloned</div><div class="value" id="kChild">—</div><div class="delta">Cascaded child plans</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="tbCycles"></div>
+    </div>
+    <div id="planTree"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Fiscal Periods — <span id="periodCycleLabel">Select a plan above</span></h3>
+        <div id="btnLockPeriod"></div>
+    </div>
+    <div id="periodGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+    var allPlanNodes = [], selectedPlan = null, selectedPeriod = null, planTreeInst = null, periodGridInst = null;
+
+    function updatePlanKpis(nodes) {
+        var list = nodes || [];
+        $('#kPlans').text(list.length);
+        $('#kActive').text(list.filter(function (n) { return n.status === 'ACTIVE'; }).length);
+        $('#kDraft').text(list.filter(function (n) { return n.status === 'DRAFT' || n.status === 'SUBMITTED'; }).length);
+        $('#kChild').text(list.filter(function (n) { return !!n.parentId; }).length);
+    }
+
+    function loadPlanTree() {
+        $.getJSON('/api/v1/plans/tree').done(function (d) {
+            var nodes = d.nodes || [];
+            allPlanNodes = nodes;
+            updatePlanKpis(nodes);
+            if (!planTreeInst) {
+                planTreeInst = window.epms.tree('#planTree', {
+                    data: nodes,
+                    keyExpr: 'id',
+                    parentIdExpr: 'parentId',
+                    exportFileName: 'Strategic_Plans_Hierarchy',
+                    columns: [
+                        { dataField: 'planCode', caption: 'Plan Code', width: 140 },
+                        { dataField: 'fiscalYearLabel', caption: 'Label / FY', width: 140 },
+                        { dataField: 'planType', caption: 'Plan Type', width: 165, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
+                        { dataField: 'ownerUnitName', caption: 'Owner Unit', width: 200 },
+                        { dataField: 'status', caption: 'Status', width: 115, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
+                        { dataField: 'perspectivesCount', caption: 'Persp.', width: 85, alignment: 'right' },
+                        { dataField: 'objectivesCount', caption: 'Obj.', width: 80, alignment: 'right' },
+                        { dataField: 'kpisCount', caption: 'KPIs', width: 80, alignment: 'right' },
+                        { dataField: 'startDateUtc', caption: 'Start', dataType: 'date', width: 110 },
+                        { dataField: 'endDateUtc', caption: 'End', dataType: 'date', width: 110 }
+                    ],
+                    onSelectionChanged: function (e) {
+                        var rows = e.selectedRowsData || [];
+                        selectedPlan = rows.length ? rows[0] : null;
+                        if (selectedPlan) loadPeriods(selectedPlan);
+                    },
+                    onRowDblClick: function (e) { if (e.data) openEditCycle(e.data); }
+                });
+            } else {
+                planTreeInst.option('dataSource', nodes);
+            }
+            if (!selectedPlan && nodes.length) loadPeriods(nodes[0]);
+        }).fail(function (xhr) { window.epms.toast('Failed to load plans: ' + window.epms.apiError(xhr), 'error'); });
+    }
+
+    function loadPeriods(plan) {
+        selectedPlan = plan;
+        selectedPeriod = null;
+        $('#periodCycleLabel').text(plan.fiscalYearLabel + ' (' + (plan.planCode || '') + ')');
+        $.getJSON('/api/v1/cycles/' + plan.id + '/periods').done(function (rows) {
+            if (!periodGridInst) {
+                periodGridInst = window.epms.grid('#periodGrid', {
+                    data: rows,
+                    keyField: 'periodId',
+                    exportFileName: 'Cycle_Fiscal_Periods',
+                    pageSize: 25,
+                    columns: [
+                        { dataField: 'sequenceNo', caption: '#', width: 65, alignment: 'right' },
+                        { dataField: 'periodCode', caption: 'Code', width: 95 },
+                        { dataField: 'periodType', caption: 'Type', width: 130 },
+                        { dataField: 'labelEn', caption: 'Period Label' },
+                        { dataField: 'startDateUtc', caption: 'Start', dataType: 'date', width: 115 },
+                        { dataField: 'endDateUtc', caption: 'End', dataType: 'date', width: 115 },
+                        { dataField: 'isLocked', caption: 'Locked', width: 95, cellTemplate: function (el, info) { el.html(info.value ? '<span class="badge red">LOCKED</span>' : '<span class="badge green">OPEN</span>'); } }
+                    ],
+                    onSelectionChanged: function (e) { selectedPeriod = (e.selectedRowsData || [])[0] || null; }
+                });
+            } else {
+                periodGridInst.option('dataSource', rows);
+            }
+        });
+    }
+
+    function cycleFields(units, cycles) {
+        return [
+            { name: 'fiscalYearLabel', label: 'Plan / Fiscal Year Label', required: true, maxLength: 40 },
+            { name: 'planCode', label: 'Plan Code', maxLength: 40 },
+            { name: 'planType', label: 'Plan Type', type: 'select', required: true, items: ['STRATEGIC_PLAN', 'ANNUAL_PLAN', 'SUBORDINATE_PLAN', 'DEPARTMENT_PLAN'].map(function (x) { return { id: x, text: x }; }) },
+            { name: 'calendarType', label: 'Calendar', type: 'select', items: [{ id: 'GC', text: 'Gregorian (GC)' }, { id: 'ET', text: 'Ethiopian (ET)' }] },
+            { name: 'parentCycleId', label: 'Parent Plan (optional)', type: 'select', items: (cycles || []).map(function (c) { return { id: c.id, text: c.label }; }) },
+            { name: 'ownerUnitId', label: 'Owner Unit', type: 'select', items: (units || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
+            { name: 'startDateUtc', label: 'Start Date', type: 'date', required: true },
+            { name: 'endDateUtc', label: 'End Date', type: 'date', required: true },
+            { name: 'capPolicyDefaultPct', label: 'Default Cap %', type: 'number', min: 100, max: 300 },
+            { name: 'pipTriggerThresholdPct', label: 'PIP Trigger %', type: 'number', min: 0, max: 100 },
+            { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 }
+        ];
+    }
+
+    function openEditCycle(plan) {
+        $.when(window.epms.lookupItems('units'), window.epms.lookupItems('cycles')).done(function (uRes, cRes) {
+            var units = uRes[0] || [], cycles = (cRes[0] || []).filter(function (c) { return c.id !== plan.id; });
+            window.epms.openCrud({
+                title: 'Edit Plan — ' + plan.fiscalYearLabel,
+                url: '/api/v1/cycles/' + plan.id,
+                method: 'PUT',
+                data: {
+                    fiscalYearLabel: plan.fiscalYearLabel, planCode: plan.planCode, planType: plan.planType || 'STRATEGIC_PLAN',
+                    calendarType: plan.calendarType || 'GC', parentCycleId: plan.parentId || null, ownerUnitId: plan.ownerUnitId || null,
+                    startDateUtc: plan.startDateUtc, endDateUtc: plan.endDateUtc, capPolicyDefaultPct: 120, pipTriggerThresholdPct: 70
+                },
+                fields: cycleFields(units, cycles),
+                validate: function (d) {
+                    if (d.startDateUtc && d.endDateUtc && new Date(d.endDateUtc) <= new Date(d.startDateUtc)) {
+                        return 'End date must be strictly after Start date.';
+                    }
+                    return null;
+                },
+                onSaved: loadPlanTree
+            });
+        });
+    }
+
+    function openCloneWizard(sourcePlan) {
+        $.when(
+            window.epms.lookupItems('units'),
+            $.getJSON('/api/v1/perspectives?cycleId=' + sourcePlan.id),
+            $.getJSON('/api/v1/objectives?cycleId=' + sourcePlan.id + '&pageSize=200'),
+            $.getJSON('/api/v1/kpis?cycleId=' + sourcePlan.id + '&pageSize=300')
+        ).done(function (uRes, pRes, oRes, kRes) {
+            var units = uRes[0] || [];
+            var persps = pRes[0] || [];
+            var objs = (oRes[0] && oRes[0].items) ? oRes[0].items : (oRes[0] || []);
+            var kpis = (kRes[0] && kRes[0].items) ? kRes[0].items : (kRes[0] || []);
+
+            var formState = {
+                sourceCycleId: sourcePlan.id,
+                cloneMode: 'SELECTIVE',
+                newPlanLabel: sourcePlan.fiscalYearLabel + '-CLONE',
+                planType: 'SUBORDINATE_PLAN',
+                parentCycleId: sourcePlan.id,
+                targetOwnerUnitId: sourcePlan.ownerUnitId || null,
+                targetAdjustmentPct: 0,
+                preserveWeights: true,
+                copyCascadingLinks: true,
+                resetApprovalsToDraft: true,
+                perspectiveIds: persps.map(function (p) { return p.perspectiveId; }),
+                objectiveIds: objs.map(function (o) { return o.objectiveId; }),
+                kpiIds: kpis.map(function (k) { return k.kpiId; })
+            };
+
+            var popup = $('<div>').appendTo(document.body).dxPopup({
+                title: 'Strategic Plan Clone Wizard — Source: ' + sourcePlan.fiscalYearLabel,
+                width: Math.min(860, window.innerWidth - 24),
+                height: 'auto',
+                maxHeight: '92vh',
+                showTitle: true, dragEnabled: true, closeOnOutsideClick: false,
+                onHidden: function () { popup.remove(); },
+                contentTemplate: function (el) {
+                    $('<div class="epms-callout" style="margin-bottom:12px">')
+                        .text('Choose Full Plan Cloning, Subordinate Cascading Child Plan creation, or Selective Perspective / Objective / KPI cloning. Measurement definitions and target adjustments are preserved while historical actuals, snapshots, and evidence remain strictly excluded.')
+                        .appendTo(el);
+
+                    var previewStrip = $('<div id="clonePreviewStrip" class="epms-callout amber" style="margin-bottom:12px">').appendTo(el);
+                    function refreshClonePreview() {
+                        var pCount = formState.cloneMode === 'FULL' ? persps.length : (formState.perspectiveIds || []).length;
+                        var oCount = formState.cloneMode === 'FULL' ? objs.length : (formState.objectiveIds || []).length;
+                        var kCount = formState.cloneMode === 'FULL' ? kpis.length : (formState.kpiIds || []).length;
+                        var adj = Number(formState.targetAdjustmentPct || 0);
+                        previewStrip.html('<b>Clone Preview:</b> Mode <code>' + window.epms.esc(formState.cloneMode) + '</code> &middot; '
+                            + pCount + ' Perspectives &middot; ' + oCount + ' Objectives &middot; ' + kCount + ' KPIs &middot; Target Adjustment: <b>'
+                            + (adj >= 0 ? '+' : '') + adj + '%</b> &middot; Clean baseline (0 historical actuals copied)');
+                    }
+
+                    var formInst = $('<div>').appendTo(el).dxForm({
+                        formData: formState,
+                        colCountByScreen: { xs: 1, md: 2 },
+                        showColonAfterLabel: false,
+                        onFieldDataChanged: function () { refreshClonePreview(); },
+                        items: [
+                            { dataField: 'cloneMode', label: { text: 'Clone Mode' }, editorType: 'dxSelectBox', editorOptions: { items: ['FULL', 'SELECTIVE', 'SUBORDINATE_CHILD'], value: formState.cloneMode } },
+                            { dataField: 'planType', label: { text: 'Target Plan Type' }, editorType: 'dxSelectBox', editorOptions: { items: ['STRATEGIC_PLAN', 'ANNUAL_PLAN', 'SUBORDINATE_PLAN', 'DEPARTMENT_PLAN'] } },
+                            { dataField: 'newPlanLabel', label: { text: 'New Plan Label' }, isRequired: true },
+                            { dataField: 'targetOwnerUnitId', label: { text: 'Target Owner Unit' }, editorType: 'dxSelectBox', editorOptions: { items: units, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, showClearButton: true } },
+                            { dataField: 'targetAdjustmentPct', label: { text: 'Target Adjustment (%)' }, editorType: 'dxNumberBox', editorOptions: { min: -99, max: 500, showSpinButtons: true } },
+                            { dataField: 'preserveWeights', label: { text: 'Preserve Source Weights' }, editorType: 'dxCheckBox' },
+                            { dataField: 'copyCascadingLinks', label: { text: 'Copy Internal Cascade Links' }, editorType: 'dxCheckBox' },
+                            { dataField: 'resetApprovalsToDraft', label: { text: 'Reset Cloned Items to DRAFT' }, editorType: 'dxCheckBox' },
+                            { dataField: 'perspectiveIds', colSpan: 2, label: { text: 'Perspectives to Clone' }, editorType: 'dxTagBox', editorOptions: { items: persps, displayExpr: 'nameEn', valueExpr: 'perspectiveId', showSelectionControls: true, searchEnabled: true } },
+                            { dataField: 'objectiveIds', colSpan: 2, label: { text: 'Objectives to Clone' }, editorType: 'dxTagBox', editorOptions: { items: objs, displayExpr: 'titleEn', valueExpr: 'objectiveId', showSelectionControls: true, searchEnabled: true } },
+                            { dataField: 'kpiIds', colSpan: 2, label: { text: 'KPIs to Clone' }, editorType: 'dxTagBox', editorOptions: { items: kpis, displayExpr: 'nameEn', valueExpr: 'kpiId', showSelectionControls: true, searchEnabled: true } }
+                        ]
+                    }).dxForm('instance');
+                    refreshClonePreview();
+
+                    var actions = $('<div class="epms-form-actions">').appendTo(el);
+                    $('<div>').appendTo(actions).dxButton({
+                        text: 'Execute Clone', icon: 'copy', type: 'success',
+                        onClick: function () {
+                            if (!formInst.validate().isValid || !formState.newPlanLabel || !formState.newPlanLabel.trim()) {
+                                window.epms.toast('Enter a unique New Plan Label.', 'warning');
+                                return;
+                            }
+                            var lbl = formState.newPlanLabel.trim();
+                            var dup = allPlanNodes.some(function (n) { return String(n.fiscalYearLabel || '').toLowerCase() === lbl.toLowerCase(); });
+                            if (dup) {
+                                window.epms.toast('A planning cycle with label "' + lbl + '" already exists. Choose a unique label.', 'warning');
+                                return;
+                            }
+                            if (formState.cloneMode === 'SELECTIVE' && !(formState.perspectiveIds || []).length && !(formState.objectiveIds || []).length && !(formState.kpiIds || []).length) {
+                                window.epms.toast('Selective cloning requires at least one Perspective, Objective, or KPI selected.', 'warning');
+                                return;
+                            }
+                            var adj = Number(formState.targetAdjustmentPct || 0);
+                            if (adj < -99 || adj > 500) {
+                                window.epms.toast('Target adjustment must remain between -99% and +500%.', 'warning');
+                                return;
+                            }
+                            var payload = Object.assign({}, formState);
+                            payload.newPlanLabel = lbl;
+                            if (payload.cloneMode === 'FULL') payload.parentCycleId = null;
+                            window.epms.postJson('/api/v1/plans/clone', payload)
+                                .done(function (res) {
+                                    window.epms.toast('Cloned ' + res.perspectivesCloned + ' perspectives, ' + res.objectivesCloned + ' objectives, ' + res.kpisCloned + ' KPIs.');
+                                    popup.dxPopup('hide');
+                                    loadPlanTree();
+                                })
+                                .fail(function (xhr) { window.epms.toast('Clone failed: ' + window.epms.apiError(xhr), 'error'); });
+                        }
+                    });
+                    $('<div>').appendTo(actions).dxButton({ text: 'Cancel', icon: 'close', onClick: function () { popup.dxPopup('hide'); } });
+                }
+            }).dxPopup('instance');
+            popup.show();
+        });
+    }
+
+    window.epms.toolbar('#tbCycles', [
+        { text: 'New Plan', icon: 'add', type: 'success', onClick: function () {
+            $.when(window.epms.lookupItems('units'), window.epms.lookupItems('cycles')).done(function (uRes, cRes) {
+                window.epms.openCrud({
+                    title: 'New Strategic / Annual Plan', url: '/api/v1/cycles',
+                    data: { calendarType: 'GC', planType: 'STRATEGIC_PLAN', capPolicyDefaultPct: 120, pipTriggerThresholdPct: 70 },
+                    fields: cycleFields(uRes[0] || [], cRes[0] || []),
+                    validate: function (d) {
+                        if (d.startDateUtc && d.endDateUtc && new Date(d.endDateUtc) <= new Date(d.startDateUtc)) {
+                            return 'End date must be strictly after Start date.';
+                        }
+                        return null;
+                    },
+                    onSaved: loadPlanTree
+                });
+            });
+        } },
+        { text: 'Edit Selected', icon: 'edit', onClick: function () {
+            if (!selectedPlan) { window.epms.toast('Select a plan row first.', 'warning'); return; }
+            openEditCycle(selectedPlan);
+        } },
+        { text: 'Clone / Selective Copy', icon: 'copy', type: 'default', onClick: function () {
+            if (!selectedPlan) { window.epms.toast('Select a source plan row first.', 'warning'); return; }
+            openCloneWizard(selectedPlan);
+        } },
+        { text: 'Activate / Advance', icon: 'check', onClick: function () {
+            if (!selectedPlan) { window.epms.toast('Select a plan first.', 'warning'); return; }
+            var action = selectedPlan.status === 'DRAFT' ? 'SUBMIT' : selectedPlan.status === 'SUBMITTED' ? 'APPROVE' : 'ACTIVATE';
+            window.epms.postJson('/api/v1/cycles/' + selectedPlan.id + '/transition', { action: action })
+                .done(function () { window.epms.toast('Plan transitioned (' + action + ').'); loadPlanTree(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Delete Draft', icon: 'trash', type: 'danger', onClick: function () {
+            if (!selectedPlan) { window.epms.toast('Select a plan first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Plan', 'Delete plan "' + selectedPlan.fiscalYearLabel + '"? Only non-active plans without actuals or snapshots can be deleted.', function () {
+                window.epms.deleteJson('/api/v1/cycles/' + selectedPlan.id)
+                    .done(function () { window.epms.toast('Plan deleted.'); selectedPlan = null; loadPlanTree(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        } }
+    ]);
+
+    $('#btnLockPeriod').dxButton({
+        text: 'Lock Selected Period', icon: 'lock',
+        onClick: function () {
+            if (!selectedPlan || !selectedPeriod) { window.epms.toast('Select a period row first.', 'warning'); return; }
+            window.epms.confirmAction('Lock Period', 'Lock fiscal period ' + selectedPeriod.periodCode + '?', function () {
+                window.epms.postJson('/api/v1/cycles/' + selectedPlan.id + '/periods/' + selectedPeriod.periodId + '/lock', {})
+                    .done(function () { window.epms.toast('Period locked.'); loadPeriods(selectedPlan); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    loadPlanTree();
+</script>
+}

@@ -1,0 +1,33 @@
+@{
+    ViewData["Title"] = "Help & Operator Guide";
+    ViewData["PageTitle"] = "Help, Shortcuts & Platform Reference";
+    ViewData["PageSub"] = "Keyboard navigation shortcuts and operational scoring reference for EPMS Strategic Balanced Scorecard.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Keyboard Shortcuts</h3></div>
+    <div class="epms-table-wrap">
+        <table class="epms-table">
+            <thead>
+                <tr><th>Shortcut</th><th>Action</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><code>Ctrl + K</code> / <code>Cmd + K</code></td><td>Focus the global enterprise search bar (Employees, Units, Objectives, KPIs) with arrow-key navigation</td></tr>
+                <tr><td><code>Enter</code> (on highlighted result or grid row)</td><td>Navigate directly to the highlighted search result or open detail view when supported</td></tr>
+                <tr><td><code>Esc</code></td><td>Dismiss active search suggestions or popup dialog without saving</td></tr>
+                <tr><td><code>Page Up / Page Down</code></td><td>Navigate server-paged DevExtreme data grids</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Balanced Scorecard Methodology &amp; Guardrails</h3></div>
+    <p>The Enterprise Performance Management System implements multi-level strategic cascading across Organizational Perspectives (Financial, Customer, Internal Process, Learning &amp; Growth), weighted strategic objectives, governed KPI formula versions, SHA-256 hashed evidence custody, bottom-up departmental consolidation, calibration moderation, and Performance Improvement Plans.</p>
+    <div class="epms-callout">
+        <b>Scoring Integrity:</b> Unreported KPIs remain explicitly marked <code>NOT_REPORTED</code> and are never silently zero-filled. Provisional scores, conservative floor scores, and completeness percentages are presented side-by-side to enforce finalization gates.
+    </div>
+    <p style="margin-bottom:0;color:var(--epms-muted);font-size:13px"><b>Platform Stack:</b> ASP.NET Core 11 MVC &middot; DevExpress 26.1.6 (DevExtreme &amp; XtraReports) &middot; Entity Framework Core 11 &middot; SQL Server &middot; Quartz.NET Background Scheduler.</p>
+</div>

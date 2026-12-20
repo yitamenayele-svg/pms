@@ -1,0 +1,272 @@
+@{
+    ViewData["Title"] = "Metric Governance — Definitions, Scenarios & Forecasts";
+    ViewData["PageTitle"] = "Metric Governance";
+    ViewData["PageSub"] = "Governed metric definitions (business definition, source, refresh SLA, certification), target scenarios, statistical forecasts, peer benchmarks, and validation rules.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar"><div id="fKpi"></div></div>
+    <div id="metricTabs"></div>
+</div>
+
+@section Scripts {
+<script>
+    var formInstance = null;
+    window.epms.lookupSelectBox('#fKpi', 'kpis', { placeholder: 'Select KPI', width: 380, onValueChanged: function (e) { if (e.value) loadKpi(e.value); } });
+
+    window.epms.tabs('#metricTabs', [
+        { title: 'Metric Definition', icon: 'form', render: function (el) {
+            var tb = $('<div class="epms-toolbar">').appendTo(el);
+            tb.append($('<div id="btnDefSave">'));
+            tb.append($('<div id="btnDefCert">'));
+            el.append($('<div id="defForm">'));
+            $('#btnDefSave').dxButton({ text: 'Save definition', icon: 'save', type: 'success', onClick: function () {
+                var kpiId = selKpi(); if (!kpiId) { window.epms.toast('Select a KPI first.', 'warning'); return; }
+                if (formInstance && !formInstance.validate().isValid) return;
+                window.epms.putJson('/api/v1/kpis/' + kpiId + '/metric-definition', formInstance.option('formData'))
+                    .done(function () { window.epms.toast('Metric definition saved.'); loadKpi(kpiId); })
+                    .fail(function (x) { window.epms.toast('Save failed: ' + ((x.responseJSON && x.responseJSON.error) || x.statusText), 'error'); });
+            } });
+            $('#btnDefCert').dxButton({ text: 'Certify', icon: 'shield', onClick: function () {
+                var kpiId = selKpi(); if (!kpiId) { window.epms.toast('Select a KPI first.', 'warning'); return; }
+                window.epms.postJson('/api/v1/kpis/' + kpiId + '/metric-definition/certify', {})
+                    .done(function () { window.epms.toast('Metric definition certified.'); loadKpi(kpiId); })
+                    .fail(function () { window.epms.toast('Certify failed (save a definition first).', 'error'); });
+            } });
+        } },
+        { title: 'Forecasts & Scenarios', icon: 'trendup', render: function (el) {
+            var tb = $('<div class="epms-toolbar">').appendTo(el);
+            tb.append($('<div id="fMethod">'));
+            tb.append($('<div id="btnForecast">'));
+            tb.append($('<div id="btnScenario">'));
+            tb.append($('<div id="btnApprove">'));
+            el.append($('<h3 style="margin-top:0">Forecasts</h3><div id="fcGrid"></div>'));
+            el.append($('<h3>Target scenarios</h3><div id="scGrid"></div>'));
+            $('#fMethod').dxSelectBox({
+                items: [{ id: 'LINEAR_TREND', text: 'Linear trend' }, { id: 'NAIVE_LAST', text: 'Naive (last value)' }, { id: 'MOVING_AVERAGE', text: 'Moving average (3)' }],
+                displayExpr: 'text', valueExpr: 'id', value: 'LINEAR_TREND', width: 220, elementAttr: { 'aria-label': 'Forecast method' }
+            });
+            $('#btnForecast').dxButton({ text: 'Run forecast', icon: 'trendup', type: 'success', onClick: function () {
+                var kpiId = selKpi(); if (!kpiId) { window.epms.toast('Select a KPI first.', 'warning'); return; }
+                window.epms.postJson('/api/v1/kpis/' + kpiId + '/forecast', { method: $('#fMethod').dxSelectBox('instance').option('value') })
+                    .done(function (f) { window.epms.toast('Forecast ' + f.forecastValue + ' via ' + f.method + ' (backtest err ' + (f.backtestErrorPct ?? '—') + '%)'); loadKpi(kpiId); })
+                    .fail(function (x) { window.epms.toast('Forecast failed: ' + ((x.responseJSON && x.responseJSON.error) || x.statusText), 'error'); });
+            } });
+            $('#btnScenario').dxButton({ text: 'New scenario', icon: 'add', onClick: function () {
+                var kpiId = selKpi(); if (!kpiId) { window.epms.toast('Select a KPI first.', 'warning'); return; }
+                window.epms.openCrud({ title: 'New target scenario', url: '/api/v1/kpis/' + kpiId + '/scenarios',
+                    fields: [ { name: 'scenarioType', label: 'Type', type: 'select', required: true, items: ['TARGET','STRETCH','COMMITMENT','BASELINE'].map(function (s) { return { id: s, text: s }; }) },
+                              { name: 'targetValue', label: 'Target value', type: 'number', required: true },
+                              { name: 'confidencePct', label: 'Confidence %', type: 'number', min: 0, max: 100 }, { name: 'assumption', label: 'Assumption' } ],
+                    onSaved: function () { loadKpi(kpiId); } });
+            } });
+            $('#btnApprove').dxButton({ text: 'Approve selected scenario', icon: 'check', onClick: function () {
+                var kpiId = selKpi(); if (!kpiId) return;
+                var g = $('#scGrid').dxDataGrid('instance'); var sel = g ? g.getSelectedRowsData() : [];
+                if (!sel.length) { window.epms.toast('Select a scenario row first.', 'warning'); return; }
+                window.epms.postJson('/api/v1/scenarios/' + sel[0].scenarioId + '/approve', {})
+                    .done(function () { window.epms.toast('Scenario approved.'); loadKpi(kpiId); })
+                    .fail(function () { window.epms.toast('Approve failed.', 'error'); });
+            } });
+        } },
+        { title: 'Data Quality', icon: 'shield', render: function (el) {
+            el.append($('<div style="color:var(--epms-muted);font-size:12.5px;margin-bottom:8px">').text('Latest JOB-04 rule results for the selected KPI (DQ01 zero target · DQ02 weight sum · DQ03 stale · DQ04 duplicate source · DQ05 above cap).'));
+            el.append($('<div id="dqGrid">'));
+        } },
+        { title: 'Peer Benchmarking (v4)', icon: 'chart', render: function (el) {
+            var tb = $('<div class="epms-toolbar">').appendTo(el);
+            $('<div id="bmPeerGroup">').appendTo(tb);
+            $('<div id="btnNewPeerGroup">').appendTo(tb);
+            $('<div id="btnNewBenchmark">').appendTo(tb);
+            $('<div id="bmChart" style="height:260px;margin-bottom:14px">').appendTo(el);
+            $('<div id="bmGrid">').appendTo(el);
+
+            var pgBox = $('#bmPeerGroup').dxSelectBox({
+                dataSource: [], valueExpr: 'peerGroupId', displayExpr: 'peerGroupName', width: 240, placeholder: 'All Peer Units', showClearButton: true,
+                onValueChanged: function (e) { loadBenchmarkCompare(e.value); }
+            }).dxSelectBox('instance');
+
+            function loadPeerGroups() {
+                $.getJSON('/api/v1/v4/peer-groups').done(function (d) { pgBox.option('dataSource', d || []); });
+            }
+            function loadBenchmarkCompare(pgId) {
+                var u = '/api/v1/v4/benchmarks/compare' + (pgId ? '?peerGroupId=' + pgId : '');
+                $.getJSON(u).done(function (d) {
+                    var rows = (d && d.rows) || [];
+                    window.epms.chart('#bmChart', {
+                        dataSource: rows,
+                        commonSeriesSettings: { argumentField: 'orgUnitName', type: 'bar' },
+                        series: [
+                            { valueField: 'unitScore', name: 'Unit Score', color: '#16a34a' },
+                            { valueField: 'benchmarkTarget', name: 'Benchmark Target', type: 'spline', color: '#e8a33d' }
+                        ],
+                        title: 'Peer Group Performance vs. Benchmark'
+                    });
+                    $('#bmGrid').dxDataGrid({
+                        dataSource: rows, showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 },
+                        columns: [
+                            { dataField: 'orgUnitName', caption: 'Org Unit' },
+                            { dataField: 'unitScore', caption: 'Unit Score', width: 120, alignment: 'right' },
+                            { dataField: 'benchmarkTarget', caption: 'Benchmark', width: 120, alignment: 'right' },
+                            { dataField: 'variance', caption: 'Variance', width: 110, alignment: 'right' },
+                            { dataField: 'ragStatus', caption: 'RAG', width: 100 }
+                        ]
+                    });
+                });
+            }
+
+            $('#btnNewPeerGroup').dxButton({
+                text: 'New Peer Group', icon: 'add', type: 'success',
+                onClick: function () {
+                    window.epms.openCrud({
+                        title: 'New Peer Group', url: '/api/v1/v4/peer-groups',
+                        fields: [{ name: 'peerGroupCode', label: 'Code', required: true }, { name: 'peerGroupName', label: 'Name', required: true }, { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 }],
+                        onSaved: loadPeerGroups
+                    });
+                }
+            });
+            $('#btnNewBenchmark').dxButton({
+                text: 'Add Benchmark', icon: 'plus',
+                onClick: function () {
+                    $.when(window.epms.lookupItems('kpis'), window.epms.lookupItems('periods'), window.epms.lookupItems('peergroups')).done(function (kRes, pRes, gRes) {
+                        window.epms.openCrud({
+                            title: 'Add KPI Benchmark', url: '/api/v1/v4/benchmarks',
+                            data: { source: 'Internal', comparisonType: 'Absolute', benchmarkValue: 85 },
+                            fields: [
+                                { name: 'kpiId', label: 'KPI', type: 'select', required: true, items: (kRes[0] || []).map(function (k) { return { id: k.id, text: k.code + ' — ' + k.label }; }) },
+                                { name: 'periodId', label: 'Fiscal Period', type: 'select', required: true, items: (pRes[0] || []).map(function (p) { return { id: p.id, text: p.label }; }) },
+                                { name: 'peerGroupId', label: 'Peer Group', type: 'select', items: (gRes[0] || []).map(function (g) { return { id: g.id, text: g.label }; }) },
+                                { name: 'benchmarkValue', label: 'Benchmark Value', type: 'number', required: true },
+                                { name: 'source', label: 'Source', type: 'select', items: ['Internal', 'Industry', 'External'].map(function (s) { return { id: s, text: s }; }) }
+                            ],
+                            onSaved: function () { loadBenchmarkCompare(pgBox.option('value')); }
+                        });
+                    });
+                }
+            });
+            loadPeerGroups(); loadBenchmarkCompare(null);
+        } },
+        { title: 'Validation Engine (v4)', icon: 'check', render: function (el) {
+            var tb = $('<div class="epms-toolbar">').appendTo(el);
+            $('<div id="dqV4Period">').appendTo(tb);
+            $('<div id="btnRunDqV4">').appendTo(tb);
+            $('<div id="btnNewValRule">').appendTo(tb);
+            $('<div id="btnResolveDq">').appendTo(tb);
+            $('<div id="btnIgnoreDq">').appendTo(tb);
+            el.append($('<h4 style="margin:8px 0">Validation Results Queue</h4>'));
+            $('<div id="valResultsGrid">').appendTo(el);
+            el.append($('<h4 style="margin:12px 0 8px">Configured Validation Rules</h4>'));
+            $('<div id="valRulesGrid">').appendTo(el);
+
+            var pBox = $('#dqV4Period').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 220, placeholder: 'Select Period' }).dxSelectBox('instance');
+            window.epms.lookupItems('periods').done(function (ps) { pBox.option({ dataSource: ps || [], value: ps && ps.length ? ps[0].id : null }); });
+
+            var vrGrid = $('#valResultsGrid').dxDataGrid({
+                dataSource: [], keyExpr: 'validationResultId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 8 },
+                selection: { mode: 'single' },
+                columns: [
+                    { dataField: 'severity', caption: 'Severity', width: 100 },
+                    { dataField: 'errorDescription', caption: 'Error Description' },
+                    { dataField: 'resolutionStatus', caption: 'Status', width: 110 },
+                    { dataField: 'createdAtUtc', caption: 'Detected', dataType: 'datetime', width: 170 }
+                ]
+            }).dxDataGrid('instance');
+
+            var rlGrid = $('#valRulesGrid').dxDataGrid({
+                dataSource: [], keyExpr: 'validationRuleId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+                columns: [
+                    { dataField: 'ruleCode', caption: 'Code', width: 140 },
+                    { dataField: 'ruleType', caption: 'Type', width: 140 },
+                    { dataField: 'expression', caption: 'Expression' },
+                    { dataField: 'severity', caption: 'Severity', width: 100 }
+                ]
+            }).dxDataGrid('instance');
+
+            function reloadDqV4() {
+                $.getJSON('/api/v1/v4/validation-results').done(function (d) { vrGrid.option('dataSource', d || []); });
+                $.getJSON('/api/v1/v4/validation-rules').done(function (d) { rlGrid.option('dataSource', d || []); });
+            }
+
+            $('#btnRunDqV4').dxButton({
+                text: 'Validate Period', icon: 'runner', type: 'default',
+                onClick: function () {
+                    var pid = pBox.option('value');
+                    if (!pid) { window.epms.toast('Select a period first.', 'warning'); return; }
+                    window.epms.postJson('/api/v1/v4/data-quality/validate-period', { periodId: pid, sourceSystem: 'MANUAL' })
+                        .done(function (b) { window.epms.toast('Batch ' + b.batchCode + ': ' + b.rowCount + ' rows checked, ' + b.errorCount + ' finding(s).'); reloadDqV4(); })
+                        .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                }
+            });
+            $('#btnNewValRule').dxButton({
+                text: 'New Rule', icon: 'add', type: 'success',
+                onClick: function () {
+                    window.epms.openCrud({
+                        title: 'New Data Validation Rule', url: '/api/v1/v4/validation-rules',
+                        data: { ruleType: 'Range', severity: 'Error', expression: 'BETWEEN 0 AND 200' },
+                        fields: [
+                            { name: 'ruleCode', label: 'Rule Code', required: true },
+                            { name: 'ruleType', label: 'Type', type: 'select', required: true, items: ['Range', 'NonNegative', 'RequiredTarget', 'OutlierZScore'].map(function (t) { return { id: t, text: t }; }) },
+                            { name: 'expression', label: 'Expression', required: true },
+                            { name: 'severity', label: 'Severity', type: 'select', items: ['Info', 'Warning', 'Error'].map(function (s) { return { id: s, text: s }; }) }
+                        ],
+                        onSaved: reloadDqV4
+                    });
+                }
+            });
+            function resolveSelected(status) {
+                var sel = vrGrid.getSelectedRowsData();
+                if (!sel.length) { window.epms.toast('Select a validation finding row first.', 'warning'); return; }
+                window.epms.postJson('/api/v1/v4/validation-results/' + sel[0].validationResultId + '/resolve', { resolutionStatus: status, resolutionNote: status + ' via Metrics workbench' })
+                    .done(function () { window.epms.toast('Marked as ' + status + '.'); reloadDqV4(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            }
+            $('#btnResolveDq').dxButton({ text: 'Resolve Finding', icon: 'check', onClick: function () { resolveSelected('Resolved'); } });
+            $('#btnIgnoreDq').dxButton({ text: 'Ignore Finding', icon: 'close', onClick: function () { resolveSelected('Ignored'); } });
+            reloadDqV4();
+        } }
+    ]);
+
+    function loadKpi(kpiId) {
+        $.getJSON('/api/v1/kpis/' + kpiId + '/metric-definition').done(renderDefForm)
+            .fail(function () { renderDefForm({ businessDefinitionEn: '', refreshCadence: 'MONTHLY', refreshSlaHours: 24, classification: 'OUTCOME' }); });
+        $.getJSON('/api/v1/kpis/' + kpiId + '/forecasts').done(function (rows) {
+            $('#fcGrid').dxDataGrid({ dataSource: rows || [], showBorders: true, paging: { pageSize: 8 }, keyExpr: 'forecastId',
+                columns: [ { dataField: 'method', caption: 'Method' }, { dataField: 'forecastValue', caption: 'Forecast' }, { dataField: 'backtestErrorPct', caption: 'Backtest err %' }, { dataField: 'generatedAtUtc', caption: 'Generated', dataType: 'datetime' }, { dataField: 'detailJson', caption: 'Detail', width: 320 } ] });
+        });
+        $.getJSON('/api/v1/kpis/' + kpiId + '/scenarios').done(function (rows) {
+            $('#scGrid').dxDataGrid({ dataSource: rows || [], showBorders: true, paging: { pageSize: 8 }, keyExpr: 'scenarioId', selection: { mode: 'single' },
+                columns: [ { dataField: 'scenarioType', caption: 'Type' }, { dataField: 'targetValue', caption: 'Target' }, { dataField: 'confidencePct', caption: 'Confidence %' }, { dataField: 'isApproved', caption: 'Approved', dataType: 'boolean' }, { dataField: 'assumption', caption: 'Assumption' } ] });
+        });
+        $.getJSON('/api/v1/data-quality/results?kpiId=' + kpiId + '&take=50').done(function (rows) {
+            $('#dqGrid').dxDataGrid({ dataSource: rows || [], showBorders: true, paging: { pageSize: 10 }, keyExpr: 'resultId',
+                columns: [ { dataField: 'ruleName', caption: 'Rule' }, { dataField: 'status', caption: 'Status' }, { dataField: 'detail', caption: 'Detail', width: 380 }, { dataField: 'checkedAtUtc', caption: 'Checked', dataType: 'datetime' } ] });
+        });
+    }
+
+    function renderDefForm(def) {
+        formInstance = $('#defForm').dxForm({
+            formData: {
+                businessDefinitionEn: def.businessDefinitionEn || '', businessDefinitionAm: def.businessDefinitionAm || '',
+                sourceSystem: def.sourceSystem || '', sourceField: def.sourceField || '',
+                refreshCadence: def.refreshCadence || 'MONTHLY', refreshSlaHours: def.refreshSlaHours ?? 24,
+                classification: def.classification || 'OUTCOME', isCertified: !!def.isCertified
+            },
+            showValidationSummary: true, showColonAfterLabel: false, colCountByScreen: { xs: 1, md: 2, lg: 2 },
+            items: [
+                { dataField: 'businessDefinitionEn', label: { text: 'Business definition (EN)' }, editorType: 'dxTextArea', editorOptions: { height: 70 }, isRequired: true, colSpan: 2, validationRules: [{ type: 'required', message: 'Business definition is required.' }] },
+                { dataField: 'businessDefinitionAm', label: { text: 'Business definition (AM)' }, editorType: 'dxTextArea', editorOptions: { height: 50 }, colSpan: 2 },
+                { dataField: 'sourceSystem', label: { text: 'Source system' } },
+                { dataField: 'sourceField', label: { text: 'Source field' } },
+                { dataField: 'refreshCadence', label: { text: 'Refresh cadence' }, editorType: 'dxSelectBox', editorOptions: { items: ['MONTHLY', 'WEEKLY', 'DAILY', 'QUARTERLY', 'ANNUAL'] } },
+                { dataField: 'refreshSlaHours', label: { text: 'Refresh SLA (hours)' }, editorType: 'dxNumberBox', editorOptions: { min: 0, showSpinButtons: true } },
+                { dataField: 'classification', label: { text: 'Classification' }, editorType: 'dxSelectBox', editorOptions: { items: ['OUTCOME', 'OUTPUT', 'DRIVER', 'GUARDRAIL'] } },
+                { dataField: 'isCertified', label: { text: 'Certified' }, editorType: 'dxCheckBox', editorOptions: { readOnly: true } }
+            ]
+        }).dxForm('instance');
+    }
+
+    function selKpi() { return $('#fKpi').dxSelectBox('instance').option('value'); }
+</script>
+}

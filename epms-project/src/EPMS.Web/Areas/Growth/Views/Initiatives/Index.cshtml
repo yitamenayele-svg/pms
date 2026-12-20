@@ -1,0 +1,129 @@
+@{
+    ViewData["Title"] = "Themes & Strategic Initiatives";
+    ViewData["PageTitle"] = "Strategic Themes & Initiatives";
+    ViewData["PageSub"] = "Group objectives under strategic themes and execute funded initiatives with milestone tracking, budget vs. actual cost, and health status.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fCycle"></div>
+        <div id="btnTheme"></div>
+        <div id="btnInit"></div>
+        <div id="btnInitStatus"></div>
+    </div>
+    <h3>Strategic Themes</h3>
+    <div id="themeGrid"></div>
+    <h3 style="margin-top:16px">Initiatives</h3>
+    <div id="initGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Milestones — <span id="msFor">Select an initiative above</span></h3>
+        <div id="btnMs"></div>
+    </div>
+    <div id="msGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+    var selectedInit = null, currentCycle = null;
+
+    function simpleGrid(sel, rows, cols, keyExpr, onSel) {
+        $(sel).dxDataGrid({
+            dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 10 }, keyExpr: keyExpr,
+            selection: { mode: 'single' }, onSelectionChanged: onSel ? function (e) { if (e.selectedRowsData.length) onSel(e.selectedRowsData[0]); } : undefined,
+            columns: cols
+        });
+    }
+
+    function loadAll() {
+        if (!currentCycle) return;
+        $.getJSON('/api/v1/themes?cycleId=' + currentCycle).done(function (themes) {
+            simpleGrid('#themeGrid', themes, [
+                { dataField: 'themeCode', caption: 'Code', width: 130 },
+                { dataField: 'nameEn', caption: 'Theme Name (EN)' },
+                { dataField: 'description', caption: 'Description' },
+                { dataField: 'displayOrder', caption: 'Order', width: 80, alignment: 'right' },
+                { dataField: 'status', caption: 'Status', width: 105, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } }
+            ], 'themeId');
+        });
+        $.getJSON('/api/v1/initiatives?cycleId=' + currentCycle).done(function (inits) {
+            simpleGrid('#initGrid', inits, [
+                { dataField: 'initiativeCode', caption: 'Code', width: 120 },
+                { dataField: 'nameEn', caption: 'Initiative' },
+                { dataField: 'status', caption: 'Status', width: 110, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'healthStatus', caption: 'Health', width: 110, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'priority', caption: 'Priority', width: 95 },
+                { dataField: 'progressPct', caption: 'Progress %', width: 105, alignment: 'right' },
+                { dataField: 'budgetAmount', caption: 'Budget', width: 110, alignment: 'right' }
+            ], 'initiativeId', function (row) { selectedInit = row; $('#msFor').text(row.initiativeCode + ' — ' + row.nameEn); loadMilestones(); });
+            if (!selectedInit && inits && inits.length) {
+                selectedInit = inits[0];
+                $('#msFor').text(selectedInit.initiativeCode + ' — ' + selectedInit.nameEn);
+                loadMilestones();
+            }
+        });
+    }
+
+    function loadMilestones() {
+        if (!selectedInit) return;
+        $.getJSON('/api/v1/initiatives/' + selectedInit.initiativeId + '/milestones').done(function (ms) {
+            simpleGrid('#msGrid', ms, [
+                { dataField: 'titleEn', caption: 'Milestone' },
+                { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 120 },
+                { dataField: 'completionPct', caption: 'Complete %', width: 110, alignment: 'right' },
+                { dataField: 'status', caption: 'Status', width: 115, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } }
+            ], 'milestoneId');
+        });
+    }
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        currentCycle = cycles && cycles.length ? cycles[0].id : null;
+        $('#fCycle').dxSelectBox({
+            dataSource: cycles, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 240, value: currentCycle,
+            onValueChanged: function (e) { currentCycle = e.value; selectedInit = null; loadAll(); }
+        });
+        if (currentCycle) loadAll();
+    });
+
+    $('#btnTheme').dxButton({ text: 'New Theme', icon: 'add', type: 'success', onClick: function () {
+        if (!currentCycle) { window.epms.toast('Select a cycle first.', 'warning'); return; }
+        window.epms.openCrud({ title: 'New Strategic Theme', url: '/api/v1/themes',
+            fields: [ { name: 'themeCode', label: 'Code', required: true }, { name: 'nameEn', label: 'Name (EN)', required: true },
+                      { name: 'nameAm', label: 'Name (AM)' }, { name: 'displayOrder', label: 'Order', type: 'number' }, { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 } ],
+            transform: function (d) { d.cycleId = currentCycle; return d; }, onSaved: loadAll });
+    }});
+    $('#btnInit').dxButton({ text: 'New Initiative', icon: 'add', onClick: function () {
+        if (!currentCycle) { window.epms.toast('Select a cycle first.', 'warning'); return; }
+        $.when(window.epms.lookupItems('units'), window.epms.lookupItems('themes', currentCycle)).done(function (uRes, tRes) {
+            window.epms.openCrud({ title: 'New Strategic Initiative', url: '/api/v1/initiatives',
+                fields: [ { name: 'initiativeCode', label: 'Code', required: true }, { name: 'nameEn', label: 'Name (EN)', required: true },
+                    { name: 'themeId', label: 'Strategic Theme', type: 'select', items: (tRes[0] || []).map(function (t) { return { id: t.id, text: t.label }; }) },
+                    { name: 'ownerUnitId', label: 'Owner Unit', type: 'select', required: true, items: (uRes[0] || []).map(function (u) { return { id: u.id, text: u.label }; }) },
+                    { name: 'priority', label: 'Priority', type: 'select', items: ['CRITICAL', 'HIGH', 'NORMAL', 'LOW'].map(function (p) { return { id: p, text: p }; }) },
+                    { name: 'budgetAmount', label: 'Budget', type: 'number' }, { name: 'startDateUtc', label: 'Start Date', type: 'date' }, { name: 'endDateUtc', label: 'End Date', type: 'date' } ],
+                transform: function (d) { d.cycleId = currentCycle; return d; }, onSaved: loadAll });
+        });
+    }});
+    $('#btnInitStatus').dxButton({ text: 'Update Status / Health', icon: 'edit', onClick: function () {
+        if (!selectedInit) { window.epms.toast('Select an initiative row first.', 'warning'); return; }
+        window.epms.openCrud({ title: 'Initiative Status & Health', url: '/api/v1/initiatives/' + selectedInit.initiativeId + '/status',
+            data: { status: selectedInit.status, healthStatus: selectedInit.healthStatus, actualCostAmount: selectedInit.actualCostAmount, benefitRealizedAmount: selectedInit.benefitRealizedAmount },
+            fields: [ { name: 'status', label: 'Status', type: 'select', required: true, items: ['DRAFT','APPROVED','ACTIVE','ON_HOLD','COMPLETED','CANCELLED'].map(function (s) { return { id: s, text: s }; }) },
+                      { name: 'healthStatus', label: 'Health', type: 'select', items: ['ON_TRACK','AT_RISK','OFF_TRACK'].map(function (s) { return { id: s, text: s }; }) },
+                      { name: 'actualCostAmount', label: 'Actual Cost', type: 'number' }, { name: 'benefitRealizedAmount', label: 'Benefit Realized', type: 'number' } ],
+            onSaved: loadAll });
+    }});
+    $('#btnMs').dxButton({ text: 'Add Milestone', icon: 'add', type: 'success', onClick: function () {
+        if (!selectedInit) { window.epms.toast('Select an initiative row first.', 'warning'); return; }
+        window.epms.openCrud({ title: 'New Milestone', url: '/api/v1/initiatives/' + selectedInit.initiativeId + '/milestones',
+            fields: [ { name: 'titleEn', label: 'Title (EN)', required: true }, { name: 'dueDateUtc', label: 'Due Date', type: 'date', required: true },
+                      { name: 'completionPct', label: 'Complete %', type: 'number', min: 0, max: 100 },
+                      { name: 'status', label: 'Status', type: 'select', items: ['OPEN','IN_PROGRESS','COMPLETED','BLOCKED'].map(function (s) { return { id: s, text: s }; }) } ],
+            onSaved: function () { loadMilestones(); loadAll(); } });
+    }});
+</script>
+}

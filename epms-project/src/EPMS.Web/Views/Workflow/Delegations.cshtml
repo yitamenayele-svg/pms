@@ -1,0 +1,100 @@
+@{
+    ViewData["Title"] = "Approval Delegations";
+    ViewData["PageTitle"] = "Approval Delegations Administration";
+    ViewData["PageSub"] = "Configure time-bounded approval delegations scoped to organizational units and cancel active delegations cleanly.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Approvals Inbox", "/Workflow/Inbox") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Delegations</div><div class="value epms-tabular" id="kDelTotal">—</div></div>
+    <div class="kpi-card green"><div class="label">Active Delegations</div><div class="value epms-tabular" id="kDelActive">—</div></div>
+    <div class="kpi-card grey"><div class="label">Revoked / Inactive</div><div class="value epms-tabular" id="kDelInactive">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Delegation Ledger</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnAdd"></div>
+            <div id="btnRevoke"></div>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    function refreshStats() {
+        $.getJSON('/api/data/delegations', { skip: 0, take: 1000 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var active = rows.filter(function (r) { return !!r.isActive; }).length;
+            $('#kDelTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kDelActive').text(active);
+            $('#kDelInactive').text(rows.length - active);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/delegations', keyField: 'delegationId', exportFileName: 'Approval_Delegations', filterRow: true,
+        columns: [
+            { dataField: 'delegatorUserId', caption: 'Delegator', width: 180 },
+            { dataField: 'delegateUserId', caption: 'Delegate', width: 180 },
+            { dataField: 'effectiveFromUtc', caption: 'Effective From', dataType: 'datetime', width: 160 },
+            { dataField: 'effectiveToUtc', caption: 'Effective To', dataType: 'datetime', width: 160 },
+            { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 95 },
+            { dataField: 'reason', caption: 'Reason', minWidth: 200 }
+        ]
+    });
+
+    $('#btnAdd').dxButton({
+        text: 'New Delegation', icon: 'add', type: 'success',
+        onClick: function () {
+            $.when($.getJSON('/api/data/userlinks', { skip: 0, take: 200 }), window.epms.lookupItems('units')).done(function (lRes, uRes) {
+                var rawLinks = (lRes[0] && lRes[0].data) ? lRes[0].data : (Array.isArray(lRes[0]) ? lRes[0] : []);
+                var users = rawLinks.map(function (u) { return { id: u.userId, text: u.userId }; });
+                var units = (uRes[0] || []).map(function (u) { return { id: u.id, text: (u.code ? u.code + ' — ' : '') + u.label }; });
+                window.epms.openCrud({
+                    title: 'Create Approval Delegation',
+                    url: '/api/v1/delegations',
+                    fields: [
+                        users.length
+                            ? { name: 'delegateUserId', label: 'Delegate Account', type: 'select', required: true, items: users }
+                            : { name: 'delegateUserId', label: 'Delegate User Account ID', required: true },
+                        { name: 'scopeUnitId', label: 'Scope Unit (Optional)', type: 'select', items: units },
+                        { name: 'effectiveFromUtc', label: 'Effective From', type: 'date', required: true },
+                        { name: 'effectiveToUtc', label: 'Effective To', type: 'date', required: true },
+                        { name: 'reason', label: 'Delegation Reason', type: 'textarea' }
+                    ],
+                    validate: function (d) {
+                        if (d.effectiveFromUtc && d.effectiveToUtc && new Date(d.effectiveToUtc) <= new Date(d.effectiveFromUtc)) {
+                            return 'Effective To date must be strictly after Effective From date.';
+                        }
+                        return null;
+                    },
+                    onSaved: function () { grid.refresh(); refreshStats(); }
+                });
+            });
+        }
+    });
+
+    $('#btnRevoke').dxButton({
+        text: 'Revoke Selected', icon: 'close', type: 'danger',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a delegation first.', 'warning'); return; }
+            window.epms.confirmAction('Revoke Delegation', 'Deactivate this approval delegation immediately?', function () {
+                window.epms.postJson('/api/v1/delegations/' + r.delegationId, {}, 'DELETE').done(function () {
+                    window.epms.toast('Delegation revoked.');
+                    grid.refresh();
+                    refreshStats();
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+    refreshStats();
+})();
+</script>
+}

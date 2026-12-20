@@ -1,0 +1,253 @@
+@{
+    ViewData["Title"] = "Continuous Performance Hub";
+    ViewData["PageTitle"] = "Continuous Performance Hub";
+    ViewData["PageSub"] = "Unified workspace for 1:1 Check-ins, Feedback Stream, Peer Recognition & Leaderboard, and OKRs & Key Results.";
+    ViewData["ToolbarSlots"] = new[] { "btnRefresh" };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">My Check-ins</div><div class="value epms-tabular" id="kCiTotal">—</div><div class="delta">All visible records</div></div>
+    <div class="kpi-card green"><div class="label">Avg Energy Pulse</div><div class="value epms-tabular" id="kCiEnergy">—</div><div class="delta">Scale 1.0 – 5.0</div></div>
+    <div class="kpi-card amber"><div class="label">Feedback Logged</div><div class="value epms-tabular" id="kFbTotal">—</div><div class="delta">Peer &amp; manager notes</div></div>
+    <div class="kpi-card blue"><div class="label">Active OKRs</div><div class="value epms-tabular" id="kOkrTotal">—</div><div class="delta">Objectives &amp; key results</div></div>
+</div>
+
+<div class="epms-card">
+    <div id="perfHubTabs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var qsTab = (new URLSearchParams(location.search).get('tab') || '').toLowerCase();
+    var initialIndex = qsTab === 'feedback' ? 1 : qsTab === 'recognition' ? 2 : qsTab === 'okrs' ? 3 : 0;
+
+    var empMap = {}, empItems = [];
+    var ciGrid = null, fbGrid = null, recGrid = null, recLbGrid = null, okrGrid = null, krGrid = null;
+
+    function empName(id) { return id ? (empMap[id] || String(id).slice(0, 8) + '…') : '—'; }
+    function energyBadge(score) {
+        var n = Number(score || 0);
+        var cls = n >= 4 ? 'green' : n >= 3 ? 'amber' : 'red';
+        return '<span class="badge ' + cls + ' epms-tabular">' + n + ' / 5</span>';
+    }
+
+    function refreshSummary() {
+        $.getJSON('/api/v1/checkins/mine?pageSize=200').done(function (mine) {
+            var rows = mine || [];
+            $('#kCiTotal').text(rows.length);
+            var sum = rows.reduce(function (a, x) { return a + Number(x.energyScore || 0); }, 0);
+            $('#kCiEnergy').text(rows.length ? (sum / rows.length).toFixed(1) + ' / 5' : '—');
+        });
+        $.getJSON('/api/data/FeedbackEntry', { skip: 0, take: 1 }).done(function (res) {
+            $('#kFbTotal').text(res && res.totalCount != null ? res.totalCount : 0);
+        });
+        $.getJSON('/api/data/Okr', { skip: 0, take: 1 }).done(function (res) {
+            $('#kOkrTotal').text(res && res.totalCount != null ? res.totalCount : 0);
+        });
+        $.getJSON('/api/v1/recognition/leaderboard').done(function (rows) {
+            if (recLbGrid) recLbGrid.option('dataSource', rows || []);
+        });
+    }
+
+    function refreshAll() {
+        [ciGrid, fbGrid, recGrid, okrGrid, krGrid].forEach(function (g) { if (g && g.refresh) g.refresh(); });
+        refreshSummary();
+    }
+
+    window.epms.lookupItems('employees').done(function (emps) {
+        (emps || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+        empItems = (emps || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+
+        window.epms.tabs('#perfHubTabs', [
+            {
+                title: '1:1 Check-ins',
+                icon: 'clock',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'Log Check-in', icon: 'add', type: 'success',
+                        onClick: function () {
+                            window.epms.openCrud({
+                                title: 'New 1:1 Check-in',
+                                url: '/api/v1/checkins',
+                                data: { energyScore: 4 },
+                                fields: [
+                                    { name: 'accomplishments', label: 'Key Accomplishments', type: 'textarea', required: true, colSpan: 2 },
+                                    { name: 'blockers', label: 'Blockers / Escalations', type: 'textarea', colSpan: 2 },
+                                    { name: 'prioritiesNext', label: 'Priorities for Next Period', type: 'textarea', colSpan: 2 },
+                                    { name: 'energyScore', label: 'Energy Score (1–5)', type: 'number', min: 1, max: 5, required: true }
+                                ],
+                                onSaved: refreshAll
+                            });
+                        }
+                    });
+                    $('<div id="hubCheckInsGrid">').appendTo(el);
+                    ciGrid = window.epms.grid('#hubCheckInsGrid', {
+                        url: '/api/data/CheckIn',
+                        keyField: 'checkInId',
+                        exportFileName: 'EPMS_CheckIns',
+                        wordWrapEnabled: true,
+                        columns: [
+                            { dataField: 'employeeId', caption: 'Employee', width: 200, calculateDisplayValue: function (r) { return empName(r.employeeId); } },
+                            { dataField: 'managerEmployeeId', caption: 'Manager', width: 180, calculateDisplayValue: function (r) { return empName(r.managerEmployeeId); } },
+                            { dataField: 'accomplishments', caption: 'Accomplishments', minWidth: 210 },
+                            { dataField: 'blockers', caption: 'Blockers', width: 180 },
+                            { dataField: 'energyScore', caption: 'Energy', width: 100, alignment: 'center', cellTemplate: function (c, i) { c.html(energyBadge(i.value)); } },
+                            { dataField: 'createdAtUtc', caption: 'Date', dataType: 'datetime', width: 155, sortOrder: 'desc' }
+                        ]
+                    });
+                }
+            },
+            {
+                title: 'Feedback Stream',
+                icon: 'comment',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'Give Feedback', icon: 'add', type: 'success',
+                        onClick: function () {
+                            window.epms.openCrud({
+                                title: 'Send Feedback',
+                                url: '/api/v1/feedback',
+                                data: { kind: 'PRAISE', visibility: 'PUBLIC' },
+                                fields: [
+                                    { name: 'recipientEmployeeId', label: 'Recipient', type: 'select', required: true, items: empItems },
+                                    { name: 'kind', label: 'Type', type: 'select', required: true, items: ['PRAISE', 'CONSTRUCTIVE', 'COACHING'].map(function (s) { return { id: s, text: s }; }) },
+                                    { name: 'visibility', label: 'Visibility', type: 'select', items: ['PUBLIC', 'PRIVATE', 'MANAGER_ONLY'].map(function (s) { return { id: s, text: s }; }) },
+                                    { name: 'body', label: 'Message', type: 'textarea', required: true, colSpan: 2 }
+                                ],
+                                onSaved: refreshAll
+                            });
+                        }
+                    });
+                    $('<div id="hubFeedbackGrid">').appendTo(el);
+                    fbGrid = window.epms.grid('#hubFeedbackGrid', {
+                        url: '/api/data/FeedbackEntry',
+                        keyField: 'feedbackId',
+                        exportFileName: 'EPMS_Feedback',
+                        wordWrapEnabled: true,
+                        columns: [
+                            { dataField: 'senderEmployeeId', caption: 'From', width: 185, calculateDisplayValue: function (r) { return empName(r.senderEmployeeId); } },
+                            { dataField: 'recipientEmployeeId', caption: 'To', width: 185, calculateDisplayValue: function (r) { return empName(r.recipientEmployeeId); } },
+                            { dataField: 'kind', caption: 'Kind', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                            { dataField: 'body', caption: 'Feedback', minWidth: 240 },
+                            { dataField: 'createdAtUtc', caption: 'Date', dataType: 'datetime', width: 155, sortOrder: 'desc' }
+                        ]
+                    });
+                }
+            },
+            {
+                title: 'Recognition',
+                icon: 'favorites',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'Send Recognition', icon: 'favorites', type: 'success',
+                        onClick: function () {
+                            window.epms.openCrud({
+                                title: 'Award Peer Recognition',
+                                url: '/api/v1/recognition',
+                                data: { points: 50, badge: 'TEAM_PLAYER' },
+                                fields: [
+                                    { name: 'recipientEmployeeId', label: 'Recipient', type: 'select', required: true, items: empItems },
+                                    { name: 'badge', label: 'Badge', type: 'select', required: true, items: ['TEAM_PLAYER', 'INNOVATOR', 'CUSTOMER_HERO', 'RELIABILITY'].map(function (s) { return { id: s, text: s }; }) },
+                                    { name: 'points', label: 'Points', type: 'number', min: 10, max: 500, required: true },
+                                    { name: 'reason', label: 'Reason', type: 'textarea', required: true, colSpan: 2 }
+                                ],
+                                onSaved: refreshAll
+                            });
+                        }
+                    });
+                    var split = $('<div class="epms-split">').appendTo(el);
+                    var left = $('<div>').append($('<h4 style="margin-top:0">Awards Register</h4>')).appendTo(split);
+                    var right = $('<div>').append($('<h4 style="margin-top:0">Points Leaderboard</h4>')).appendTo(split);
+                    $('<div id="hubRecGrid">').appendTo(left);
+                    $('<div id="hubRecLbGrid">').appendTo(right);
+
+                    recGrid = window.epms.grid('#hubRecGrid', {
+                        url: '/api/data/RecognitionAward',
+                        keyField: 'awardId',
+                        exportFileName: 'EPMS_Recognition',
+                        columns: [
+                            { dataField: 'recipientEmployeeId', caption: 'Recipient', width: 175, calculateDisplayValue: function (r) { return empName(r.recipientEmployeeId); } },
+                            { dataField: 'badge', caption: 'Badge', width: 125, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                            { dataField: 'points', caption: 'Pts', width: 70, alignment: 'right' },
+                            { dataField: 'reason', caption: 'Reason', minWidth: 180 }
+                        ]
+                    });
+                    recLbGrid = $('<div>').appendTo(right).dxDataGrid({
+                        dataSource: [],
+                        showBorders: true,
+                        rowAlternationEnabled: true,
+                        paging: { pageSize: 8 },
+                        columns: [
+                            { dataField: 'employeeId', caption: 'Employee', calculateDisplayValue: function (r) { return empName(r.employeeId); } },
+                            { dataField: 'totalPoints', caption: 'Total Pts', width: 95, alignment: 'right', sortOrder: 'desc' },
+                            { dataField: 'awards', caption: 'Awards', width: 80, alignment: 'right' }
+                        ]
+                    }).dxDataGrid('instance');
+                }
+            },
+            {
+                title: 'OKRs & Key Results',
+                icon: 'check',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    $('<div>').appendTo(tb).dxButton({
+                        text: 'New OKR', icon: 'add', type: 'success',
+                        onClick: function () {
+                            window.epms.openCrud({
+                                title: 'Create OKR Objective',
+                                url: '/api/v1/okrs',
+                                data: { quarterLabel: 'Q4', status: 'ACTIVE', confidenceScore: 0.7 },
+                                fields: [
+                                    { name: 'title', label: 'Objective Title', required: true, colSpan: 2 },
+                                    { name: 'quarterLabel', label: 'Quarter', required: true },
+                                    { name: 'ownerEmployeeId', label: 'Owner', type: 'select', items: empItems },
+                                    { name: 'status', label: 'Status', type: 'select', items: ['DRAFT', 'ACTIVE', 'COMPLETED'].map(function (s) { return { id: s, text: s }; }) }
+                                ],
+                                onSaved: refreshAll
+                            });
+                        }
+                    });
+                    $('<h4 style="margin:6px 0">OKR Objectives</h4>').appendTo(el);
+                    $('<div id="hubOkrGrid">').appendTo(el);
+                    $('<h4 style="margin:14px 0 6px">Key Results</h4>').appendTo(el);
+                    $('<div id="hubKrGrid">').appendTo(el);
+
+                    okrGrid = window.epms.grid('#hubOkrGrid', {
+                        url: '/api/data/Okr',
+                        keyField: 'okrId',
+                        exportFileName: 'EPMS_OKRs',
+                        columns: [
+                            { dataField: 'title', caption: 'Objective', minWidth: 230 },
+                            { dataField: 'quarterLabel', caption: 'Quarter', width: 95 },
+                            { dataField: 'ownerEmployeeId', caption: 'Owner', width: 185, calculateDisplayValue: function (r) { return empName(r.ownerEmployeeId); } },
+                            { dataField: 'status', caption: 'Status', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+                        ]
+                    });
+                    krGrid = window.epms.grid('#hubKrGrid', {
+                        url: '/api/data/KeyResult',
+                        keyField: 'keyResultId',
+                        exportFileName: 'EPMS_KeyResults',
+                        columns: [
+                            { dataField: 'title', caption: 'Key Result', minWidth: 230 },
+                            { dataField: 'currentValue', caption: 'Current', width: 95, alignment: 'right' },
+                            { dataField: 'targetValue', caption: 'Target', width: 95, alignment: 'right' },
+                            { dataField: 'confidencePct', caption: 'Confidence %', width: 115, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } }
+                        ]
+                    });
+                }
+            }
+        ], { selectedIndex: initialIndex });
+
+        refreshSummary();
+    });
+
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', onClick: refreshAll });
+})();
+</script>
+}

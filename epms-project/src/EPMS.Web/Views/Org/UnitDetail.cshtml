@@ -1,0 +1,101 @@
+@{
+    ViewData["Title"] = "Organizational Unit Detail";
+    ViewData["PageTitle"] = "Unit Detail & Composition Policy";
+    ViewData["PageSub"] = "Inspect organizational unit metadata, configure direct vs. rollup vs. shared scorecard weights, and review assigned staff.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-split">
+    <div class="epms-card">
+        <div class="epms-toolbar"><div id="fUnit"></div></div>
+        <h3>Unit Profile</h3>
+        <div id="unitForm"></div>
+        <hr style="border:none;border-top:1px solid var(--epms-border);margin:14px 0" />
+        <h3>Score Composition Policy (must sum to 100%)</h3>
+        <div id="policyForm"></div>
+        <div class="epms-form-actions"><div id="btnSavePolicy"></div></div>
+    </div>
+    <div class="epms-card">
+        <h3>Employees in Selected Unit</h3>
+        <div id="empGrid"></div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+    var params = new URLSearchParams(location.search);
+    var currentUnitId = params.get('id') || null;
+    var empGridInst = null;
+    var policyData = { alphaDirectPct: 60, alphaRollupPct: 30, alphaSharedPct: 10, managerOwnWeightMinPct: 40 };
+
+    var policyForm = $('#policyForm').dxForm({
+        formData: policyData, colCount: 2, showColonAfterLabel: false,
+        items: [
+            { dataField: 'alphaDirectPct', label: { text: 'Direct KPIs (%)' }, editorType: 'dxNumberBox', editorOptions: { min: 0, max: 100, showSpinButtons: true } },
+            { dataField: 'alphaRollupPct', label: { text: 'Sub-Unit Rollup (%)' }, editorType: 'dxNumberBox', editorOptions: { min: 0, max: 100, showSpinButtons: true } },
+            { dataField: 'alphaSharedPct', label: { text: 'Shared Joint (%)' }, editorType: 'dxNumberBox', editorOptions: { min: 0, max: 100, showSpinButtons: true } },
+            { dataField: 'managerOwnWeightMinPct', label: { text: 'Manager Min Own (%)' }, editorType: 'dxNumberBox', editorOptions: { min: 0, max: 100, showSpinButtons: true } }
+        ]
+    }).dxForm('instance');
+
+    function loadUnit(uid) {
+        currentUnitId = uid;
+        if (!uid) return;
+        $.getJSON('/api/v1/org/units/' + uid).done(function (u) {
+            $('#unitForm').dxForm({
+                formData: u, readOnly: true, colCount: 2, showColonAfterLabel: false,
+                items: [
+                    { dataField: 'unitCode', label: { text: 'Code' } },
+                    { dataField: 'unitType', label: { text: 'Type' } },
+                    { dataField: 'nameEn', label: { text: 'Name (EN)' }, colSpan: 2 },
+                    { dataField: 'hierarchyPathText', label: { text: 'Hierarchy Path' }, colSpan: 2 },
+                    { dataField: 'levelStage', label: { text: 'Level' } },
+                    { dataField: 'regionCode', label: { text: 'Region' } }
+                ]
+            });
+        });
+        $.getJSON('/api/v1/employees?unitId=' + uid + '&pageSize=200').done(function (res) {
+            var rows = res.items || [];
+            if (!empGridInst) {
+                empGridInst = window.epms.grid('#empGrid', {
+                    data: rows, keyField: 'employeeId',
+                    columns: [
+                        { dataField: 'hrExternalId', caption: 'HR ID', width: 110 },
+                        { dataField: 'fullNameEn', caption: 'Full Name' },
+                        { dataField: 'email', caption: 'Email', width: 200 },
+                        { dataField: 'employmentStatus', caption: 'Status', width: 100, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } }
+                    ],
+                    onRowDblClick: function (e) { if (e.data) location.href = '/Org/EmployeeDetail?id=' + e.data.employeeId; }
+                });
+            } else {
+                empGridInst.option('dataSource', rows);
+            }
+        });
+    }
+
+    window.epms.lookupItems('units').done(function (units) {
+        if (!currentUnitId && units.length) currentUnitId = units[0].id;
+        $('#fUnit').dxSelectBox({
+            dataSource: units, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: '100%', value: currentUnitId,
+            onValueChanged: function (e) { loadUnit(e.value); }
+        });
+        if (currentUnitId) loadUnit(currentUnitId);
+    });
+
+    $('#btnSavePolicy').dxButton({
+        text: 'Save Composition Policy', icon: 'save', type: 'success',
+        onClick: function () {
+            if (!currentUnitId) return;
+            var sum = Number(policyData.alphaDirectPct || 0) + Number(policyData.alphaRollupPct || 0) + Number(policyData.alphaSharedPct || 0);
+            if (Math.abs(sum - 100) > 0.01) {
+                window.epms.toast('Direct + Sub-Unit Rollup + Shared Joint must sum to 100% (currently ' + sum.toFixed(1) + '%).', 'warning');
+                return;
+            }
+            window.epms.putJson('/api/v1/org/units/' + currentUnitId + '/composition-policy', policyData)
+                .done(function () { window.epms.toast('Unit score composition policy saved.'); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+</script>
+}

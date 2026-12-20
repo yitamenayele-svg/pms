@@ -1,0 +1,137 @@
+@{
+    ViewData["Title"] = "Task Detail & Evidence";
+    ViewData["PageTitle"] = "Task Detail & Supporting Evidence";
+    ViewData["PageSub"] = "Inspect operational deliverables alongside uploaded verification documents and SHA-256 chain-of-custody hashes.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Open Tasks Board", "/Execution/Tasks") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Tasks</div><div class="value epms-tabular" id="kTdTasks">—</div></div>
+    <div class="kpi-card green"><div class="label">Completed</div><div class="value epms-tabular" id="kTdDone">—</div></div>
+    <div class="kpi-card blue"><div class="label">Evidence Files</div><div class="value epms-tabular" id="kTdEv">—</div></div>
+    <div class="kpi-card amber"><div class="label">Pending Review</div><div class="value epms-tabular" id="kTdPend">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Operational Tasks</h3>
+        <div class="epms-toolbar" style="margin:0"><div id="fileUp"></div></div>
+    </div>
+    <div id="selectedTaskNote" class="epms-callout" style="margin-bottom:10px">Select a task row to link uploaded evidence directly to that deliverable, or double-click any row to inspect details.</div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Supporting Evidence Documents</h3>
+        <div id="btnClearFilter"></div>
+    </div>
+    <div id="grid2"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var selectedTask = null;
+
+    function refreshStats() {
+        $.when(
+            $.getJSON('/api/data/tasks', { skip: 0, take: 1000 }),
+            $.getJSON('/api/data/evidence', { skip: 0, take: 1000 })
+        ).done(function (tRes, eRes) {
+            var tRows = (tRes[0] && tRes[0].data) ? tRes[0].data : [];
+            var eRows = (eRes[0] && eRes[0].data) ? eRes[0].data : [];
+            var done = tRows.filter(function (t) { return String(t.status || '').toUpperCase() === 'COMPLETED'; }).length;
+            var pend = eRows.filter(function (e) { return String(e.verificationStatus || '').toUpperCase() === 'PENDING'; }).length;
+            $('#kTdTasks').text(tRes[0].totalCount != null ? tRes[0].totalCount : tRows.length);
+            $('#kTdDone').text(done);
+            $('#kTdEv').text(eRes[0].totalCount != null ? eRes[0].totalCount : eRows.length);
+            $('#kTdPend').text(pend);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/tasks', keyField: 'taskId', exportFileName: 'Tasks_Overview', filterRow: true,
+        columns: [
+            { dataField: 'title', caption: 'Deliverable', minWidth: 220 },
+            { dataField: 'priority', caption: 'Priority', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'status', caption: 'Status', width: 125, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'isUnplanned', caption: 'Unplanned', width: 105, dataType: 'boolean' },
+            { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 125 }
+        ],
+        onSelectionChanged: function (e) {
+            selectedTask = (e.selectedRowsData || [])[0] || null;
+            if (selectedTask) {
+                $('#selectedTaskNote').text('Selected deliverable: ' + selectedTask.title + ' (' + selectedTask.status + ') — evidence uploads will attach to this task.');
+                grid2.filter(['taskId', '=', selectedTask.taskId]);
+            }
+        },
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Deliverable Detail', [
+                { label: 'Title', value: r.title },
+                { label: 'Description', value: r.description || '—' },
+                { label: 'Priority', html: window.epms.statusBadge(r.priority) },
+                { label: 'Status', html: window.epms.statusBadge(r.status) },
+                { label: 'Unplanned Ad-Hoc', value: r.isUnplanned ? 'Yes' : 'No' },
+                { label: 'Due Date', value: r.dueDateUtc ? new Date(r.dueDateUtc).toLocaleDateString() : '—' },
+                { label: 'Completed At', value: r.completedAtUtc ? new Date(r.completedAtUtc).toLocaleString() : '—' }
+            ]);
+        }
+    });
+
+    var grid2 = window.epms.grid('#grid2', {
+        url: '/api/data/evidence', keyField: 'evidenceId', exportFileName: 'Task_Evidence', filterRow: true,
+        columns: [
+            { dataField: 'originalFileName', caption: 'File Name', minWidth: 200 },
+            { dataField: 'mimeType', caption: 'MIME Type', width: 150 },
+            { dataField: 'fileSizeBytes', caption: 'Size (B)', dataType: 'number', format: '#,##0', width: 110, alignment: 'right' },
+            { dataField: 'tamperStatus', caption: 'Integrity Status', width: 140, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'sha256Hash', caption: 'SHA-256 Digest', width: 200 },
+            { dataField: 'uploadedBy', caption: 'Uploaded By', width: 150 },
+            { dataField: 'uploadedAtUtc', caption: 'Uploaded', dataType: 'datetime', width: 165, sortOrder: 'desc' }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Evidence Document', [
+                { label: 'File Name', value: r.originalFileName },
+                { label: 'MIME Type', value: r.mimeType },
+                { label: 'Size (Bytes)', value: r.fileSizeBytes },
+                { label: 'Tamper Status', html: window.epms.statusBadge(r.tamperStatus) },
+                { label: 'SHA-256 Hash', value: r.sha256Hash },
+                { label: 'Uploaded By', value: r.uploadedBy || '—' },
+                { label: 'Uploaded At', value: r.uploadedAtUtc ? new Date(r.uploadedAtUtc).toLocaleString() : '—' }
+            ]);
+        }
+    });
+
+    $('#btnClearFilter').dxButton({
+        text: 'Show All Evidence', icon: 'clear',
+        onClick: function () {
+            grid.clearSelection();
+            grid2.clearFilter();
+            $('#selectedTaskNote').text('Select a task row to link uploaded evidence directly to that deliverable, or double-click any row to inspect details.');
+        }
+    });
+
+    var _t = window.epms.headers().RequestVerificationToken;
+    $('#fileUp').dxFileUploader({
+        uploadUrl: '/api/v1/evidence/upload',
+        uploadHeaders: { 'RequestVerificationToken': _t },
+        multiple: false,
+        selectButtonText: 'Attach Task Evidence',
+        onValueChanged: function (e) {
+            if (selectedTask) e.component.option('uploadUrl', '/api/v1/evidence/upload?taskId=' + encodeURIComponent(selectedTask.taskId));
+        },
+        onUploaded: function () { window.epms.toast('Evidence attached to task.'); grid2.refresh(); refreshStats(); },
+        onUploadError: function () { window.epms.toast('Evidence upload rejected (check file size/extension policy).', 'error'); }
+    });
+
+    refreshStats();
+})();
+</script>
+}

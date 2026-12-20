@@ -1,0 +1,157 @@
+@{
+    ViewData["Title"] = "Analytics Explorer";
+    ViewData["PageTitle"] = "Analytics — Perspective, Ad-Hoc Filter & Pivot Explorer";
+    ViewData["PageSub"] = "Explore balanced scorecard perspectives with executive charts, query governed entities using the visual filter builder, and analyze multi-dimensional achievement via interactive pivot tables.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Official Reports Centre", "/Reports/Centre") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card"><div id="explorerTabs"></div></div>
+
+@section Scripts {
+<script>
+(function () {
+    var ENTITIES = [
+        { id: 'employees', text: 'Employees', key: 'employeeId' },
+        { id: 'units', text: 'Organizational Units', key: 'unitId' },
+        { id: 'kpis', text: 'KPIs', key: 'kpiId' },
+        { id: 'objectives', text: 'Strategic Objectives', key: 'objectiveId' },
+        { id: 'actuals', text: 'Performance Actuals', key: 'actualId' },
+        { id: 'snapshots', text: 'Scorecard Snapshots', key: 'snapshotId' },
+        { id: 'initiatives', text: 'Initiatives', key: 'initiativeId' },
+        { id: 'themes', text: 'Strategic Themes', key: 'themeId' },
+        { id: 'periods', text: 'Fiscal Periods', key: 'periodId' }
+    ];
+
+    window.epms.tabs('#explorerTabs', [
+        { title: 'Snapshots & Trend', icon: 'chart', render: function (el) {
+            el.append($('<h3 style="margin-top:0">Average Achievement by BSC Perspective</h3><div id="chart">'));
+            el.append($('<h3>Unit Snapshots</h3><div id="grid">'));
+            $.getJSON('/api/v1/dashboards/executive').done(function (d) {
+                window.epms.chart('#chart', {
+                    dataSource: d.byPerspective || [], height: 300,
+                    commonSeriesSettings: { argumentField: 'perspective', type: 'bar', color: '#16a34a' },
+                    series: [{ valueField: 'avgAchievementPct', name: 'Average Achievement %' }],
+                    valueAxis: { min: 0, max: 120, title: { text: 'Achievement %' } },
+                    legend: { visible: false }, tooltip: { enabled: true }
+                });
+            });
+            window.epms.grid('#grid', {
+                url: '/api/data/snapshots', keyField: 'snapshotId', filterRow: true, exportFileName: 'Analytics_Snapshots',
+                columns: [
+                    { dataField: 'subjectType', caption: 'Subject', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                    { dataField: 'snapshotVersion', caption: 'Ver', width: 70, alignment: 'right', format: 'v#' },
+                    { dataField: 'finalScore', caption: 'Final Score', width: 120, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                    { dataField: 'finalRating', caption: 'Rating', width: 80, alignment: 'right' },
+                    { dataField: 'completenessPct', caption: 'Complete %', width: 115, alignment: 'right', dataType: 'number', format: '#,##0.0' },
+                    { dataField: 'finalizedBy', caption: 'Finalized By', width: 150 },
+                    { dataField: 'finalizedAtUtc', caption: 'Finalized At', dataType: 'datetime', width: 165, sortOrder: 'desc' }
+                ]
+            });
+        } },
+        { title: 'Filter Builder Explorer', icon: 'filter', render: function (el) {
+            var tb = $('<div class="epms-toolbar">').appendTo(el);
+            tb.append($('<div id="fbEntity">'));
+            tb.append($('<div id="btnFbLoad">'));
+            tb.append($('<div id="btnFbClear">'));
+            tb.append($('<div id="btnFbSaveView">'));
+            el.append($('<div id="filterBuilder" style="margin-bottom:12px">'));
+            el.append($('<div id="fbGrid">'));
+            $('#fbEntity').dxSelectBox({
+                items: ENTITIES, displayExpr: 'text', valueExpr: 'id', value: 'employees', width: 240,
+                onValueChanged: function () { initFilterBuilder(); }
+            });
+            $('#btnFbLoad').dxButton({ text: 'Apply Filter', icon: 'search', type: 'success', onClick: function () { loadFilteredGrid(); } });
+            $('#btnFbClear').dxButton({ text: 'Clear Filter', icon: 'clear', onClick: function () {
+                var fb = $('#filterBuilder').dxFilterBuilder('instance');
+                if (fb) fb.option('value', []);
+                loadFilteredGrid();
+            } });
+            $('#btnFbSaveView').dxButton({ text: 'Save Preset', icon: 'save', onClick: function () {
+                var ent = fbEntity();
+                var fb = $('#filterBuilder').dxFilterBuilder('instance');
+                var filter = fb ? fb.option('value') : [];
+                window.epms.openCrud({
+                    title: 'Save Explorer View', url: '/api/v1/saved-views',
+                    data: { pageKey: 'reports-explorer', name: ent.text + ' Filter', stateJson: JSON.stringify({ entity: ent.id, filter: filter }), isDefault: false },
+                    fields: [
+                        { name: 'name', label: 'View Name', required: true },
+                        { name: 'isDefault', label: 'Set as Default', type: 'checkbox' }
+                    ]
+                });
+            } });
+            window.epms.savedViews.applyDefault('reports-explorer', function (st) {
+                if (st && st.entity) {
+                    var box = $('#fbEntity').dxSelectBox('instance');
+                    if (box) box.option('value', st.entity);
+                }
+            });
+            initFilterBuilder();
+        } },
+        { title: 'Pivot Analysis', icon: 'pivotgrid', render: function (el) {
+            el.append($('<div class="epms-muted" style="font-size:12.5px;margin-bottom:8px">').text('Drag dimensions between Rows, Columns, and Values to compare KPI performance across units and perspectives.'));
+            el.append($('<div id="pivotGrid">'));
+            $.getJSON('/api/v1/analytics/pivot/performance').done(function (rows) {
+                window.epms.pivot('#pivotGrid', rows, [
+                    { dataField: 'unit', caption: 'Unit', area: 'row' },
+                    { dataField: 'perspective', caption: 'Perspective', area: 'column' },
+                    { dataField: 'kpiCode', caption: 'KPI Code' },
+                    { dataField: 'achievementPct', caption: 'Achievement %', area: 'data', dataType: 'number', summaryType: 'avg', format: '#,##0.0' },
+                    { dataField: 'scored', caption: 'Scored Lines', dataType: 'number', summaryType: 'sum' }
+                ], { title: 'Performance Pivot' });
+            }).fail(function () {
+                $('#pivotGrid').append($('<div class="epms-empty">').text('Pivot analysis requires HR, Planning Director, Executive, or SystemAdmin permissions.'));
+            });
+        } }
+    ]);
+
+    function fbEntity() {
+        var box = $('#fbEntity').dxSelectBox('instance');
+        var id = box ? box.option('value') : 'employees';
+        return ENTITIES.find(function (e) { return e.id === id; }) || ENTITIES[0];
+    }
+
+    function initFilterBuilder() {
+        var ent = fbEntity();
+        $.getJSON('/api/data/' + ent.id + '?skip=0&take=1&requireTotalCount=true').done(function (resp) {
+            var sample = (resp.data && resp.data[0]) || {};
+            var fields = Object.keys(sample).filter(function (k) { return k !== 'rowVersion'; }).map(function (k) {
+                var v = sample[k];
+                var dataType = typeof v === 'boolean' ? 'boolean' : typeof v === 'number' ? 'number'
+                    : (typeof v === 'string' && /Date|AtUtc$/.test(k)) ? 'date' : 'string';
+                return { dataField: k, caption: k, dataType: dataType };
+            });
+            $('#filterBuilder').dxFilterBuilder({ fields: fields, value: [], allowHorizontalScrolling: true });
+            loadFilteredGrid();
+        }).fail(function () { window.epms.toast('Could not load schema for ' + ent.text + '.', 'error'); });
+    }
+
+    function loadFilteredGrid() {
+        var ent = fbEntity();
+        var fb = $('#filterBuilder').dxFilterBuilder('instance');
+        var filter = fb ? fb.option('value') : [];
+        var hasFilter = Array.isArray(filter) && filter.length > 0;
+        $('#fbGrid').dxDataGrid({
+            dataSource: {
+                store: {
+                    load: function (loadOptions) {
+                        var params = { skip: loadOptions.skip || 0, take: loadOptions.take || 20, requireTotalCount: true };
+                        if (loadOptions.sort) params.sort = JSON.stringify(loadOptions.sort);
+                        if (hasFilter) params.filter = JSON.stringify(filter);
+                        else if (loadOptions.filter) params.filter = JSON.stringify(loadOptions.filter);
+                        return $.ajax({ url: '/api/data/' + ent.id, data: params, dataType: 'json' });
+                    }
+                }
+            },
+            keyExpr: ent.key, remoteOperations: { paging: true, sorting: true, filtering: true, grouping: false, summary: false },
+            paging: { pageSize: 20 },
+            pager: { visible: true, showPageSizeSelector: true, allowedPageSizes: [10, 20, 50, 100, 200], showInfo: true, showNavigationButtons: true },
+            searchPanel: { visible: true, width: 280, placeholder: 'Search...' },
+            headerFilter: { visible: true }, columnChooser: { enabled: true },
+            showBorders: true, showRowLines: true, rowAlternationEnabled: true, height: 520
+        });
+    }
+})();
+</script>
+}

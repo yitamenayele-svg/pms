@@ -1,0 +1,115 @@
+@{
+    ViewData["Title"] = "360 Competency Assessment";
+    ViewData["PageTitle"] = "360° Competency Assessment";
+    ViewData["PageSub"] = "Capture behavioral competency ratings across Supervisor, Peer, Subordinate, and External raters for dual-track employee evaluation.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Employee Scorecard", "/Scoring/EmployeeScorecard") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Ratings</div><div class="value epms-tabular" id="kCompTotal">—</div></div>
+    <div class="kpi-card green"><div class="label">Mean Mapped Score</div><div class="value epms-tabular" id="kCompAvg">—</div></div>
+    <div class="kpi-card blue"><div class="label">Supervisor Raters</div><div class="value epms-tabular" id="kCompSup">—</div></div>
+    <div class="kpi-card amber"><div class="label">Peer / 360 Raters</div><div class="value epms-tabular" id="kCompPeer">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Behavioral Competency Ratings</h3>
+        <div class="epms-toolbar" style="margin:0"><div id="btnComp"></div></div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {}, itemMap = {};
+
+    function refreshStats() {
+        $.getJSON('/api/data/competency', { skip: 0, take: 1000 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var sup = 0, peer = 0, sum = 0;
+            rows.forEach(function (r) {
+                var rt = String(r.raterType || '').toUpperCase();
+                if (rt === 'SUPERVISOR') sup++; else peer++;
+                sum += Number(r.mappedPct || 0);
+            });
+            $('#kCompTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kCompAvg').text(rows.length ? (sum / rows.length).toFixed(1) + '%' : '—');
+            $('#kCompSup').text(sup);
+            $('#kCompPeer').text(peer);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/competency', keyField: 'assessmentId', exportFileName: 'Competency_Assessments', filterRow: true,
+        columns: [
+            { dataField: 'employeeId', caption: 'Employee Assessed', minWidth: 180, calculateDisplayValue: function (r) { return empMap[r.employeeId] || r.employeeId; } },
+            { dataField: 'itemId', caption: 'Competency Item', minWidth: 180, calculateDisplayValue: function (r) { return itemMap[r.itemId] || r.itemId; } },
+            { dataField: 'raterType', caption: 'Rater Type', width: 130, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'assessorEmployeeId', caption: 'Assessor', width: 170, calculateDisplayValue: function (r) { return empMap[r.assessorEmployeeId] || r.assessorEmployeeId; } },
+            { dataField: 'ratingValue', caption: 'Rating (1-5)', width: 110, alignment: 'right' },
+            { dataField: 'mappedPct', caption: 'Mapped Score', width: 130, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'comment', caption: 'Notes', minWidth: 180 }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Competency Rating Detail', [
+                { label: 'Employee Assessed', value: empMap[r.employeeId] || r.employeeId },
+                { label: 'Competency Item', value: itemMap[r.itemId] || r.itemId },
+                { label: 'Rater Relationship', html: window.epms.statusBadge(r.raterType) },
+                { label: 'Assessor', value: empMap[r.assessorEmployeeId] || r.assessorEmployeeId },
+                { label: 'Rating Value', value: r.ratingValue + ' / 5' },
+                { label: 'Mapped %', html: window.epms.ragBadge(r.mappedPct) },
+                { label: 'Behavioral Notes', value: r.comment || '—' }
+            ]);
+        }
+    });
+
+    $.when(window.epms.lookupItems('employees'), $.getJSON('/api/data/competencyitems', { skip: 0, take: 200 }))
+        .done(function (eRes, cRes) {
+            (eRes[0] || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+            var rawItems = (cRes[0] && cRes[0].data) ? cRes[0].data : (Array.isArray(cRes[0]) ? cRes[0] : []);
+            rawItems.forEach(function (i) { itemMap[i.itemId] = (i.code || i.itemCode || '') + ' — ' + (i.nameEn || i.titleEn || ''); });
+            grid.refresh();
+        });
+
+    $('#btnComp').dxButton({
+        text: 'Record Competency Assessment', icon: 'add', type: 'success',
+        onClick: function () {
+            $.when(
+                window.epms.lookupItems('employees'),
+                window.epms.lookupItems('periods'),
+                $.getJSON('/api/data/competencyitems', { skip: 0, take: 200 })
+            ).done(function (eRes, pRes, cRes) {
+                var emps = (eRes[0] || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+                var periods = (pRes[0] || []).map(function (p) { return { id: p.id, text: (p.code ? p.code + ' — ' : '') + p.label }; });
+                var rawItems = (cRes[0] && cRes[0].data) ? cRes[0].data : (Array.isArray(cRes[0]) ? cRes[0] : []);
+                var compItems = rawItems.map(function (i) { return { id: i.itemId, text: (i.code || i.itemCode || '') + ' — ' + (i.nameEn || i.titleEn || '') }; });
+                window.epms.openCrud({
+                    title: 'Record Competency Assessment',
+                    url: '/api/v1/competency/assessments/batch',
+                    method: 'PUT',
+                    fields: [
+                        { name: 'employeeId', label: 'Employee Assessed', type: 'select', required: true, items: emps },
+                        { name: 'periodId', label: 'Fiscal Period', type: 'select', required: true, items: periods },
+                        { name: 'itemId', label: 'Competency Item', type: 'select', required: true, items: compItems },
+                        { name: 'assessorEmployeeId', label: 'Assessor', type: 'select', required: true, items: emps },
+                        { name: 'raterType', label: 'Rater Relationship', type: 'select', required: true, items: ['SUPERVISOR', 'PEER', 'SUBORDINATE', 'EXTERNAL'].map(function (r) { return { id: r, text: r }; }) },
+                        { name: 'ratingValue', label: 'Rating (1 to 5)', type: 'number', required: true, min: 1, max: 5 },
+                        { name: 'comment', label: 'Evidence / Behavioral Notes', type: 'textarea' }
+                    ],
+                    data: { raterType: 'SUPERVISOR', ratingValue: 4 },
+                    transform: function (d) { return { items: [d] }; },
+                    onSaved: function () { grid.refresh(); refreshStats(); }
+                });
+            });
+        }
+    });
+    refreshStats();
+})();
+</script>
+}

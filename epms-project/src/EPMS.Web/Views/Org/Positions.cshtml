@@ -1,0 +1,116 @@
+@{
+    ViewData["Title"] = "Job Positions & Families";
+    ViewData["PageTitle"] = "Job Positions & Evaluation Families";
+    ViewData["PageSub"] = "Manage authorized job positions and evaluation families governing results vs. competency vs. 360-degree multi-rater weights.";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("kPosTotal", "Job Positions", "", "Cataloged roles", "mint"),
+        ("kPosMgr", "Managerial Roles", "", "Supervisory positions", "blue"),
+        ("kFamTotal", "Job Families", "", "Beta weighting profiles", "aqua")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Job Positions</h3>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Job Families &amp; Beta Weights</h3>
+    </div>
+    <div id="grid2"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var families = [];
+
+    function refreshStats() {
+        $.when(
+            $.getJSON('/api/data/positions', { skip: 0, take: 300, requireTotalCount: true }),
+            $.getJSON('/api/data/families', { skip: 0, take: 100, requireTotalCount: true })
+        ).done(function (pRes, fRes) {
+            var pRows = (pRes[0] && pRes[0].data) ? pRes[0].data : [];
+            families = (fRes[0] && fRes[0].data) ? fRes[0].data : [];
+            $('#kPosTotal').text(pRes[0].totalCount != null ? pRes[0].totalCount : pRows.length);
+            $('#kPosMgr').text(pRows.filter(function (p) { return !!p.isManagerial; }).length);
+            $('#kFamTotal').text(fRes[0].totalCount != null ? fRes[0].totalCount : families.length);
+        });
+    }
+
+    window.epms.crudGrid('#grid', {
+        url: '/api/data/positions',
+        keyField: 'jobPositionId',
+        entityLabel: 'Position',
+        endpoint: '/api/v1/crud/JobPosition',
+        exportFileName: 'Job_Positions',
+        displayName: function (r) { return r.positionCode + ' — ' + r.titleEn; },
+        defaultData: { isManagerial: false, defaultCompetencyWeightPct: 20, isActive: true },
+        fields: function () {
+            return [
+                { name: 'positionCode', label: 'Position Code', required: true, maxLength: 32 },
+                { name: 'titleEn', label: 'Title (EN)', required: true, maxLength: 160 },
+                { name: 'titleAm', label: 'Title (AM)', maxLength: 160 },
+                { name: 'jobFamilyId', label: 'Job Family', type: 'select', items: families.map(function (f) { return { id: f.jobFamilyId, text: f.familyCode + ' — ' + f.nameEn }; }) },
+                { name: 'defaultCompetencyWeightPct', label: 'Default Competency Weight %', type: 'number', min: 0, max: 100 },
+                { name: 'isManagerial', label: 'Managerial Role', type: 'checkbox' },
+                { name: 'isActive', label: 'Active', type: 'checkbox' }
+            ];
+        },
+        columns: [
+            { dataField: 'positionCode', caption: 'Code', width: 120 },
+            { dataField: 'titleEn', caption: 'Position Title (EN)' },
+            { dataField: 'titleAm', caption: 'Amharic Title', width: 190 },
+            { dataField: 'isManagerial', caption: 'Managerial', width: 110, dataType: 'boolean' },
+            { dataField: 'defaultCompetencyWeightPct', caption: 'Competency Weight %', width: 165, alignment: 'right' },
+            { dataField: 'isActive', caption: 'Active', width: 85, dataType: 'boolean' }
+        ],
+        onAfterSave: refreshStats,
+        onAfterDelete: refreshStats
+    });
+
+    window.epms.crudGrid('#grid2', {
+        url: '/api/data/families',
+        keyField: 'jobFamilyId',
+        entityLabel: 'Job Family',
+        endpoint: '/api/v1/crud/JobFamily',
+        exportFileName: 'Job_Families',
+        displayName: function (r) { return r.familyCode + ' — ' + r.nameEn; },
+        defaultData: { betaResultsPct: 80, betaCompetencyPct: 20, betaMultiRaterPct: 0, isActive: true },
+        fields: [
+            { name: 'familyCode', label: 'Family Code', required: true, maxLength: 30 },
+            { name: 'nameEn', label: 'Family Name (EN)', required: true, maxLength: 150 },
+            { name: 'nameAm', label: 'Family Name (AM)', maxLength: 150 },
+            { name: 'betaResultsPct', label: 'Results Beta %', type: 'number', required: true, min: 0, max: 100 },
+            { name: 'betaCompetencyPct', label: 'Competency Beta %', type: 'number', required: true, min: 0, max: 100 },
+            { name: 'betaMultiRaterPct', label: '360 Multi-Rater Beta %', type: 'number', required: true, min: 0, max: 100 },
+            { name: 'isActive', label: 'Active', type: 'checkbox' }
+        ],
+        validate: function (d) {
+            var sum = Number(d.betaResultsPct || 0) + Number(d.betaCompetencyPct || 0) + Number(d.betaMultiRaterPct || 0);
+            if (Math.abs(sum - 100) > 0.01) return 'Results + Competency + 360 Beta weights must sum to 100% (currently ' + sum + '%).';
+            return null;
+        },
+        columns: [
+            { dataField: 'familyCode', caption: 'Family Code', width: 130 },
+            { dataField: 'nameEn', caption: 'Family Name' },
+            { dataField: 'betaResultsPct', caption: 'Results Beta %', width: 130, alignment: 'right' },
+            { dataField: 'betaCompetencyPct', caption: 'Competency Beta %', width: 155, alignment: 'right' },
+            { dataField: 'betaMultiRaterPct', caption: '360 Multi-Rater %', width: 155, alignment: 'right' },
+            { dataField: 'isActive', caption: 'Active', width: 85, dataType: 'boolean' }
+        ],
+        onAfterSave: refreshStats,
+        onAfterDelete: refreshStats
+    });
+
+    refreshStats();
+})();
+</script>
+}

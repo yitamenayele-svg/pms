@@ -1,0 +1,397 @@
+@{
+    ViewData["Title"] = "Balanced Scorecard Perspectives";
+    ViewData["PageTitle"] = "Balanced Scorecard Perspectives";
+    ViewData["PageSub"] = "Configure Financial, Customer, Internal Business Processes, and Learning and Growth perspectives, inspect multi-year trends, log quarter variance commentary, and drill down from Perspective to Hub to Employee.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fCycle"></div>
+        <div id="tbPersp"></div>
+        <span id="roleScopeBadge" class="badge blue">Scope: Loading...</span>
+        <span id="weightSumBadge" class="badge grey">Total: 0%</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card" style="margin-top:16px">
+    <div class="epms-card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+            <h3>Historical Performance Trends &amp; Multi-Year Comparison</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">Switch between quarterly progression and multi-year comparison (2016&ndash;2018 EFY) or export a PDF report</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <div id="trendPerspFilter"></div>
+            <div id="trendModeGroup"></div>
+            <div id="btnExportTrendPdf"></div>
+        </div>
+    </div>
+    <div id="perspTrendChart" style="height:310px"></div>
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--epms-border,#e2e8f0)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+            <strong>Quarter Variance Commentary (Audit-Persisted)</strong>
+            <div id="commentQuarterSelect"></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:12px">
+            <div id="commentList" style="font-size:12.5px;display:flex;flex-direction:column;gap:6px"></div>
+            <form id="commentForm" style="display:flex;flex-direction:column;gap:6px">
+                <textarea id="commentNote" rows="2" placeholder="Log variance commentary for selected quarter..." style="padding:7px;border:1px solid #cbd5e1;border-radius:6px;font-size:12.5px"></textarea>
+                <div style="display:flex;gap:6px">
+                    <input id="commentAction" type="text" placeholder="Corrective action (optional)..." style="flex:1;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12.5px" />
+                    <button type="submit" class="dx-button dx-button-success dx-button-mode-contained" style="padding:6px 14px;border:none;border-radius:6px;cursor:pointer">Save Note</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="epms-card" style="margin-top:16px">
+    <div class="epms-card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+            <h3>Executive Drilldown: Perspective &rarr; Regional Hub / Unit &rarr; Employee</h3>
+            <span style="font-size:12px;color:var(--epms-muted)" id="drillBreadcrumb">Select a perspective and hub to inspect role-scoped employee scorecards</span>
+        </div>
+        <div id="drillPerspSelect"></div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+        <div>
+            <div style="font-size:11.5px;font-weight:700;text-transform:uppercase;color:var(--epms-muted);margin-bottom:6px">Regional Hubs &amp; Directorates</div>
+            <div id="drillUnitsGrid"></div>
+        </div>
+        <div>
+            <div style="font-size:11.5px;font-weight:700;text-transform:uppercase;color:var(--epms-muted);margin-bottom:6px">Individual Employee Scorecards</div>
+            <div id="drillEmpGrid"></div>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+    var selectedRow = null, gridInst = null, currentCycle = null;
+    var trendMode = 'line', focusPersp = 'ALL', activeQuarter = 'Q2 FY26';
+    var latestTrend = null, latestComments = [], latestDrill = null;
+    var unitsGrid = null, empGrid = null;
+
+    var CANON_PERSP = [
+        { code: 'ALL', label: 'All 4 Perspectives' },
+        { code: 'FINANCIAL', label: 'Financial' },
+        { code: 'CUSTOMER', label: 'Customer' },
+        { code: 'INTERNAL_PROCESS', label: 'Internal Business Processes' },
+        { code: 'LEARNING_GROWTH', label: 'Learning and Growth' }
+    ];
+
+    function refreshSum(rows) {
+        var total = (rows || []).reduce(function (acc, r) { return acc + Number(r.weightPct || 0); }, 0);
+        var cls = Math.abs(total - 100) <= 0.01 ? 'green' : 'red';
+        $('#weightSumBadge').attr('class', 'badge ' + cls).text('Total Weight: ' + total.toFixed(2) + '%');
+    }
+
+    function loadPerspectives() {
+        if (!currentCycle) return;
+        $.getJSON('/api/v1/perspectives?cycleId=' + currentCycle).done(function (rows) {
+            refreshSum(rows);
+            if (!gridInst) {
+                gridInst = window.epms.grid('#grid', {
+                    data: rows, keyField: 'perspectiveId',
+                    columns: [
+                        { dataField: 'displayOrder', caption: 'Order', width: 75 },
+                        { dataField: 'perspectiveCode', caption: 'Code', width: 100 },
+                        { dataField: 'nameEn', caption: 'Perspective Name (EN)' },
+                        { dataField: 'nameAm', caption: 'Amharic Name', width: 200 },
+                        { dataField: 'weightPct', caption: 'Weight %', width: 110, alignment: 'right' },
+                        { dataField: 'isInheritedConfig', caption: 'Cloned', width: 90, dataType: 'boolean' },
+                        { dataField: 'isLocallyOverridden', caption: 'Overridden', width: 100, dataType: 'boolean' },
+                        { dataField: 'isActive', caption: 'Active', width: 85, dataType: 'boolean' }
+                    ],
+                    onSelectionChanged: function (e) { selectedRow = (e.selectedRowsData || [])[0] || null; },
+                    onRowDblClick: function (e) { if (e.data) openEdit(e.data); }
+                });
+            } else {
+                gridInst.option('dataSource', rows);
+            }
+        });
+        loadTrendHistory();
+        loadDrilldown();
+        loadCommentary();
+    }
+
+    function renderTrendChart() {
+        if (!latestTrend) return;
+        var mode = trendMode;
+        if (mode === 'yoy') {
+            var rows = (latestTrend.multiYearComparison || []).filter(function (r) {
+                return focusPersp === 'ALL' || r.perspectiveCode === focusPersp;
+            });
+            window.epms.chart('#perspTrendChart', {
+                dataSource: rows,
+                height: 300,
+                commonSeriesSettings: { argumentField: 'perspective', type: 'bar' },
+                series: [
+                    { valueField: 'y2016', name: '2016 EFY', color: '#94a3b8' },
+                    { valueField: 'y2017', name: '2017 EFY', color: '#0284c7' },
+                    { valueField: 'y2018', name: '2018 EFY', color: '#16a34a' }
+                ],
+                valueAxis: { min: 60, max: 100, title: { text: 'Score %' } },
+                tooltip: { enabled: true, shared: true },
+                legend: { visible: true, verticalAlignment: 'bottom', horizontalAlignment: 'center' }
+            });
+            return;
+        }
+        var allSeries = [
+            { code: 'FINANCIAL', valueField: 'financial', name: 'Financial', color: '#16a34a' },
+            { code: 'CUSTOMER', valueField: 'customer', name: 'Customer', color: '#0284c7' },
+            { code: 'INTERNAL_PROCESS', valueField: 'internalProcess', name: 'Internal Business Processes', color: '#7c3aed' },
+            { code: 'LEARNING_GROWTH', valueField: 'learningGrowth', name: 'Learning and Growth', color: '#d97706' }
+        ].filter(function (s) { return focusPersp === 'ALL' || s.code === focusPersp; });
+        allSeries.push({ valueField: 'target', name: 'Target', type: 'line', color: '#64748b', dashStyle: 'dash', point: { visible: false } });
+
+        window.epms.chart('#perspTrendChart', {
+            dataSource: latestTrend.quarterlyHistory || [],
+            height: 300,
+            commonSeriesSettings: { argumentField: 'quarter', type: mode, point: { visible: mode !== 'bar', size: 6 } },
+            series: allSeries,
+            valueAxis: { min: 60, max: 105, title: { text: 'Achievement %' } },
+            tooltip: { enabled: true, shared: true },
+            legend: { visible: true, verticalAlignment: 'bottom', horizontalAlignment: 'center' },
+            onPointClick: function (e) {
+                if (e && e.target && e.target.argument) {
+                    activeQuarter = String(e.target.argument);
+                    var qs = $('#commentQuarterSelect').dxSelectBox('instance');
+                    if (qs) qs.option('value', activeQuarter);
+                    loadCommentary();
+                }
+            }
+        });
+    }
+
+    function loadTrendHistory() {
+        var qs = currentCycle ? ('?cycleId=' + encodeURIComponent(currentCycle)) : '';
+        $.getJSON('/api/v1/perspectives/trend-history' + qs).done(function (d) {
+            latestTrend = d;
+            var scopeLbl = d.roleScope === 'ENTERPRISE' ? 'Enterprise Scope' : d.roleScope === 'HUB' ? 'Hub Scope (Restricted)' : 'Self Scope (Restricted)';
+            $('#roleScopeBadge').attr('class', 'badge ' + (d.roleScope === 'ENTERPRISE' ? 'green' : 'amber')).text('Scope: ' + scopeLbl);
+            var qItems = (d.quarterlyHistory || []).map(function (q) { return q.quarter; });
+            if (qItems.length) {
+                activeQuarter = qItems[qItems.length - 1];
+                $('#commentQuarterSelect').dxSelectBox({
+                    items: qItems, value: activeQuarter, width: 150,
+                    onValueChanged: function (ev) { activeQuarter = ev.value; loadCommentary(); }
+                });
+            }
+            renderTrendChart();
+        });
+    }
+
+    function loadCommentary() {
+        var qs = '?quarter=' + encodeURIComponent(activeQuarter || '');
+        if (currentCycle) qs += '&cycleId=' + encodeURIComponent(currentCycle);
+        $.getJSON('/api/v1/perspectives/commentary' + qs).done(function (rows) {
+            latestComments = rows || [];
+            var host = $('#commentList').empty();
+            if (!latestComments.length) {
+                host.append($('<div style="color:var(--epms-muted);font-style:italic">').text('No variance notes logged for ' + activeQuarter + '.'));
+                return;
+            }
+            latestComments.forEach(function (c) {
+                var card = $('<div style="border:1px solid #e2e8f0;border-radius:6px;padding:7px 9px;background:#f8fafc">');
+                card.append($('<div style="font-weight:600;margin-bottom:2px">').text((c.perspectiveCode || 'ALL') + ' · ' + (c.author || 'user')));
+                card.append($('<div>').text(c.note || ''));
+                if (c.correctiveAction) card.append($('<div style="color:#15803d;font-size:11.5px;margin-top:2px">').text('Action: ' + c.correctiveAction));
+                host.append(card);
+            });
+        });
+    }
+
+    $('#commentForm').on('submit', function (e) {
+        e.preventDefault();
+        var note = ($('#commentNote').val() || '').trim();
+        if (!note) return;
+        window.epms.postJson('/api/v1/perspectives/commentary', {
+            cycleId: currentCycle,
+            quarter: activeQuarter,
+            perspectiveCode: focusPersp,
+            note: note,
+            correctiveAction: ($('#commentAction').val() || '').trim() || null
+        }).done(function () {
+            $('#commentNote').val('');
+            $('#commentAction').val('');
+            window.epms.toast('Quarter variance commentary saved to audit trail.');
+            loadCommentary();
+        }).fail(function (xhr) {
+            window.epms.toast(window.epms.apiError(xhr), 'error');
+        });
+    });
+
+    function loadDrilldown(unitId) {
+        var qs = '?perspectiveCode=' + encodeURIComponent(focusPersp === 'ALL' ? 'CUSTOMER' : focusPersp);
+        if (currentCycle) qs += '&cycleId=' + encodeURIComponent(currentCycle);
+        if (unitId) qs += '&unitId=' + encodeURIComponent(unitId);
+        $.getJSON('/api/v1/perspectives/drilldown' + qs).done(function (d) {
+            latestDrill = d;
+            $('#drillBreadcrumb').text('Perspective: ' + d.perspectiveCode + ' · Scope: ' + d.roleScope + ' · ' + (d.units || []).length + ' unit(s), ' + (d.employees || []).length + ' employee(s)');
+            if (!unitsGrid) {
+                unitsGrid = window.epms.grid('#drillUnitsGrid', {
+                    data: d.units || [], keyField: 'unitId',
+                    columns: [
+                        { dataField: 'unitCode', caption: 'Code', width: 90 },
+                        { dataField: 'name', caption: 'Hub / Directorate' },
+                        { dataField: 'scorePct', caption: 'Score %', width: 85, alignment: 'right', format: '#,##0.0' },
+                        { dataField: 'completenessPct', caption: 'Comp %', width: 80, alignment: 'right', format: '#,##0.0' }
+                    ],
+                    onSelectionChanged: function (ev) {
+                        var row = (ev.selectedRowsData || [])[0];
+                        if (row) loadDrilldown(row.unitId);
+                    }
+                });
+            } else {
+                unitsGrid.option('dataSource', d.units || []);
+            }
+            if (!empGrid) {
+                empGrid = window.epms.grid('#drillEmpGrid', {
+                    data: d.employees || [], keyField: 'employeeId',
+                    columns: [
+                        { dataField: 'employeeCode', caption: 'Emp ID', width: 95 },
+                        { dataField: 'fullName', caption: 'Employee' },
+                        { dataField: 'gradeCode', caption: 'Grade', width: 70 },
+                        { dataField: 'scorePct', caption: 'Score %', width: 85, alignment: 'right', format: '#,##0.0' }
+                    ]
+                });
+            } else {
+                empGrid.option('dataSource', d.employees || []);
+            }
+        });
+    }
+
+    function perspFields() {
+        return [
+            { name: 'perspectiveCode', label: 'Code (FIN, CUS, INT, LRN)', required: true, maxLength: 16 },
+            { name: 'nameEn', label: 'Name (EN)', required: true, maxLength: 120 },
+            { name: 'nameAm', label: 'Name (AM)', maxLength: 120 },
+            { name: 'weightPct', label: 'Weight %', type: 'number', required: true, min: 0, max: 100 },
+            { name: 'displayOrder', label: 'Display Order', type: 'number', min: 1, max: 20 },
+            { name: 'isActive', label: 'Active', type: 'checkbox' }
+        ];
+    }
+
+    function openEdit(r) {
+        window.epms.openCrud({
+            title: 'Edit Perspective — ' + r.perspectiveCode,
+            url: '/api/v1/perspectives/' + r.perspectiveId, method: 'PUT',
+            data: Object.assign({}, r),
+            fields: perspFields(),
+            onSaved: loadPerspectives
+        });
+    }
+
+    $('#trendPerspFilter').dxSelectBox({
+        items: CANON_PERSP, displayExpr: 'label', valueExpr: 'code', value: focusPersp, width: 210,
+        onValueChanged: function (ev) {
+            focusPersp = ev.value || 'ALL';
+            renderTrendChart();
+            loadDrilldown();
+        }
+    });
+
+    $('#drillPerspSelect').dxSelectBox({
+        items: CANON_PERSP.filter(function (p) { return p.code !== 'ALL'; }),
+        displayExpr: 'label', valueExpr: 'code', value: 'CUSTOMER', width: 220,
+        onValueChanged: function (ev) {
+            focusPersp = ev.value || 'CUSTOMER';
+            var tf = $('#trendPerspFilter').dxSelectBox('instance');
+            if (tf) tf.option('value', focusPersp);
+            renderTrendChart();
+            loadDrilldown();
+        }
+    });
+
+    $('#trendModeGroup').dxButtonGroup({
+        items: [
+            { text: 'Line', mode: 'line' },
+            { text: 'Area', mode: 'area' },
+            { text: 'Bar', mode: 'bar' },
+            { text: 'Multi-Year', mode: 'yoy' }
+        ],
+        keyExpr: 'mode', selectedItemKeys: ['line'],
+        onItemClick: function (ev) { trendMode = ev.itemData.mode; renderTrendChart(); }
+    });
+
+    $('#btnExportTrendPdf').dxButton({
+        text: 'Export Trend PDF', icon: 'exportpdf', type: 'success',
+        onClick: function () {
+            if (!latestTrend) { window.epms.toast('Wait for trend data to load.', 'warning'); return; }
+            window.epms.exportStructuredPdf(
+                'BSC Perspective Historical Trend & Multi-Year Report',
+                'Cycle: ' + (latestTrend.cycleLabel || '') + ' | Focus: ' + focusPersp + ' | Scope: ' + latestTrend.roleScope,
+                [
+                    {
+                        heading: '1. Quarterly Perspective Progression',
+                        columns: ['Quarter', 'Financial %', 'Customer %', 'Internal Processes %', 'Learning & Growth %', 'Target %', 'Composite %'],
+                        rows: (latestTrend.quarterlyHistory || []).map(function (q) {
+                            return [q.quarter, q.financial, q.customer, q.internalProcess, q.learningGrowth, q.target, q.composite];
+                        })
+                    },
+                    {
+                        heading: '2. Multi-Year Comparison (2016-2018 EFY)',
+                        columns: ['Perspective', '2016 EFY %', '2017 EFY %', '2018 EFY %', 'YoY Delta'],
+                        rows: (latestTrend.multiYearComparison || []).map(function (r) {
+                            return [r.perspective, r.y2016, r.y2017, r.y2018, (r.yoyDelta >= 0 ? '+' : '') + r.yoyDelta];
+                        })
+                    },
+                    {
+                        heading: '3. Quarter Variance Commentary (' + activeQuarter + ')',
+                        columns: ['Perspective', 'Author', 'Commentary', 'Corrective Action'],
+                        rows: (latestComments || []).map(function (c) {
+                            return [c.perspectiveCode, c.author, c.note, c.correctiveAction || '—'];
+                        })
+                    }
+                ],
+                'EPSS_Perspective_Trends_' + new Date().toISOString().slice(0, 10)
+            );
+        }
+    });
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        var firstId = cycles && cycles.length ? cycles[0].id : null;
+        $('#fCycle').dxSelectBox({
+            dataSource: cycles, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 250, value: firstId,
+            onValueChanged: function (e) { currentCycle = e.value; loadPerspectives(); }
+        });
+        currentCycle = firstId;
+        loadPerspectives();
+    });
+
+    window.epms.toolbar('#tbPersp', [
+        { text: 'New Perspective', icon: 'add', type: 'success', onClick: function () {
+            if (!currentCycle) { window.epms.toast('Select a cycle first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'New BSC Perspective', url: '/api/v1/perspectives',
+                data: { cycleId: currentCycle, displayOrder: 5, weightPct: 0, isActive: true },
+                fields: perspFields(),
+                onSaved: loadPerspectives
+            });
+        } },
+        { text: 'Edit Selected', icon: 'edit', onClick: function () {
+            if (!selectedRow) { window.epms.toast('Select a perspective row first.', 'warning'); return; }
+            openEdit(selectedRow);
+        } },
+        { text: 'Reconcile & Save Weights (100%)', icon: 'save', onClick: function () {
+            if (!gridInst) return;
+            var rows = gridInst.getVisibleRows().map(function (r) { return r.data; });
+            var items = rows.map(function (r) { return { perspectiveId: r.perspectiveId, weightPct: Number(r.weightPct || 0) }; });
+            window.epms.putJson('/api/v1/perspectives/weights', { items: items })
+                .done(function () { window.epms.toast('Perspective weights verified and saved.'); loadPerspectives(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Delete Selected', icon: 'trash', type: 'danger', onClick: function () {
+            if (!selectedRow) { window.epms.toast('Select a perspective row first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Perspective', 'Delete perspective "' + selectedRow.nameEn + '"?', function () {
+                window.epms.deleteJson('/api/v1/perspectives/' + selectedRow.perspectiveId)
+                    .done(function () { window.epms.toast('Deleted.'); selectedRow = null; loadPerspectives(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        } }
+    ]);
+</script>
+}

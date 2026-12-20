@@ -1,0 +1,171 @@
+@{
+    ViewData["Title"] = "KPI Catalogue";
+    ViewData["PageTitle"] = "Enterprise KPI Catalogue";
+    ViewData["PageSub"] = "Cross-objective catalog of strategic and operational Key Performance Indicators with scoring methods, weights, caps, and ownership.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fPerspective"></div>
+        <div id="tbCatalogue"></div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+    var selectedKpi = null, gridInst = null, currentPerspective = null;
+    var perspMap = {}, perspList = [];
+
+    function canonCat(code) {
+        var c = String(code || '').toUpperCase();
+        if (c === 'FIN' || c === 'FINANCIAL') return 'FINANCIAL';
+        if (c === 'CUS' || c === 'CUSTOMER') return 'CUSTOMER';
+        if (c === 'LRN' || c === 'LEARNING') return 'LEARNING';
+        return 'PROCESS';
+    }
+
+    gridInst = window.epms.grid('#grid', {
+        url: '/api/data/kpis', keyField: 'kpiId', filterRow: true,
+        columns: [
+            { dataField: 'kpiCode', caption: 'Code', width: 120 },
+            { dataField: 'perspectiveId', caption: 'BSC Perspective', width: 190, calculateDisplayValue: function (r) { return perspMap[r.perspectiveId] || r.category || '—'; }, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.text || '—')); } },
+            { dataField: 'nameEn', caption: 'KPI Name (EN)' },
+            { dataField: 'category', caption: 'Category', width: 110, visible: false },
+            { dataField: 'kpiType', caption: 'Direction', width: 150 },
+            { dataField: 'accumulationMethod', caption: 'Accumulation', width: 145 },
+            { dataField: 'annualTargetValue', caption: 'Annual Target', width: 120, alignment: 'right' },
+            { dataField: 'unitOfMeasure', caption: 'Unit', width: 75 },
+            { dataField: 'weightPct', caption: 'Weight %', width: 90, alignment: 'right' },
+            { dataField: 'capPct', caption: 'Cap %', width: 80, alignment: 'right' },
+            { dataField: 'isLeadingIndicator', caption: 'Leading', width: 85, dataType: 'boolean' },
+            { dataField: 'status', caption: 'Status', width: 100, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } }
+        ],
+        onSelectionChanged: function (e) { selectedKpi = (e.selectedRowsData || [])[0] || null; },
+        onRowDblClick: function (e) { if (e.data) location.href = '/Planning/KpiDetail?id=' + e.data.kpiId; }
+    });
+
+    window.epms.lookupItems('perspectives').done(function (ps) {
+        perspList = ps || [];
+        perspMap = {};
+        perspList.forEach(function (p) { perspMap[p.id] = p.label; });
+        var filterItems = [{ id: null, label: 'All Perspectives' }].concat(perspList);
+        $('#fPerspective').dxSelectBox({
+            dataSource: filterItems, displayExpr: 'label', valueExpr: 'id', searchEnabled: true,
+            placeholder: 'Filter by Perspective', width: 250, value: null,
+            onValueChanged: function (e) {
+                currentPerspective = e.value || null;
+                if (currentPerspective) gridInst.filter(['perspectiveId', '=', currentPerspective]);
+                else gridInst.clearFilter();
+            }
+        });
+        gridInst.repaint();
+    });
+
+    function openModal(existing) {
+        $.when(
+            window.epms.lookupItems('perspectives'),
+            window.epms.lookupItems('objectives'),
+            window.epms.lookupItems('units'),
+            window.epms.lookupItems('employees')
+        ).done(function (pRes, oRes, uRes, eRes) {
+            var allPersps = pRes[0] || [];
+            var allObjs = oRes[0] || [];
+            var initPersp = existing ? existing.perspectiveId : (currentPerspective || (allPersps[0] ? allPersps[0].id : null));
+            if (!initPersp && existing && existing.objectiveId) {
+                var matchedObj = allObjs.find(function (o) { return o.id === existing.objectiveId; });
+                if (matchedObj) initPersp = matchedObj.perspectiveId;
+            }
+            function objsFor(pid) {
+                return (pid ? allObjs.filter(function (o) { return o.perspectiveId === pid; }) : allObjs)
+                    .map(function (o) { return { id: o.id, text: o.code + ' — ' + o.label }; });
+            }
+            var dupTimer = null;
+            function runDupCheck(fd, setWarning) {
+                clearTimeout(dupTimer);
+                if ((!fd.perspectiveId && !fd.objectiveId) || (!fd.kpiCode && !fd.nameEn)) { setWarning('', false); return; }
+                dupTimer = setTimeout(function () {
+                    var qs = 'perspectiveId=' + encodeURIComponent(fd.perspectiveId || '')
+                        + '&objectiveId=' + encodeURIComponent(fd.objectiveId || '')
+                        + '&code=' + encodeURIComponent(fd.kpiCode || '')
+                        + '&name=' + encodeURIComponent(fd.nameEn || '')
+                        + (existing ? '&excludeId=' + encodeURIComponent(existing.kpiId) : '');
+                    $.getJSON('/api/v1/kpis/check-duplicate?' + qs).done(function (res) {
+                        if (res && res.duplicate && res.matches && res.matches.length) {
+                            var m = res.matches[0];
+                            setWarning('Duplicate prevented: "' + m.code + ' — ' + m.name + '" already exists under this Balanced Scorecard Perspective. Please reuse the existing KPI instead of creating a duplicate.', true);
+                        } else {
+                            setWarning('', false);
+                        }
+                    });
+                }, 260);
+            }
+            var fields = [
+                { name: 'perspectiveId', label: 'BSC Perspective', type: 'select', required: true, colSpan: 2, items: allPersps.map(function (p) { return { id: p.id, text: p.code + ' — ' + p.label }; }) },
+                { name: 'objectiveId', label: 'Strategic Objective (Filtered by Perspective)', type: 'select', required: true, colSpan: 2, items: objsFor(initPersp) },
+                { name: 'kpiCode', label: 'KPI Code', required: true, maxLength: 32 },
+                { name: 'category', label: 'Category (Auto-Synced)', type: 'select', readOnly: true, items: ['FINANCIAL', 'CUSTOMER', 'PROCESS', 'LEARNING'].map(function (c) { return { id: c, text: c }; }) },
+                { name: 'nameEn', label: 'KPI Name (EN)', required: true, maxLength: 250, colSpan: 2 },
+                { name: 'kpiType', label: 'Direction', type: 'select', required: true, items: ['HIGHER_IS_BETTER', 'LOWER_IS_BETTER', 'BAND_TOLERANCE', 'BINARY', 'MILESTONE'].map(function (t) { return { id: t, text: t }; }) },
+                { name: 'accumulationMethod', label: 'Accumulation', type: 'select', required: true, items: ['CUMULATIVE_SUM', 'PERIOD_RATE', 'POINT_IN_TIME', 'LATEST_VALUE', 'WEIGHTED_AVERAGE'].map(function (a) { return { id: a, text: a }; }) },
+                { name: 'unitOfMeasure', label: 'Unit', required: true, maxLength: 24 },
+                { name: 'annualTargetValue', label: 'Annual Target', type: 'number' },
+                { name: 'weightPct', label: 'Weight %', type: 'number', required: true, min: 0, max: 100 },
+                { name: 'capPct', label: 'Cap %', type: 'number', min: 100, max: 300 },
+                { name: 'evidenceRequired', label: 'Evidence Policy', type: 'select', items: ['OPTIONAL', 'MANDATORY'].map(function (e) { return { id: e, text: e }; }) },
+                { name: 'ownerUnitId', label: 'Owner Unit', type: 'select', items: (uRes[0] || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
+                { name: 'ownerEmployeeId', label: 'Owner Employee', type: 'select', items: (eRes[0] || []).map(function (e) { return { id: e.id, text: e.label }; }) },
+                { name: 'isLeadingIndicator', label: 'Leading Indicator', type: 'checkbox' }
+            ];
+            var pSel = allPersps.find(function (x) { return x.id === initPersp; });
+            window.epms.openCrud({
+                title: existing ? 'Edit KPI — ' + existing.kpiCode : 'New KPI',
+                intro: 'Select a Balanced Scorecard Perspective first. Only Strategic Objectives belonging to that perspective are listed, and duplicate KPI codes or names within the same perspective are blocked.',
+                url: existing ? '/api/v1/kpis/' + existing.kpiId : '/api/v1/kpis',
+                method: existing ? 'PUT' : 'POST',
+                data: existing ? Object.assign({}, existing, { perspectiveId: initPersp }) : { perspectiveId: initPersp, category: canonCat(pSel && pSel.code), kpiType: 'HIGHER_IS_BETTER', accumulationMethod: 'PERIOD_RATE', unitOfMeasure: '%', weightPct: 25, floorPct: 0, capPct: 120, evidenceRequired: 'OPTIONAL' },
+                fields: fields,
+                onFieldChanged: function (ev, form, fd, setWarning) {
+                    if (ev.dataField === 'perspectiveId') {
+                        var filtered = objsFor(ev.value);
+                        var objEditor = form.getEditor('objectiveId');
+                        if (objEditor) objEditor.option({ items: filtered, value: null });
+                        fd.objectiveId = null;
+                        var pObj = allPersps.find(function (x) { return x.id === ev.value; });
+                        var cat = canonCat(pObj && pObj.code);
+                        fd.category = cat;
+                        var catEditor = form.getEditor('category');
+                        if (catEditor) catEditor.option('value', cat);
+                    }
+                    if (ev.dataField === 'perspectiveId' || ev.dataField === 'objectiveId' || ev.dataField === 'kpiCode' || ev.dataField === 'nameEn') {
+                        runDupCheck(fd, setWarning);
+                    }
+                },
+                onSaved: function () { gridInst.refresh(); }
+            });
+        });
+    }
+
+    window.epms.toolbar('#tbCatalogue', [
+        { text: 'New KPI', icon: 'add', type: 'success', onClick: function () { openModal(null); } },
+        { text: 'Edit Selected', icon: 'edit', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }
+            openModal(selectedKpi);
+        } },
+        { text: 'Formula & Measurement Config', icon: 'preferences', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }
+            location.href = '/Planning/KpiDetail?id=' + selectedKpi.kpiId;
+        } },
+        { text: 'Delete Selected', icon: 'trash', type: 'danger', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }
+            window.epms.confirmAction('Delete KPI', 'Delete KPI "' + selectedKpi.kpiCode + '"?', function () {
+                window.epms.deleteJson('/api/v1/kpis/' + selectedKpi.kpiId)
+                    .done(function () { window.epms.toast('KPI deleted.'); selectedKpi = null; gridInst.refresh(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        } }
+    ]);
+</script>
+}

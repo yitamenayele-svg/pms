@@ -1,0 +1,38 @@
+@* Reusable EPMS KPI Summary Strip Partial
+   Accepts ViewData["Kpis"] as IEnumerable<(string Id, string Label, string DeltaId, string Delta, string Tone)> *@
+@{
+    var kpis = ViewData["Kpis"] as IEnumerable<(string Id, string Label, string DeltaId, string Delta, string Tone)>;
+}
+@if (kpis is not null)
+{
+    <div class="kpi-row">
+        @foreach (var k in kpis)
+        {
+            var cls = string.IsNullOrWhiteSpace(k.Tone) ? "kpi-card mint" : $"kpi-card {k.Tone}";
+            var ico = k.Tone switch
+            {
+                "red" or "rose" => "arrowdown",
+                "amber" => "arrowup",
+                "aqua" => "check",
+                "blue" or "sky" => "hierarchy",
+                "lavender" => "chart",
+                _ => "chart"
+            };
+            <div class="@cls">
+                <div class="kpi-head">
+                    <div class="label">@k.Label</div>
+                    <i class="dx-icon @ico kpi-ico" aria-hidden="true"></i>
+                </div>
+                <div class="value" id="@k.Id">—</div>
+                @if (!string.IsNullOrWhiteSpace(k.DeltaId))
+                {
+                    <div class="delta" id="@k.DeltaId">@k.Delta</div>
+                }
+                else
+                {
+                    <div class="delta">@k.Delta</div>
+                }
+            </div>
+        }
+    </div>
+}

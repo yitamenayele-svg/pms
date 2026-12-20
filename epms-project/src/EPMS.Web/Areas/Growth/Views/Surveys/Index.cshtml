@@ -1,0 +1,209 @@
+@{
+    ViewData["Title"] = "Engagement Surveys";
+    ViewData["PageTitle"] = "Engagement & Pulse Surveys";
+    ViewData["PageSub"] = "Manage organization pulse surveys, submit anonymous responses, inspect aggregated question scores, and close completed campaigns.";
+    ViewData["ToolbarSlots"] = new[] { "btnRefresh", "btnRespond", "btnResults", "btnCloseSurvey" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Surveys</div><div class="value" id="kTotal">—</div><div class="delta">All campaigns</div></div>
+    <div class="kpi-card green"><div class="label">Open Surveys</div><div class="value" id="kOpen">—</div><div class="delta">Accepting responses</div></div>
+    <div class="kpi-card"><div class="label">Closed Surveys</div><div class="value" id="kClosed">—</div><div class="delta">Archived results</div></div>
+    <div class="kpi-card"><div class="label">Questions</div><div class="value" id="kQuestions">—</div><div class="delta">Current view</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Surveys</h3>
+        <span class="epms-muted" style="font-size:12.5px">Select a survey to filter its questions, submit a response, or inspect aggregated results</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Questions — <span id="qScope">All Questions</span></h3>
+        <div id="btnAllQuestions"></div>
+    </div>
+    <div id="grid2"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var selectedSurvey = null;
+    var surveyGrid = null, qGrid = null;
+
+    function openRespondPopup(survey) {
+        if (!survey) { window.epms.toast('Select an OPEN survey first.', 'warning'); return; }
+        if (survey.status !== 'OPEN') { window.epms.toast('This survey is closed.', 'warning'); return; }
+        $.getJSON('/api/v1/surveys/' + survey.surveyId).done(function (d) {
+            var qs = d.questions || [];
+            if (!qs.length) { window.epms.toast('This survey has no questions configured.', 'warning'); return; }
+            var formModel = {};
+            var items = qs.map(function (q, idx) {
+                var key = 'q_' + idx;
+                if (q.questionType === 'TEXT') {
+                    formModel[key] = '';
+                    return { dataField: key, label: { text: (idx + 1) + '. ' + q.textEn }, editorType: 'dxTextArea', editorOptions: { height: 70 }, colSpan: 2 };
+                }
+                formModel[key] = 4;
+                return { dataField: key, label: { text: (idx + 1) + '. ' + q.textEn + ' (1–5)' }, editorType: 'dxNumberBox', editorOptions: { min: 1, max: 5, showSpinButtons: true }, isRequired: true };
+            });
+
+            var p = $('<div>').appendTo(document.body);
+            p.dxPopup({
+                title: 'Respond: ' + survey.title, width: Math.min(700, window.innerWidth - 24), height: 'auto', maxHeight: '88vh',
+                showTitle: true, dragEnabled: true, onHidden: function () { p.remove(); },
+                contentTemplate: function (el) {
+                    if (survey.isAnonymous) {
+                        $('<div class="epms-callout" style="margin-bottom:12px">').text('Anonymous survey — your identity is hashed before storage and cannot be traced to individual answers.').appendTo(el);
+                    }
+                    var f = $('<div>').appendTo(el).dxForm({
+                        formData: formModel, items: items, colCount: 1, showColonAfterLabel: false
+                    }).dxForm('instance');
+                    var row = $('<div class="epms-form-actions">').appendTo(el);
+                    $('<div>').appendTo(row).dxButton({
+                        text: 'Submit Response', icon: 'check', type: 'success',
+                        onClick: function () {
+                            if (!f.validate().isValid) return;
+                            var fd = f.option('formData');
+                            var answers = qs.map(function (q, idx) {
+                                var v = fd['q_' + idx];
+                                return q.questionType === 'TEXT'
+                                    ? { questionId: q.questionId, textAnswer: v || '' }
+                                    : { questionId: q.questionId, ratingValue: Number(v || 0) };
+                            });
+                            window.epms.postJson('/api/v1/surveys/' + survey.surveyId + '/responses', { answers: answers })
+                                .done(function (res) { window.epms.toast('Recorded ' + res.accepted + ' answer(s).'); p.dxPopup('hide'); })
+                                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        }
+                    });
+                    $('<div>').appendTo(row).dxButton({ text: 'Cancel', icon: 'close', onClick: function () { p.dxPopup('hide'); } });
+                }
+            }).dxPopup('instance').show();
+        });
+    }
+
+    function openResultsPopup(survey) {
+        if (!survey) { window.epms.toast('Select a survey first.', 'warning'); return; }
+        $.getJSON('/api/v1/surveys/' + survey.surveyId + '/results').done(function (d) {
+            var results = d.results || [];
+            window.epms.openDetail('Survey Results: ' + survey.title, function (el) {
+                $('<div class="epms-callout" style="margin-bottom:12px">').text('Unique respondents: ' + (d.respondents || 0) + ' · Questions analyzed: ' + results.length).appendTo(el);
+                var ratingRows = results.filter(function (r) { return r.questionType !== 'TEXT'; });
+                if (ratingRows.length) {
+                    var chartEl = $('<div style="height:240px;margin-bottom:14px">').appendTo(el);
+                    window.epms.chart(chartEl, {
+                        dataSource: ratingRows.map(function (r, idx) { return { q: 'Q' + (idx + 1), average: Number(r.average || 0) }; }),
+                        commonSeriesSettings: { argumentField: 'q', type: 'bar', color: '#16a34a' },
+                        series: [{ valueField: 'average', name: 'Average Rating (1–5)' }],
+                        legend: { visible: false },
+                        valueAxis: { visualRange: [0, 5] }
+                    });
+                }
+                $('<div>').appendTo(el).dxDataGrid({
+                    dataSource: results, keyExpr: 'questionId', showBorders: true, wordWrapEnabled: true, paging: { pageSize: 8 },
+                    columns: [
+                        { dataField: 'textEn', caption: 'Question', minWidth: 240 },
+                        { dataField: 'questionType', caption: 'Type', width: 120 },
+                        { dataField: 'responses', caption: 'Responses', width: 100, alignment: 'right' },
+                        { dataField: 'average', caption: 'Avg Score', width: 105, alignment: 'right', customizeText: function (c) { return c.value ? Number(c.value).toFixed(2) : '—'; } },
+                        { dataField: 'texts', caption: 'Sample Comments', calculateDisplayValue: function (r) { return (r.texts || []).slice(0, 3).join(' | ') || '—'; } }
+                    ]
+                });
+            }, 820);
+        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    surveyGrid = window.epms.grid('#grid', {
+        url: '/api/data/EngagementSurvey',
+        keyField: 'surveyId',
+        exportFileName: 'Engagement_Surveys',
+        onRowDblClick: function (e) { openResultsPopup(e.data); },
+        onSelectionChanged: function (e) {
+            selectedSurvey = (e.selectedRowsData || [])[0] || null;
+            if (selectedSurvey && qGrid) {
+                $('#qScope').text(selectedSurvey.title);
+                qGrid.filter(['surveyId', '=', selectedSurvey.surveyId]);
+            }
+        },
+        onContentReady: function (e) {
+            var rows = e.component.getVisibleRows().map(function (r) { return r.data; }).filter(Boolean);
+            $('#kTotal').text(e.component.totalCount() >= 0 ? e.component.totalCount() : rows.length);
+            $('#kOpen').text(rows.filter(function (x) { return x.status === 'OPEN'; }).length);
+            $('#kClosed').text(rows.filter(function (x) { return x.status === 'CLOSED'; }).length);
+        },
+        columns: [
+            { dataField: 'title', caption: 'Survey Title', minWidth: 220 },
+            { dataField: 'description', caption: 'Description', minWidth: 220 },
+            { dataField: 'isAnonymous', caption: 'Anonymous', dataType: 'boolean', width: 105 },
+            { dataField: 'status', caption: 'Status', width: 110, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'createdBy', caption: 'Created By', width: 150 },
+            { dataField: 'createdAtUtc', caption: 'Created', dataType: 'datetime', width: 155, sortOrder: 'desc' }
+        ]
+    });
+
+    qGrid = window.epms.grid('#grid2', {
+        url: '/api/data/SurveyQuestion',
+        keyField: 'questionId',
+        exportFileName: 'Survey_Questions',
+        onContentReady: function (e) {
+            $('#kQuestions').text(e.component.getVisibleRows().filter(function (r) { return r.rowType === 'data'; }).length);
+        },
+        columns: [
+            { dataField: 'displayOrder', caption: '#', width: 70, alignment: 'right', sortOrder: 'asc' },
+            { dataField: 'textEn', caption: 'Question Prompt', minWidth: 300 },
+            { dataField: 'questionType', caption: 'Question Type', width: 150, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } }
+        ]
+    });
+
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', onClick: function () { surveyGrid.refresh(); qGrid.refresh(); } });
+    $('#btnRespond').dxButton({ text: 'Take Survey', icon: 'edit', type: 'default', onClick: function () { openRespondPopup(selectedSurvey); } });
+    $('#btnResults').dxButton({ text: 'View Results', icon: 'chart', onClick: function () { openResultsPopup(selectedSurvey); } });
+    $('#btnCloseSurvey').dxButton({
+        text: 'Close Survey', icon: 'lock',
+        onClick: function () {
+            if (!selectedSurvey) { window.epms.toast('Select a survey first.', 'warning'); return; }
+            window.epms.confirmAction('Close Survey', 'Close "' + selectedSurvey.title + '" so no further responses are accepted?', function () {
+                window.epms.postJson('/api/v1/surveys/' + selectedSurvey.surveyId + '/close', {})
+                    .done(function () { window.epms.toast('Survey closed.'); surveyGrid.refresh(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+    $('#btnAdd').dxButton({
+        text: 'New Survey', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.openCrud({
+                title: 'Create Pulse / Engagement Survey',
+                url: '/api/v1/surveys',
+                wide: true,
+                data: { isAnonymous: true, questionType: 'RATING_1_5', questionsText: 'I feel supported by my manager.\nGoals and priorities for this period are clear.' },
+                fields: [
+                    { name: 'title', label: 'Survey Title', required: true, colSpan: 2 },
+                    { name: 'isAnonymous', label: 'Anonymous Responses', type: 'checkbox' },
+                    { name: 'questionType', label: 'Default Question Format', type: 'select', items: ['RATING_1_5', 'TEXT'].map(function (t) { return { id: t, text: t }; }) },
+                    { name: 'description', label: 'Description / Guidance', type: 'textarea', colSpan: 2 },
+                    { name: 'questionsText', label: 'Questions (one per line)', type: 'textarea', height: 110, required: true, colSpan: 2 }
+                ],
+                transform: function (d) {
+                    var lines = String(d.questionsText || '').split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+                    return {
+                        title: d.title,
+                        description: d.description || '',
+                        isAnonymous: !!d.isAnonymous,
+                        questions: lines.map(function (t) { return { textEn: t, questionType: d.questionType || 'RATING_1_5' }; })
+                    };
+                },
+                onSaved: function () { surveyGrid.refresh(); qGrid.refresh(); }
+            });
+        }
+    });
+    $('#btnAllQuestions').dxButton({ text: 'Show All Questions', icon: 'clear', onClick: function () { selectedSurvey = null; $('#qScope').text('All Questions'); qGrid.clearFilter(); } });
+})();
+</script>
+}

@@ -1,0 +1,70 @@
+@{
+    ViewData["Title"] = "Allocation Reconciliation";
+    ViewData["PageTitle"] = "Allocation Reconciliation";
+    ViewData["PageSub"] = "Verify that cascaded child share percentages and volume allocations reconcile cleanly to parent KPI targets.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fCycle"></div>
+        <div id="btnRecon"></div>
+    </div>
+    <h3>Parent KPI Reconciliation Summary</h3>
+    <div id="reconGrid"></div>
+</div>
+
+<div class="epms-card">
+    <h3>All Cascading Links</h3>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+    var reconGridInst = null;
+    var grid = window.epms.grid('#grid', { url: '/api/data/links', keyField: 'linkId' });
+
+    function loadRecon(cid) {
+        if (!cid) return;
+        $.when($.getJSON('/api/v1/cascading/reconciliation?cycleId=' + cid), window.epms.lookupItems('kpis')).done(function (rRes, kRes) {
+            var rows = rRes[0] || [];
+            var kMap = {}; (kRes[0] || []).forEach(function (k) { kMap[k.id] = k.code + ' — ' + k.label; });
+            var enriched = rows.map(function (r) {
+                return {
+                    parentKpiId: r.parentKpiId || 'Objective-Level',
+                    parentKpiName: r.parentKpiId ? (kMap[r.parentKpiId] || r.parentKpiId) : 'Objective-Level Link',
+                    children: r.children,
+                    shareSum: Number(r.shareSum || 0),
+                    status: Math.abs(Number(r.shareSum || 0) - 100) <= 0.01 ? 'RECONCILED' : 'VARIANCE'
+                };
+            });
+            if (!reconGridInst) {
+                reconGridInst = window.epms.grid('#reconGrid', {
+                    data: enriched, keyField: 'parentKpiId',
+                    columns: [
+                        { dataField: 'parentKpiName', caption: 'Parent KPI' },
+                        { dataField: 'children', caption: 'Child Links', width: 110, alignment: 'right' },
+                        { dataField: 'shareSum', caption: 'Share Sum %', width: 130, alignment: 'right' },
+                        { dataField: 'status', caption: 'Reconciliation', width: 140, cellTemplate: function (el, info) {
+                            el.html(info.value === 'RECONCILED' ? '<span class="badge green">RECONCILED (100%)</span>' : '<span class="badge amber">CHECK SHARE (' + Number(info.data.shareSum).toFixed(1) + '%)</span>');
+                        } }
+                    ]
+                });
+            } else {
+                reconGridInst.option('dataSource', enriched);
+            }
+        });
+    }
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        var first = cycles && cycles.length ? cycles[0].id : null;
+        var box = $('#fCycle').dxSelectBox({
+            dataSource: cycles, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 240, value: first,
+            onValueChanged: function (e) { loadRecon(e.value); }
+        }).dxSelectBox('instance');
+        $('#btnRecon').dxButton({ text: 'Check Reconciliation', icon: 'equal', type: 'success', onClick: function () { loadRecon(box.option('value')); grid.refresh(); } });
+        if (first) loadRecon(first);
+    });
+</script>
+}

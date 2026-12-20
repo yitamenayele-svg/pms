@@ -1,0 +1,13 @@
+{
+  "name": "EPMS BSC — Ethiopian Pharmaceutical Supply Service",
+  "short_name": "EPMS BSC",
+  "description": "Strategic Balanced Scorecard performance management (8,000+ employees). Offline actuals capture with queued sync.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#16a34a",
+  "theme_color": "#16a34a",
+  "icons": [
+    { "src": "/lib/devextreme/css/icons/dxicons.ttf", "sizes": "any", "type": "font/ttf", "purpose": "any" }
+  ]
+}

@@ -1,0 +1,32 @@
+@{
+    ViewData["Title"] = "Workspace Overview";
+    ViewData["PageTitle"] = "Enterprise Workspace Anatomy";
+    ViewData["PageSub"] = "Unified layout regions, navigation shortcuts, and interactive DevExpress 26.1.6 conventions across the EPMS Balanced Scorecard suite.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Workspace Zones</h3></div>
+    <div class="epms-table-wrap">
+        <table class="epms-table">
+            <thead>
+                <tr><th>Zone</th><th>Behavior</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><b>Sidebar Navigation</b></td><td>Role-aware collapsible accordion drawer organized across all EPMS modules, with mobile slide-over drawer support and active route highlighting.</td></tr>
+                <tr><td><b>Top Bar</b></td><td>Multi-level breadcrumb indicator, <code>Ctrl+K</code> enterprise search across employees/units/objectives/KPIs, instant Light/Dark theme switch, live notifications popover, MFA profile chip, and secure sign-out.</td></tr>
+                <tr><td><b>Content Canvas</b></td><td>Responsive KPI score cards, DevExtreme server-mode grids, hierarchical TreeLists, interactive Gantt/Scheduler timelines, XtraReports document viewer, and validated modal forms.</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Standard Interactive Controls</h3></div>
+    <ul style="margin:0;padding-left:20px;line-height:1.7">
+        <li>Data grids use server-side paging, sorting, grouping, and filtering via <code>/api/data/*</code> with full filtered CSV export.</li>
+        <li>Form dialogs persist directly to audited REST endpoints with client + server validation rules and refresh active widgets in place.</li>
+        <li>Toast banners and detail drawers surface server errors, SHA-256 custody evidence, and workflow transition history cleanly.</li>
+    </ul>
+</div>

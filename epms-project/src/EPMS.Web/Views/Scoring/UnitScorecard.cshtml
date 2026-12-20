@@ -1,0 +1,288 @@
+@{
+    ViewData["Title"] = "Live Unit Scorecard";
+    ViewData["PageTitle"] = "Live Organizational Unit Scorecard";
+    ViewData["PageSub"] = "Evaluate live departmental KPI scores, inspect provisional vs. conservative floors, finalize hash-audited period snapshots, and manage v4 multi-grain calculation runs.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Snapshot Archive", "/Scoring/Snapshots") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Live Scorecard Evaluation</h3>
+        <span class="epms-muted" style="font-size:12.5px">Completeness gate compares reported vs. applicable KPI weight</span>
+    </div>
+    <div class="epms-toolbar">
+        <div id="fUnit"></div>
+        <div id="fPeriod"></div>
+        <div id="btnEval"></div>
+        <div id="btnFinalize"></div>
+    </div>
+    <div id="evalSummary" style="margin-bottom:12px"></div>
+    <div id="linesGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Finalized Scorecard Snapshots</h3>
+        <span class="epms-muted" style="font-size:12.5px">Double-click a snapshot to inspect SHA-256 payload hash &amp; scores</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card" style="margin-top:16px">
+    <div class="epms-card-header">
+        <h3>Enterprise Score Calculation Runs, Multi-Grain Lines &amp; Scoring Bands (v4.0)</h3>
+    </div>
+    <div id="scoreV4Tabs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var unitBox, periodBox;
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/snapshots', keyField: 'snapshotId', exportFileName: 'Unit_Snapshots', filterRow: true,
+        columns: [
+            { dataField: 'subjectType', caption: 'Subject', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'snapshotVersion', caption: 'Ver', width: 70, alignment: 'right', format: 'v#' },
+            { dataField: 'finalScore', caption: 'Final Score', width: 120, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'finalRating', caption: 'Rating', width: 85, alignment: 'right' },
+            { dataField: 'provisionalScore', caption: 'Provisional', width: 110, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'conservativeFloorScore', caption: 'Floor', width: 100, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+            { dataField: 'completenessPct', caption: 'Complete %', width: 110, alignment: 'right', dataType: 'number', format: '#,##0.0' },
+            { dataField: 'finalizedBy', caption: 'Finalized By', width: 150 },
+            { dataField: 'finalizedAtUtc', caption: 'Finalized At', dataType: 'datetime', width: 165, sortOrder: 'desc' }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Scorecard Snapshot v' + (r.snapshotVersion || 1), [
+                { label: 'Snapshot ID', value: r.snapshotId },
+                { label: 'Subject Type', html: window.epms.statusBadge(r.subjectType) },
+                { label: 'Final Score', html: window.epms.ragBadge(r.finalScore) },
+                { label: 'Final Rating', value: (r.finalRating || '—') + ' / 5' },
+                { label: 'Provisional vs. Conservative Floor', value: (r.provisionalScore != null ? r.provisionalScore.toFixed(2) + '%' : '—') + ' / ' + (r.conservativeFloorScore != null ? r.conservativeFloorScore.toFixed(2) + '%' : '—') },
+                { label: 'Completeness %', value: r.completenessPct != null ? r.completenessPct.toFixed(1) + '%' : '—' },
+                { label: 'Payload SHA-256', value: r.payloadSha256 || '—' },
+                { label: 'Finalized By', value: (r.finalizedBy || '—') + ' (' + (r.finalizedAtUtc ? new Date(r.finalizedAtUtc).toLocaleString() : '—') + ')' },
+                { label: 'Reason / Notes', value: r.finalizationReason || 'Standard period close finalization' }
+            ]);
+        }
+    });
+
+    unitBox = $('#fUnit').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 260, placeholder: 'Select Organizational Unit', searchEnabled: true }).dxSelectBox('instance');
+    periodBox = $('#fPeriod').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 230, placeholder: 'Select Fiscal Period', searchEnabled: true }).dxSelectBox('instance');
+
+    $.when(window.epms.lookupItems('units'), window.epms.lookupItems('periods')).done(function (uRes, pRes) {
+        var units = uRes[0] || [];
+        var periods = pRes[0] || [];
+        unitBox.option('dataSource', units);
+        periodBox.option('dataSource', periods);
+        if (units.length) unitBox.option('value', units[0].id);
+        if (periods.length) periodBox.option('value', periods[0].id);
+    });
+
+    $('#btnEval').dxButton({
+        text: 'Evaluate Live Scorecard', icon: 'formulas', type: 'default',
+        onClick: function () {
+            var uid = unitBox.option('value'), pid = periodBox.option('value');
+            if (!uid || !pid) { window.epms.toast('Select unit and period.', 'warning'); return; }
+            $.getJSON('/api/v1/scorecards/UNIT/' + uid + '/periods/' + pid).done(function (d) {
+                $('#evalSummary').html(
+                    '<div class="kpi-row">' +
+                    '<div class="kpi-card green"><div class="label">Provisional</div><div class="value epms-tabular">' + (d.provisionalPct != null ? d.provisionalPct.toFixed(2) + '%' : '—') + '</div></div>' +
+                    '<div class="kpi-card amber"><div class="label">Conservative Floor</div><div class="value epms-tabular">' + (d.conservativePct != null ? d.conservativePct.toFixed(2) + '%' : '—') + '</div></div>' +
+                    '<div class="kpi-card blue"><div class="label">Completeness</div><div class="value epms-tabular">' + (d.completenessPct != null ? d.completenessPct.toFixed(1) + '%' : '—') + '</div></div>' +
+                    '<div class="kpi-card ' + (d.canFinalize ? 'green' : 'red') + '"><div class="label">Finalization Gate</div><div class="value">' + (d.canFinalize ? 'Ready' : 'Incomplete') + '</div></div>' +
+                    '</div>'
+                );
+                $('#linesGrid').dxDataGrid({
+                    dataSource: d.lines || [],
+                    showBorders: true,
+                    rowAlternationEnabled: true,
+                    paging: { pageSize: 12 },
+                    columns: [
+                        { dataField: 'code', caption: 'KPI Code', width: 150 },
+                        { dataField: 'weightPct', caption: 'Weight %', width: 110, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                        { dataField: 'achievementPct', caption: 'Achievement %', width: 140, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                        { dataField: 'reported', caption: 'Reported', dataType: 'boolean', width: 105 },
+                        { dataField: 'applicable', caption: 'Applicable', dataType: 'boolean', width: 105 }
+                    ]
+                });
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    $('#btnFinalize').dxButton({
+        text: 'Finalize Unit Snapshot', icon: 'check', type: 'success',
+        onClick: function () {
+            var uid = unitBox.option('value'), pid = periodBox.option('value');
+            if (!uid || !pid) { window.epms.toast('Select unit and period.', 'warning'); return; }
+            window.epms.confirmAction('Finalize Unit Scorecard', 'Create an immutable, hash-audited snapshot for this unit and period?', function () {
+                window.epms.postJson('/api/v1/scorecards/' + uid + '/periods/' + pid + '/finalize', {}).done(function (s) {
+                    window.epms.toast('Finalized v' + s.snapshotVersion + ': ' + s.finalScore.toFixed(2) + '%');
+                    grid.refresh();
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    /* ---------- v4 Calculation Runs, Multi-Grain Lines & Scoring Bands ---------- */
+    var runsGrid, scLinesGrid, bandsGrid, commentsGrid, scCycleBox, scPeriodBox;
+
+    function loadRuns() {
+        $.getJSON('/api/v1/v4/score-runs').done(function (d) { if (runsGrid) runsGrid.option('dataSource', d || []); });
+    }
+    function loadLines(runId) {
+        var u = '/api/v1/v4/scorecard-lines' + (runId ? '?scoreCalculationRunId=' + runId : '');
+        $.getJSON(u).done(function (d) { if (scLinesGrid) scLinesGrid.option('dataSource', d || []); });
+    }
+    function loadBands() {
+        $.getJSON('/api/v1/v4/scoring-bands').done(function (d) { if (bandsGrid) bandsGrid.option('dataSource', d || []); });
+    }
+    function loadComments() {
+        $.getJSON('/api/v1/v4/scorecard-comments').done(function (d) { if (commentsGrid) commentsGrid.option('dataSource', d || []); });
+    }
+
+    window.epms.tabs('#scoreV4Tabs', [
+        {
+            title: 'Calculation Runs & Multi-Grain Lines', icon: 'formulas',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="scV4Cycle">').appendTo(tb);
+                $('<div id="scV4Period">').appendTo(tb);
+                $('<div id="btnRunScoreEngine">').appendTo(tb);
+
+                scCycleBox = $('#scV4Cycle').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 220, placeholder: 'Select Cycle' }).dxSelectBox('instance');
+                scPeriodBox = $('#scV4Period').dxSelectBox({ dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 220, placeholder: 'Select Period' }).dxSelectBox('instance');
+                $.when(window.epms.lookupItems('cycles'), window.epms.lookupItems('periods')).done(function (cRes, pRes) {
+                    var cs = cRes[0] || [], ps = pRes[0] || [];
+                    scCycleBox.option({ dataSource: cs, value: cs.length ? cs[0].id : null });
+                    scPeriodBox.option({ dataSource: ps, value: ps.length ? ps[0].id : null });
+                });
+
+                $('#btnRunScoreEngine').dxButton({
+                    text: 'Execute Score Run', icon: 'runner', type: 'default',
+                    onClick: function () {
+                        var cid = scCycleBox.option('value'), pid = scPeriodBox.option('value');
+                        if (!cid || !pid) { window.epms.toast('Select cycle and period.', 'warning'); return; }
+                        window.epms.postJson('/api/v1/v4/score-runs/execute', { cycleId: cid, periodId: pid, isFinal: false })
+                            .done(function (r) {
+                                window.epms.toast('Score run ' + r.runCode + ' generated ' + r.linesGenerated + ' scorecard lines.');
+                                loadRuns(); loadLines(r.scoreCalculationRunId);
+                            })
+                            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                });
+
+                var rHost = $('<div>').appendTo(el);
+                runsGrid = rHost.dxDataGrid({
+                    dataSource: [], keyExpr: 'scoreCalculationRunId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 5 },
+                    selection: { mode: 'single' },
+                    onSelectionChanged: function (e) { if (e.selectedRowsData.length) loadLines(e.selectedRowsData[0].scoreCalculationRunId); },
+                    columns: [
+                        { dataField: 'runCode', caption: 'Run Code', width: 200 },
+                        { dataField: 'calculationVersion', caption: 'Ver', width: 70, alignment: 'right' },
+                        { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'linesGenerated', caption: 'Lines', width: 90, alignment: 'right' },
+                        { dataField: 'completedAtUtc', caption: 'Completed', dataType: 'datetime' }
+                    ]
+                }).dxDataGrid('instance');
+
+                el.append($('<h4 style="margin:12px 0 8px">Multi-Grain Scorecard Lines (KPI / Objective / Perspective / Scorecard)</h4>'));
+                var lHost = $('<div>').appendTo(el);
+                scLinesGrid = lHost.dxDataGrid({
+                    dataSource: [], keyExpr: 'scorecardLineId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 10 },
+                    columns: [
+                        { dataField: 'lineType', caption: 'Grain', width: 125 },
+                        { dataField: 'rawScore', caption: 'Raw Score', width: 110, alignment: 'right', dataType: 'number', format: '#,##0.##' },
+                        { dataField: 'weight', caption: 'Weight %', width: 100, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                        { dataField: 'weightedScore', caption: 'Weighted', width: 110, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                        { dataField: 'achievementPct', caption: 'Achievement %', width: 135, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                        { dataField: 'ragStatus', caption: 'RAG', width: 105, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+                    ]
+                }).dxDataGrid('instance');
+
+                loadRuns(); loadLines();
+            }
+        },
+        {
+            title: 'Scoring Bands & Comments', icon: 'palette',
+            render: function (el) {
+                var tb = $('<div class="epms-toolbar">').appendTo(el);
+                $('<div id="btnNewBand">').appendTo(tb);
+                $('<div id="btnNewComment">').appendTo(tb);
+
+                var bHost = $('<div>').appendTo(el);
+                bandsGrid = bHost.dxDataGrid({
+                    dataSource: [], keyExpr: 'scoringBandId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+                    columns: [
+                        { dataField: 'bandName', caption: 'Band Name' },
+                        { dataField: 'minValue', caption: 'Min %', width: 95, alignment: 'right' },
+                        { dataField: 'maxValue', caption: 'Max %', width: 95, alignment: 'right' },
+                        { dataField: 'score', caption: 'Score', width: 95, alignment: 'right' },
+                        { dataField: 'ragCode', caption: 'RAG', width: 100, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'colorCode', caption: 'Hex Color', width: 110 }
+                    ]
+                }).dxDataGrid('instance');
+
+                el.append($('<h4 style="margin:12px 0 8px">Scorecard Commentary</h4>'));
+                var cHost = $('<div>').appendTo(el);
+                commentsGrid = cHost.dxDataGrid({
+                    dataSource: [], keyExpr: 'commentId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+                    columns: [
+                        { dataField: 'commentText', caption: 'Commentary' },
+                        { dataField: 'authorUserId', caption: 'Author', width: 160 },
+                        { dataField: 'createdAtUtc', caption: 'Posted', dataType: 'datetime', width: 170 }
+                    ]
+                }).dxDataGrid('instance');
+
+                $('#btnNewBand').dxButton({
+                    text: 'New Scoring Band', icon: 'add', type: 'success',
+                    onClick: function () {
+                        window.epms.openCrud({
+                            title: 'New Scoring Band', url: '/api/v1/v4/scoring-bands',
+                            data: { minValue: 80, maxValue: 100, score: 90, ragCode: 'Green', colorCode: '#059669' },
+                            fields: [
+                                { name: 'bandName', label: 'Band Name', required: true },
+                                { name: 'minValue', label: 'Min %', type: 'number', required: true },
+                                { name: 'maxValue', label: 'Max %', type: 'number', required: true },
+                                { name: 'score', label: 'Score Value', type: 'number', required: true },
+                                { name: 'ragCode', label: 'RAG', type: 'select', items: ['Green', 'Amber', 'Red'].map(function (r) { return { id: r, text: r }; }) },
+                                { name: 'colorCode', label: 'Color Hex' }
+                            ],
+                            validate: function (d) {
+                                if (Number(d.minValue) >= Number(d.maxValue)) return 'Min % must be less than Max %.';
+                                return null;
+                            },
+                            onSaved: loadBands
+                        });
+                    }
+                });
+
+                $('#btnNewComment').dxButton({
+                    text: 'Add Scorecard Comment', icon: 'comment',
+                    onClick: function () {
+                        $.getJSON('/api/v1/v4/scorecards').done(function (scs) {
+                            if (!scs || !scs.length) { window.epms.toast('Execute a Score Run first to create scorecards.', 'warning'); return; }
+                            var scItems = scs.map(function (s) { return { id: s.scorecardId, text: s.orgUnitName + ' (' + (s.overallScore ?? '—') + ')' }; });
+                            window.epms.openCrud({
+                                title: 'Add Scorecard Comment', url: '/api/v1/v4/scorecard-comments',
+                                data: { scorecardId: scs[0].scorecardId, periodId: scs[0].periodId },
+                                fields: [
+                                    { name: 'scorecardId', label: 'Scorecard', type: 'select', required: true, items: scItems },
+                                    { name: 'commentText', label: 'Commentary', type: 'textarea', required: true, colSpan: 2 }
+                                ],
+                                onSaved: loadComments
+                            });
+                        });
+                    }
+                });
+                loadBands(); loadComments();
+            }
+        }
+    ]);
+})();
+</script>
+}

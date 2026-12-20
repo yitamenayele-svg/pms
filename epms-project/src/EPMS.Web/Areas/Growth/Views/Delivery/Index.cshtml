@@ -1,0 +1,121 @@
+@{
+    ViewData["Title"] = "Delivery Timeline — Strategic Gantt";
+    ViewData["PageTitle"] = "Strategic Delivery Timeline";
+    ViewData["PageSub"] = "Interactive DevExtreme Gantt timeline for initiatives, milestones, and action plan items. Drag bars, resize dates, or adjust progress percentages to save updates directly to the database.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fCycle"></div>
+        <div id="tbGantt"></div>
+    </div>
+    <div id="gantt"></div>
+    <div style="margin-top:10px;color:var(--epms-muted);font-size:12.5px">
+        <span class="rag-dot" style="background:#16a34a"></span>Initiative &nbsp;
+        <span class="rag-dot" style="background:#e8a33d"></span>Milestone &nbsp;
+        <span class="rag-dot" style="background:#5b7fa6"></span>Action Plan / Item &nbsp;&middot;&nbsp;
+        Finish-to-start arrows represent sequential delivery dependencies.
+    </div>
+</div>
+
+@section Scripts {
+<script>
+    var ganttInst = null, tasksCache = [], byId = {};
+
+    function extractKindAndGuid(compositeId) {
+        if (!compositeId || compositeId.indexOf(':') < 0) return null;
+        var parts = compositeId.split(':');
+        return { prefix: parts[0], id: parts[1] };
+    }
+
+    function loadGantt() {
+        var cid = $('#fCycle').dxSelectBox('instance') ? $('#fCycle').dxSelectBox('instance').option('value') : null;
+        var url = '/api/v1/strategy-gantt' + (cid ? '?cycleId=' + cid : '');
+        $.getJSON(url).done(function (d) {
+            tasksCache = d.tasks || [];
+            byId = {};
+            tasksCache.forEach(function (t) { byId[t.id] = t; });
+            if (!ganttInst) {
+                ganttInst = window.epms.gantt('#gantt', {
+                    tasks: { dataSource: tasksCache },
+                    dependencies: { dataSource: d.dependencies || [] },
+                    keyExpr: 'id', parentIdExpr: 'parentId', textExpr: 'title',
+                    startDateExpr: 'start', endDateExpr: 'end', progressExpr: 'progress', expandedExpr: 'expanded',
+                    scaleType: 'months', allowSelection: true,
+                    editing: { enabled: true, allowTaskUpdating: true, allowTaskAdding: false, allowTaskDeleting: false, allowDependencyAdding: false, allowDependencyDeleting: false },
+                    taskListWidth: 420, height: 640, showAllDependencies: true,
+                    onTaskUpdating: function (e) {
+                        var parsed = extractKindAndGuid(e.key);
+                        var orig = byId[e.key];
+                        if (!parsed || !orig) return;
+                        var nv = e.newValues || {};
+                        var payload = {
+                            title: nv.title !== undefined ? nv.title : orig.title,
+                            start: nv.start !== undefined ? new Date(nv.start).toISOString() : null,
+                            end: nv.end !== undefined ? new Date(nv.end).toISOString() : null,
+                            progress: nv.progress !== undefined ? Number(nv.progress) : null
+                        };
+                        var deferred = $.Deferred();
+                        window.epms.putJson('/api/v1/strategy-gantt/tasks/' + encodeURIComponent(orig.kind || parsed.prefix) + '/' + parsed.id, payload)
+                            .done(function () {
+                                window.epms.toast('Timeline updated.');
+                                deferred.resolve(false);
+                                setTimeout(loadGantt, 250);
+                            })
+                            .fail(function (xhr) {
+                                window.epms.toast('Update failed: ' + window.epms.apiError(xhr), 'error');
+                                deferred.resolve(true);
+                            });
+                        e.cancel = deferred.promise();
+                    },
+                    onSelectionChanged: function (e) {
+                        var key = (e.selectedRowKeys || [])[0];
+                        var t = key ? byId[key] : null;
+                        if (t && window._ganttDetailOpen) showTask(t);
+                    }
+                });
+            } else {
+                ganttInst.option({ 'tasks.dataSource': tasksCache, 'dependencies.dataSource': d.dependencies || [] });
+            }
+        }).fail(function () { window.epms.toast('Failed to load Gantt timeline.', 'error'); });
+    }
+
+    function showTask(t) {
+        window.epms.openDetail(t.title, function (el) {
+            var fmt = function (v) { return v ? String(v).replace('T', ' ').slice(0, 16) : '—'; };
+            $('<div>').appendTo(el).dxForm({
+                formData: {
+                    kind: t.kind, status: t.status || '—', health: t.health || '—',
+                    start: fmt(t.start), end: fmt(t.end), progress: Math.round(t.progress || 0) + '%'
+                },
+                readOnly: true, showColonAfterLabel: false,
+                items: [
+                    { dataField: 'kind', label: { text: 'Type' } },
+                    { dataField: 'status', label: { text: 'Status' } },
+                    { dataField: 'health', label: { text: 'Health' } },
+                    { dataField: 'start', label: { text: 'Start (UTC)' } },
+                    { dataField: 'end', label: { text: 'End / Due (UTC)' } },
+                    { dataField: 'progress', label: { text: 'Progress' } }
+                ]
+            });
+        }, 520);
+    }
+
+    window.epms.lookupSelectBox('#fCycle', 'cycles', { placeholder: 'All cycles', width: 240, showClearButton: true, onValueChanged: function () { loadGantt(); } });
+    window.epms.toolbar('#tbGantt', [
+        { text: 'Refresh', icon: 'refresh', type: 'success', onClick: loadGantt },
+        { text: 'Inspect Selected', icon: 'info', onClick: function () {
+            if (!ganttInst) return;
+            var key = ganttInst.option('selectedRowKey');
+            var t = key ? byId[key] : null;
+            if (!t) { window.epms.toast('Select a task bar first.', 'warning'); return; }
+            showTask(t);
+        } },
+        { text: 'Expand All', icon: 'plus', onClick: function () { if (ganttInst) ganttInst.expandAll(); } },
+        { text: 'Collapse All', icon: 'minus', onClick: function () { if (ganttInst) ganttInst.collapseAll(); } }
+    ]);
+    loadGantt();
+</script>
+}

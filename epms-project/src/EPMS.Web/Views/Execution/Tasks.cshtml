@@ -1,0 +1,94 @@
+@{
+    ViewData["Title"] = "Operational Tasks Board";
+    ViewData["PageTitle"] = "Operational Tasks Board";
+    ViewData["PageSub"] = "Manage daily execution deliverables linked to KPIs, assign owners across organizational units, inspect deadlines, and advance task workflow states.";
+    ViewData["ToolbarSlots"] = new[] { "btnAdd", "btnStart", "btnSubmit", "btnVerify" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="epms-card">
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/tasks', keyField: 'taskId', exportFileName: 'Operational_Tasks', filterRow: true,
+        columns: [
+            { dataField: 'title', caption: 'Task Deliverable' },
+            { dataField: 'priority', caption: 'Priority', width: 110, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'status', caption: 'Workflow Status', width: 130, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 120 },
+            { dataField: 'isUnplanned', caption: 'Unplanned', dataType: 'boolean', width: 100 },
+            { dataField: 'completedAtUtc', caption: 'Completed At', dataType: 'datetime', width: 160 }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            window.epms.openDetail('Task: ' + e.data.title, [
+                { label: 'Task ID', value: e.data.taskId },
+                { label: 'Priority', html: window.epms.statusBadge(e.data.priority) },
+                { label: 'Status', html: window.epms.statusBadge(e.data.status) },
+                { label: 'Due Date', value: e.data.dueDateUtc ? new Date(e.data.dueDateUtc).toLocaleDateString() : '—' },
+                { label: 'Unplanned', value: e.data.isUnplanned ? 'Yes' : 'No' },
+                { label: 'Description', value: e.data.description || '—' }
+            ]);
+        }
+    });
+
+    function transitionSelected(action) {
+        var r = grid.getSelectedRowsData()[0];
+        if (!r) { window.epms.toast('Select a task row first.', 'warning'); return; }
+        window.epms.postJson('/api/v1/tasks/' + r.taskId + '/transition', { action: action }).done(function () {
+            window.epms.toast('Task ' + action.toLowerCase() + ' succeeded.');
+            grid.refresh();
+        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    $('#btnAdd').dxButton({
+        text: 'New Task', icon: 'add', type: 'success',
+        onClick: function () {
+            $.when(window.epms.lookupItems('units'), window.epms.lookupItems('employees'), window.epms.lookupItems('perspectives'), window.epms.lookupItems('kpis'))
+                .done(function (uRes, eRes, pRes, kRes) {
+                    var units = (uRes[0] || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; });
+                    var emps = (eRes[0] || []).map(function (e) { return { id: e.id, text: e.code + ' — ' + e.label }; });
+                    var persps = (pRes[0] || []).map(function (p) { return { id: p.id, text: p.code + ' — ' + p.label }; });
+                    var allKpis = kRes[0] || [];
+                    function kpisFor(pid) {
+                        return (pid ? allKpis.filter(function (k) { return k.perspectiveId === pid; }) : allKpis)
+                            .map(function (k) { return { id: k.id, text: k.code + ' — ' + k.label }; });
+                    }
+                    window.epms.openCrud({
+                        title: 'Create Operational Task',
+                        url: '/api/v1/tasks',
+                        fields: [
+                            { name: 'title', label: 'Task Title', required: true },
+                            { name: 'unitId', label: 'Organizational Unit', type: 'select', required: true, items: units },
+                            { name: 'assignedToEmployeeId', label: 'Assigned Employee', type: 'select', items: emps },
+                            { name: 'perspectiveFilter', label: 'Filter KPI by Perspective', type: 'select', items: persps },
+                            { name: 'linkedKpiId', label: 'Linked KPI (Optional)', type: 'select', items: kpisFor(null) },
+                            { name: 'dueDateUtc', label: 'Due Date', type: 'date', required: true },
+                            { name: 'priority', label: 'Priority', type: 'select', items: ['LOW', 'NORMAL', 'HIGH', 'CRITICAL'].map(function (p) { return { id: p, text: p }; }) },
+                            { name: 'description', label: 'Description', type: 'textarea' }
+                        ],
+                        data: { priority: 'NORMAL', unitId: units[0] ? units[0].id : null },
+                        onFieldChanged: function (ev, form, fd) {
+                            if (ev.dataField === 'perspectiveFilter') {
+                                var ed = form.getEditor('linkedKpiId');
+                                if (ed) ed.option({ items: kpisFor(ev.value), value: null });
+                                fd.linkedKpiId = null;
+                            }
+                        },
+                        onSaved: function () { grid.refresh(); }
+                    });
+                });
+        }
+    });
+
+    $('#btnStart').dxButton({ text: 'Start', icon: 'runner', onClick: function () { transitionSelected('START'); } });
+    $('#btnSubmit').dxButton({ text: 'Submit', icon: 'upload', onClick: function () { transitionSelected('SUBMIT'); } });
+    $('#btnVerify').dxButton({ text: 'Verify', icon: 'check', type: 'default', onClick: function () { transitionSelected('VERIFY'); } });
+    $('#btnComplete').dxButton({ text: 'Complete', icon: 'todo', type: 'success', onClick: function () { transitionSelected('COMPLETE'); } });
+</script>
+}

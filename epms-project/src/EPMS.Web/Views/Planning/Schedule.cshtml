@@ -1,0 +1,76 @@
+@{
+    ViewData["Title"] = "Performance Calendar";
+    ViewData["PageTitle"] = "Performance Calendar";
+    ViewData["PageSub"] = "Track fiscal reporting windows, milestone deadlines, operational tasks, workflow SLA dates, and certification expiries.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="tbSched"></div>
+    </div>
+    <div id="scheduler"></div>
+</div>
+
+@section Scripts {
+<script>
+    var schedInst = null;
+
+    function loadEvents(from, to, done) {
+        var url = '/api/v1/schedule-events' + (from && to ? '?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) : '');
+        $.getJSON(url).done(function (d) {
+            var appointments = (d.events || []).map(function (e) {
+                return { id: e.id, text: e.text, startDate: e.startDate, endDate: e.endDate, allDay: e.allDay, category: e.category, description: e.description };
+            });
+            if (!schedInst) {
+                schedInst = window.epms.scheduler('#scheduler', {
+                    dataSource: appointments,
+                    resources: [{ fieldExpr: 'category', useColorAsDefault: true, dataSource: d.categories || [] }],
+                    groups: [{ resourceId: 'category' }],
+                    views: ['day', 'week', 'workWeek', 'month', 'agenda'],
+                    currentView: 'month', currentDate: new Date(),
+                    startDayHour: 8, endDayHour: 18, height: 700,
+                    showCurrentTimeIndicator: true, shadingPeriods: true,
+                    appointmentTooltip: { enabled: false },
+                    onAppointmentClick: function (e) {
+                        e.cancel = true;
+                        var a = e.appointmentData;
+                        var cat = (d.categories || []).find(function (c) { return c.id === a.category; });
+                        var fmt = function (v) { return v ? new Date(v).toLocaleString() : '—'; };
+                        window.epms.openDetail(a.text, function (el) {
+                            $('<div>').appendTo(el).dxForm({
+                                formData: { category: cat ? cat.text : a.category, start: fmt(a.startDate), end: fmt(a.endDate), allDay: a.allDay ? 'Yes' : 'No', description: a.description || '—' },
+                                readOnly: true, showColonAfterLabel: false,
+                                items: [
+                                    { dataField: 'category', label: { text: 'Category' } },
+                                    { dataField: 'start', label: { text: 'Start' } },
+                                    { dataField: 'end', label: { text: 'End' } },
+                                    { dataField: 'allDay', label: { text: 'All Day' } },
+                                    { dataField: 'description', label: { text: 'Detail' }, editorType: 'dxTextArea', editorOptions: { height: 70 } }
+                                ]
+                            });
+                        }, 540);
+                    }
+                });
+            } else {
+                schedInst.option('dataSource', appointments);
+            }
+            if (done) done();
+        }).fail(function () { window.epms.toast('Failed to load calendar events.', 'error'); if (done) done(); });
+    }
+
+    window.epms.toolbar('#tbSched', [
+        { text: 'Today', icon: 'clock', onClick: function () { if (schedInst) schedInst.goToCurrentDate(); } },
+        { text: 'Reload Visible Range', icon: 'refresh', type: 'success', onClick: function () {
+            if (!schedInst) return;
+            loadEvents(new Date(schedInst.getStartViewDate()).toISOString(), new Date(schedInst.getEndViewDate()).toISOString());
+        } },
+        { text: 'Load Next 4 Months', icon: 'repeat', onClick: function () {
+            var now = new Date();
+            loadEvents(new Date(now.getTime() - 45 * 864e5).toISOString(), new Date(now.getTime() + 120 * 864e5).toISOString());
+        } }
+    ]);
+    loadEvents();
+</script>
+}

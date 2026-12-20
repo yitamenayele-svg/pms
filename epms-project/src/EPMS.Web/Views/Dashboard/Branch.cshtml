@@ -1,0 +1,97 @@
+@{
+    ViewData["Title"] = "Branch Dashboard";
+    ViewData["PageTitle"] = "Branch Performance Dashboard";
+    ViewData["PageSub"] = "Branch scorecard standings, perspective achievement breakdown, consolidation completeness, and cascading alignment.";
+    ViewData["ToolbarSlots"] = new[] { "fCycle", "btnUnitScore", "btnCascade" };
+    ViewData["Kpis"] = new (string, string, string, string, string)[]
+    {
+        ("kEmp", "Employees in Scope", "", "Branch & sub-unit staff", ""),
+        ("kTop", "Top Unit Score", "", "Latest finalized snapshots", "green"),
+        ("kUnits", "Units Scored", "", "Finalized scorecards", "amber"),
+        ("kComp", "Top Completeness", "", "Finalization gate = 100%", "blue")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>Balanced Scorecard Perspectives</h3></div>
+        <div id="perspChart"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header"><h3>Branch Cascading Links</h3></div>
+        <div id="linksGrid"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header"><h3>Branch &amp; Unit Snapshots</h3></div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var cycleId = null;
+
+    function loadBranch() {
+        var q = cycleId ? '?cycleId=' + encodeURIComponent(cycleId) : '';
+        $.getJSON('/api/v1/dashboards/executive' + q).done(function (d) {
+            $('#kEmp').text(d.totalEmployees || 0);
+            $('#kUnits').text((d.topUnits || []).length);
+            if ((d.topUnits || []).length) {
+                $('#kTop').text(d.topUnits[0].finalScore.toFixed(2) + '%');
+                $('#kComp').text(d.topUnits[0].completenessPct.toFixed(0) + '%');
+            } else {
+                $('#kTop').text('—');
+                $('#kComp').text('—');
+            }
+            window.epms.chart('#perspChart', {
+                dataSource: d.byPerspective || [], height: 270,
+                commonSeriesSettings: { argumentField: 'perspective', type: 'bar', color: '#16a34a' },
+                series: [{ valueField: 'avgAchievementPct', name: 'Achievement %' }],
+                valueAxis: { min: 0, max: 120, title: { text: 'Achievement %' } },
+                legend: { visible: false }
+            });
+        });
+    }
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        cycleId = cycles && cycles.length ? cycles[0].id : null;
+        $('#fCycle').dxSelectBox({
+            dataSource: cycles || [], valueExpr: 'id', displayExpr: 'label', value: cycleId, width: 190,
+            onValueChanged: function (e) { cycleId = e.value; loadBranch(); }
+        });
+        loadBranch();
+    });
+
+    window.epms.grid('#linksGrid', {
+        url: '/api/data/links', keyField: 'linkId', pageSize: 6, exportFileName: 'Branch_Cascade_Links',
+        columns: [
+            { dataField: 'cascadeMode', caption: 'Mode', width: 125 },
+            { dataField: 'sharedWeightPct', caption: 'Weight %', width: 95, alignment: 'right' },
+            { dataField: 'approvalStatus', caption: 'Status', width: 115, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } }
+        ]
+    });
+
+    window.epms.grid('#grid', {
+        url: '/api/data/snapshots', keyField: 'snapshotId', exportFileName: 'Branch_Snapshots', filterRow: true,
+        columns: [
+            { dataField: 'subjectType', caption: 'Scope', width: 110, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'subjectId', caption: 'Unit / Subject ID', width: 230 },
+            { dataField: 'finalScore', caption: 'Final Score %', width: 125, alignment: 'right', cellTemplate: function (el, i) { el.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'finalRating', caption: 'Rating', width: 85, alignment: 'right' },
+            { dataField: 'completenessPct', caption: 'Completeness %', width: 125, alignment: 'right' },
+            { dataField: 'finalizedAtUtc', caption: 'Finalized At', dataType: 'datetime', width: 170, sortOrder: 'desc' }
+        ]
+    });
+
+    window.epms.bindButtons([
+        { id: 'btnUnitScore', text: 'Live Unit Scorecard', icon: 'chart', type: 'default', href: '/Scoring/UnitScorecard' },
+        { id: 'btnCascade', text: 'Cascading Workbench', icon: 'hierarchy', href: '/Cascading/Workbench' }
+    ]);
+})();
+</script>
+}

@@ -1,0 +1,40 @@
+@{ ViewData["Title"] = "Sign in"; Layout = "_Layout"; }
+
+<div class="login-wrap">
+    <div class="login-card">
+        <div style="font-size:11px;letter-spacing:.14em;color:var(--epms-teal);font-weight:700">ETHIOPIAN PHARMACEUTICAL SUPPLY SERVICE</div>
+        <h1>EPMS Balanced Scorecard</h1>
+        <div class="muted">Sign in to access your strategic performance workspace.</div>
+
+        @if (ViewData["Error"] is string err)
+        {
+            <div class="login-error">@err</div>
+        }
+
+        <form method="post" action="/Account/Login">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="returnUrl" value="@ViewData["ReturnUrl"]" />
+            <div class="field">
+                <label for="email">Email</label>
+                <input id="email" name="email" type="email" autocomplete="username" required placeholder="you@epss.local" />
+            </div>
+            <div class="field">
+                <label for="password">Password</label>
+                <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="••••••••" />
+            </div>
+            <div class="field">
+                <button type="submit" class="dx-button dx-button-default dx-button-mode-contained" style="width:100%;height:42px;border-radius:8px;font-size:15px">
+                    <span class="dx-button-content"><span class="dx-button-text">Sign in</span></span>
+                </button>
+            </div>
+        </form>
+
+        <div style="margin:12px 0;font-size:13px"><a href="/Account/ForgotPassword" style="color:var(--epms-teal);font-weight:600;text-decoration:none">Forgot your password?</a></div>
+
+        <div class="seed-note">
+            <b>Seeded workspace accounts:</b><br />
+            SystemAdmin: <code>admin@epss.local</code> / <code>Admin@123</code><br />
+            Manager: <code>manager@epss.local</code> / <code>Demo@123</code> &middot; Employee: <code>employee@epss.local</code> / <code>Demo@123</code>
+        </div>
+    </div>
+</div>

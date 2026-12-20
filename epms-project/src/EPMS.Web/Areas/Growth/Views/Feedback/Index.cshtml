@@ -1,0 +1,115 @@
+@{
+    ViewData["Title"] = "Continuous Feedback";
+    ViewData["PageTitle"] = "Continuous Feedback & Coaching";
+    ViewData["PageSub"] = "Share structured praise, peer review observations, and coaching guidance across teams with optional anonymity.";
+    ViewData["ToolbarSlots"] = new[] { "btnRefresh" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total Feedback Entries</div><div class="value" id="kTotal">—</div><div class="delta">All visible logs</div></div>
+    <div class="kpi-card green"><div class="label">Praise</div><div class="value" id="kPraise">—</div><div class="delta">Positive recognition</div></div>
+    <div class="kpi-card amber"><div class="label">Coaching</div><div class="value" id="kCoaching">—</div><div class="delta">Growth &amp; development</div></div>
+    <div class="kpi-card"><div class="label">Anonymous</div><div class="value" id="kAnon">—</div><div class="delta">Protected sender identity</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Feedback Log</h3>
+        <span class="epms-muted" style="font-size:12.5px">Double-click any entry to read the full observation</span>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {};
+    var empItems = [];
+    var gridInst = null;
+
+    function empName(id) {
+        return id ? (empMap[id] || String(id).slice(0, 8) + '…') : '—';
+    }
+
+    function typeBadge(t) {
+        var s = String(t || 'COACHING').toUpperCase();
+        var cls = s === 'PRAISE' ? 'green' : s === 'PEER_REVIEW' ? 'blue' : 'amber';
+        return '<span class="badge ' + cls + '">' + window.epms.esc(s) + '</span>';
+    }
+
+    function openFeedbackDetail(r) {
+        if (!r) return;
+        window.epms.openDetail('Feedback Entry', [
+            { label: 'Type', html: typeBadge(r.feedbackType) },
+            { label: 'From', value: r.isAnonymous ? 'Anonymous Sender' : empName(r.fromEmployeeId) },
+            { label: 'Recipient', value: empName(r.toEmployeeId) },
+            { label: 'Visibility', value: r.isAnonymous ? 'Anonymous' : 'Named' },
+            { label: 'Submitted At', value: r.createdAtUtc ? new Date(r.createdAtUtc).toLocaleString() : '—' },
+            { label: 'Observation', value: r.body || '—' }
+        ], 600);
+    }
+
+    function updateSummary() {
+        $.getJSON('/api/v1/feedback?mine=false&pageSize=200').done(function (d) {
+            var rows = (d && d.items) || [];
+            $('#kTotal').text(d && d.total != null ? d.total : rows.length);
+            $('#kPraise').text(rows.filter(function (x) { return x.feedbackType === 'PRAISE'; }).length);
+            $('#kCoaching').text(rows.filter(function (x) { return x.feedbackType === 'COACHING'; }).length);
+            $('#kAnon').text(rows.filter(function (x) { return !!x.isAnonymous; }).length);
+        }).fail(function () {
+            $.getJSON('/api/v1/feedback?mine=true&pageSize=200').done(function (d) {
+                var rows = (d && d.items) || [];
+                $('#kTotal').text(d && d.total != null ? d.total : rows.length);
+                $('#kPraise').text(rows.filter(function (x) { return x.feedbackType === 'PRAISE'; }).length);
+                $('#kCoaching').text(rows.filter(function (x) { return x.feedbackType === 'COACHING'; }).length);
+                $('#kAnon').text(rows.filter(function (x) { return !!x.isAnonymous; }).length);
+            });
+        });
+    }
+
+    window.epms.lookupItems('employees').done(function (emps) {
+        (emps || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+        empItems = (emps || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+
+        gridInst = window.epms.grid('#grid', {
+            url: '/api/data/FeedbackEntry',
+            keyField: 'feedbackId',
+            exportFileName: 'Feedback_Log',
+            wordWrapEnabled: true,
+            onRowDblClick: function (e) { openFeedbackDetail(e.data); },
+            columns: [
+                { dataField: 'feedbackType', caption: 'Type', width: 130, cellTemplate: function (el, i) { el.html(typeBadge(i.value)); } },
+                { dataField: 'fromEmployeeId', caption: 'From', width: 190, calculateDisplayValue: function (r) { return r.isAnonymous ? 'Anonymous' : empName(r.fromEmployeeId); } },
+                { dataField: 'toEmployeeId', caption: 'Recipient', width: 190, calculateDisplayValue: function (r) { return empName(r.toEmployeeId); } },
+                { dataField: 'body', caption: 'Observation & Recommendations', minWidth: 260 },
+                { dataField: 'isAnonymous', caption: 'Anon', dataType: 'boolean', width: 85 },
+                { dataField: 'createdAtUtc', caption: 'Submitted', dataType: 'datetime', width: 155, sortOrder: 'desc' }
+            ]
+        });
+        updateSummary();
+    });
+
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', onClick: function () { if (gridInst) gridInst.refresh(); updateSummary(); } });
+    $('#btnAdd').dxButton({
+        text: 'Give Feedback', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.openCrud({
+                title: 'Send Continuous Feedback',
+                url: '/api/v1/feedback',
+                data: { feedbackType: 'COACHING', isAnonymous: false },
+                fields: [
+                    { name: 'toEmployeeId', label: 'Recipient Employee', type: 'select', required: true, items: empItems },
+                    { name: 'feedbackType', label: 'Feedback Type', type: 'select', required: true, items: ['COACHING', 'PRAISE', 'PEER_REVIEW'].map(function (t) { return { id: t, text: t }; }) },
+                    { name: 'isAnonymous', label: 'Send Anonymously', type: 'checkbox' },
+                    { name: 'body', label: 'Observation & Recommendations', type: 'textarea', required: true, colSpan: 2 }
+                ],
+                onSaved: function () { if (gridInst) gridInst.refresh(); updateSummary(); }
+            });
+        }
+    });
+})();
+</script>
+}

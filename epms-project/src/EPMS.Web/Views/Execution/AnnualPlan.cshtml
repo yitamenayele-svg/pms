@@ -1,0 +1,53 @@
+@{
+    ViewData["Title"] = "Annual Unit Plan";
+    ViewData["PageTitle"] = "Annual Unit Execution Plan";
+    ViewData["PageSub"] = "Departmental strategic objectives, assigned KPI weights, approval status, and annual target alignment.";
+    ViewData["ToolbarSlots"] = new[] { "fCycle", "btnDetail" };
+}
+
+<partial name="_PageHeader" />
+</div>
+
+<div class="epms-card">
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/objectives', keyField: 'objectiveId', exportFileName: 'Annual_Plan_Objectives', filterRow: true,
+        columns: [
+            { dataField: 'objectiveCode', caption: 'Code', width: 120 },
+            { dataField: 'titleEn', caption: 'Strategic Objective' },
+            { dataField: 'weightPct', caption: 'Weight %', width: 100, alignment: 'right' },
+            { dataField: 'approvalStatus', caption: 'Status', width: 125, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'versionNo', caption: 'Ver', width: 70, alignment: 'right' }
+        ],
+        onRowDblClick: function (e) { if (e.data) location.href = '/Planning/ObjectiveDetail?id=' + e.data.objectiveId; }
+    });
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        var opts = [{ id: null, label: 'All Cycles' }].concat(cycles || []);
+        $('#fCycle').dxSelectBox({
+            dataSource: opts, valueExpr: 'id', displayExpr: 'label', value: null, width: 220,
+            onValueChanged: function (e) {
+                if (e.value) grid.filter(['cycleId', '=', e.value]);
+                else grid.clearFilter();
+            }
+        });
+    });
+
+    $('#btnDetail').dxButton({
+        text: 'Open Objective Designer', icon: 'edit', type: 'default',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an objective first.', 'warning'); return; }
+            location.href = '/Planning/ObjectiveDetail?id=' + r.objectiveId;
+        }
+    });
+    $('#btnTree').dxButton({
+        text: 'Strategy Map', icon: 'hierarchy',
+        onClick: function () { location.href = '/Growth/StrategyMap'; }
+    });
+</script>
+}

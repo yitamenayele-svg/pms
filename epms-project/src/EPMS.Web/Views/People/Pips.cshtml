@@ -1,0 +1,171 @@
+@{
+    ViewData["Title"] = "Performance Improvement Plans";
+    ViewData["PageTitle"] = "Performance Improvement Plans (PIP)";
+    ViewData["PageSub"] = "Manage structured coaching plans, assign targeted improvement actions, and close remediated plans with audit logging.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Total PIPs</div><div class="value epms-tabular" id="kPipTotal">—</div></div>
+    <div class="kpi-card amber"><div class="label">Open / Active</div><div class="value epms-tabular" id="kPipOpen">—</div></div>
+    <div class="kpi-card green"><div class="label">Closed / Remediated</div><div class="value epms-tabular" id="kPipClosed">—</div></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Improvement Plans</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnAdd"></div>
+            <div id="btnAddAction"></div>
+            <div id="btnPipClose"></div>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Improvement Plan Actions</h3>
+        <div id="btnShowAllActions"></div>
+    </div>
+    <div id="grid2"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var empMap = {};
+
+    function refreshStats() {
+        $.getJSON('/api/data/pips', { skip: 0, take: 1000 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var closed = rows.filter(function (r) { return String(r.status || '').toUpperCase() === 'CLOSED'; }).length;
+            $('#kPipTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kPipClosed').text(closed);
+            $('#kPipOpen').text(rows.length - closed);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/pips', keyField: 'pipId', exportFileName: 'Improvement_Plans', filterRow: true,
+        columns: [
+            { dataField: 'employeeId', caption: 'Employee', minWidth: 180, calculateDisplayValue: function (r) { return empMap[r.employeeId] || r.employeeId; } },
+            { dataField: 'managerEmployeeId', caption: 'Supervisor', minWidth: 170, calculateDisplayValue: function (r) { return empMap[r.managerEmployeeId] || r.managerEmployeeId; } },
+            { dataField: 'triggerType', caption: 'Trigger', width: 130, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'triggerScore', caption: 'Trigger Score', width: 125, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'openedAtUtc', caption: 'Opened', dataType: 'date', width: 115 },
+            { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 115 }
+        ],
+        onSelectionChanged: function (e) {
+            var r = (e.selectedRowsData || [])[0];
+            if (r) grid2.filter(['pipId', '=', r.pipId]);
+        },
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('PIP Case Detail', [
+                { label: 'Employee', value: empMap[r.employeeId] || r.employeeId },
+                { label: 'Supervising Manager', value: empMap[r.managerEmployeeId] || r.managerEmployeeId },
+                { label: 'Trigger Type', html: window.epms.statusBadge(r.triggerType) },
+                { label: 'Trigger Score', html: window.epms.ragBadge(r.triggerScore) },
+                { label: 'Status', html: window.epms.statusBadge(r.status) },
+                { label: 'Opened At', value: r.openedAtUtc ? new Date(r.openedAtUtc).toLocaleDateString() : '—' },
+                { label: 'Target Closure Date', value: r.dueDateUtc ? new Date(r.dueDateUtc).toLocaleDateString() : '—' }
+            ]);
+        }
+    });
+
+    var grid2 = window.epms.grid('#grid2', {
+        url: '/api/data/pipactions', keyField: 'actionId', exportFileName: 'PIP_Actions',
+        columns: [
+            { dataField: 'title', caption: 'Action Milestone', minWidth: 220 },
+            { dataField: 'completionPct', caption: 'Completion %', width: 130, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 125 }
+        ]
+    });
+
+    $('#btnShowAllActions').dxButton({
+        text: 'Show All Actions', icon: 'clear',
+        onClick: function () { grid.clearSelection(); grid2.clearFilter(); }
+    });
+
+    window.epms.lookupItems('employees').done(function (emps) {
+        (emps || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
+        grid.refresh();
+    });
+
+    $('#btnAdd').dxButton({
+        text: 'Open New PIP', icon: 'add', type: 'success',
+        onClick: function () {
+            $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('perspectives'), window.epms.lookupItems('kpis')).done(function (eRes, pRes, kRes) {
+                var emps = (eRes[0] || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+                var persps = (pRes[0] || []).map(function (p) { return { id: p.id, text: p.code + ' — ' + p.label }; });
+                var allKpis = kRes[0] || [];
+                function kpisFor(pid) {
+                    return (pid ? allKpis.filter(function (k) { return k.perspectiveId === pid; }) : allKpis)
+                        .map(function (k) { return { id: k.id, text: (k.code ? k.code + ' — ' : '') + k.label }; });
+                }
+                window.epms.openCrud({
+                    title: 'Open Performance Improvement Plan',
+                    url: '/api/v1/pips',
+                    fields: [
+                        { name: 'employeeId', label: 'Employee', type: 'select', required: true, items: emps },
+                        { name: 'managerEmployeeId', label: 'Supervising Manager', type: 'select', items: emps },
+                        { name: 'perspectiveFilter', label: 'Filter KPI by Perspective', type: 'select', items: persps },
+                        { name: 'kpiId', label: 'Triggering KPI (Optional)', type: 'select', items: kpisFor(null) },
+                        { name: 'triggerScore', label: 'Trigger Score %', type: 'number', min: 0, max: 100 },
+                        { name: 'dueDateUtc', label: 'Target Closure Date', type: 'date' }
+                    ],
+                    data: { triggerScore: 55 },
+                    onFieldChanged: function (ev, form, fd) {
+                        if (ev.dataField === 'perspectiveFilter') {
+                            var ed = form.getEditor('kpiId');
+                            if (ed) ed.option({ items: kpisFor(ev.value), value: null });
+                            fd.kpiId = null;
+                        }
+                    },
+                    onSaved: function () { grid.refresh(); refreshStats(); }
+                });
+            });
+        }
+    });
+
+    $('#btnAddAction').dxButton({
+        text: 'Add PIP Action', icon: 'todo',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a PIP row first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Add Remediation Action',
+                url: '/api/v1/pips/' + r.pipId + '/actions',
+                fields: [
+                    { name: 'title', label: 'Action Milestone', required: true, maxLength: 200 },
+                    { name: 'description', label: 'Coaching Details', type: 'textarea' },
+                    { name: 'dueDateUtc', label: 'Due Date', type: 'date' }
+                ],
+                onSaved: function () { grid2.refresh(); }
+            });
+        }
+    });
+
+    $('#btnPipClose').dxButton({
+        text: 'Close Selected PIP', icon: 'checkmark',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a PIP first.', 'warning'); return; }
+            window.epms.confirmAction('Close PIP', 'Mark this Performance Improvement Plan as CLOSED?', function () {
+                window.epms.postJson('/api/v1/pips/' + r.pipId + '/close', {}).done(function () {
+                    window.epms.toast('PIP closed.');
+                    grid.refresh();
+                    refreshStats();
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+    refreshStats();
+})();
+</script>
+}

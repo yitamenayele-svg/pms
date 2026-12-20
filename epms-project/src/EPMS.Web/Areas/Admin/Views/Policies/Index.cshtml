@@ -1,0 +1,116 @@
+@{
+    ViewData["Title"] = "Policy & Threshold Settings";
+    ViewData["PageTitle"] = "Policy & Threshold Settings";
+    ViewData["PageSub"] = "Create, update, and govern versioned enterprise policy keys, integration gateway credentials, SCIM/SAML tokens, and scoring threshold overrides.";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("kPolTotal", "System Policies", "", "Registered keys", "mint"),
+        ("kPolMaxV", "Highest Version", "", "Policy revision", "blue")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>System Policies Registry</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnPolNew"></div>
+            <div id="btnPol"></div>
+            <div id="btnPolDel"></div>
+            <a href="/Admin/Settings" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none;padding:7px 14px;border-radius:8px">General Settings Center</a>
+        </div>
+    </div>
+    <div id="grid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    function refreshStats() {
+        $.getJSON('/api/data/policies', { skip: 0, take: 500 }).done(function (res) {
+            var rows = (res && res.data) ? res.data : [];
+            var maxV = 1;
+            rows.forEach(function (r) { if ((r.versionNo || 1) > maxV) maxV = r.versionNo; });
+            $('#kPolTotal').text(res.totalCount != null ? res.totalCount : rows.length);
+            $('#kPolMaxV').text('v' + maxV);
+        });
+    }
+
+    var grid = window.epms.grid('#grid', {
+        url: '/api/data/policies', keyField: 'policyKey', exportFileName: 'System_Policies', filterRow: true,
+        columns: [
+            { dataField: 'policyKey', caption: 'Policy Key', width: 250 },
+            { dataField: 'valueType', caption: 'Type', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'policyValueJson', caption: 'Value (JSON / Scalar)', minWidth: 200 },
+            { dataField: 'versionNo', caption: 'Ver', width: 70, alignment: 'right', format: 'v#' },
+            { dataField: 'modifiedBy', caption: 'Modified By', width: 150 },
+            { dataField: 'modifiedAtUtc', caption: 'Modified At', dataType: 'datetime', width: 165 }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Policy: ' + r.policyKey, [
+                { label: 'Policy Key', value: r.policyKey },
+                { label: 'Type', value: r.valueType },
+                { label: 'Version', value: 'v' + (r.versionNo || 1) },
+                { label: 'Description', value: r.description || '—' },
+                { label: 'Value JSON', value: r.policyValueJson },
+                { label: 'Modified By', value: (r.modifiedBy || '—') + ' (' + (r.modifiedAtUtc ? new Date(r.modifiedAtUtc).toLocaleString() : '—') + ')' }
+            ]);
+        }
+    });
+
+    $('#btnPolNew').dxButton({
+        text: 'New Policy', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.openCrud({
+                title: 'Create System Policy',
+                url: '/api/v1/crud/SystemPolicy',
+                data: { valueType: 'JSON', versionNo: 1, policyValueJson: '{}' },
+                fields: [
+                    { name: 'policyKey', label: 'Policy Key (e.g. Scoring.MaxCapPct)', required: true, maxLength: 120 },
+                    { name: 'valueType', label: 'Value Type', type: 'select', items: ['JSON', 'NUMBER', 'BOOLEAN', 'STRING'].map(function (t) { return { id: t, text: t }; }) },
+                    { name: 'policyValueJson', label: 'Policy Value (JSON / Scalar)', type: 'textarea', height: 100, required: true, colSpan: 2 },
+                    { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 }
+                ],
+                onSaved: function () { grid.refresh(); refreshStats(); }
+            });
+        }
+    });
+
+    $('#btnPol').dxButton({
+        text: 'Edit Policy', icon: 'edit', type: 'default',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a policy first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Edit Policy: ' + r.policyKey,
+                intro: r.description || 'Update policy value (JSON or quoted scalar).',
+                url: '/api/v1/admin/policies/' + encodeURIComponent(r.policyKey),
+                method: 'PUT',
+                fields: [{ name: 'valueJson', label: 'Policy Value (JSON or Scalar)', type: 'textarea', height: 110, required: true, colSpan: 2 }],
+                data: { valueJson: r.policyValueJson },
+                onSaved: function () { grid.refresh(); refreshStats(); }
+            });
+        }
+    });
+
+    $('#btnPolDel').dxButton({
+        text: 'Delete Policy', icon: 'trash', type: 'danger',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a policy first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Policy', 'Delete policy "' + r.policyKey + '"?', function () {
+                window.epms.deleteJson('/api/v1/crud/SystemPolicy/' + encodeURIComponent(r.policyKey))
+                    .done(function () { window.epms.toast('Policy deleted.'); grid.refresh(); refreshStats(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    refreshStats();
+})();
+</script>
+}

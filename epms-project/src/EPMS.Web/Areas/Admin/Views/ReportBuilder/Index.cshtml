@@ -1,0 +1,149 @@
+@{
+    ViewData["Title"] = "Self-Service Report Builder";
+    ViewData["PageTitle"] = "Self-Service Report Builder";
+    ViewData["PageSub"] = "Select an EPMS entity, specify projection columns or grouping fields, run governed ad-hoc queries, and save, reload, edit, or delete reusable report definitions.";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("kRbDefs", "Saved Definitions", "", "Reusable query specs", "mint"),
+        ("kRbRows", "Last Query Rows", "", "Returned records", "blue")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card">
+    <div class="epms-toolbar">
+        <div id="fEntity"></div>
+        <div id="fCols"></div>
+        <div id="fGroup"></div>
+        <div id="btnRun"></div>
+        <div id="btnSave"></div>
+    </div>
+    <div id="out"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Saved Report Definitions</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnDefLoad"></div>
+            <div id="btnDefEdit"></div>
+            <div id="btnDefDel"></div>
+        </div>
+    </div>
+    <div id="defs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var selectedDef = null;
+    var entities = ['Employee', 'OrganizationalUnit', 'KPI', 'StrategicObjective', 'PerformanceActual', 'OperationalTask', 'ScorecardSnapshot', 'CompensationReview', 'FeedbackEntry', 'CheckIn', 'TalentReview', 'SurveyResponse', 'RecognitionAward', 'AttritionPrediction'];
+    var entityBox = $('#fEntity').dxSelectBox({ dataSource: entities, value: 'Employee', width: 220, placeholder: 'Entity' }).dxSelectBox('instance');
+    var colsBox = $('#fCols').dxTextBox({ placeholder: 'Columns (comma-separated, e.g. FullNameEn,GradeCode)', width: 340 }).dxTextBox('instance');
+    var groupBox = $('#fGroup').dxTextBox({ placeholder: 'Group by (optional)', width: 200 }).dxTextBox('instance');
+
+    function runQuery() {
+        var entity = entityBox.option('value');
+        var colsRaw = (colsBox.option('value') || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        var group = groupBox.option('value') || null;
+        return window.epms.postJson('/api/v1/report-builder/query', { entityName: entity, columns: colsRaw.length ? colsRaw : ['FullNameEn'], groupBy: group, take: 200 })
+            .done(function (d) {
+                var rows = (d && d.rows) || [];
+                $('#kRbRows').text(rows.length);
+                var cols = rows.length ? Object.keys(rows[0]) : [];
+                $('#out').dxDataGrid({
+                    dataSource: rows, showBorders: true, rowAlternationEnabled: true, keyExpr: cols[0] || 'x',
+                    columns: cols.length ? cols : ['No rows matched'],
+                    paging: { pageSize: 20 }, pager: { showInfo: true, showPageSizeSelector: true }
+                });
+            }).fail(function (xhr) { window.epms.toast('Query failed: ' + window.epms.apiError(xhr), 'error'); });
+    }
+
+    $('#btnRun').dxButton({ text: 'Run Query', icon: 'runner', type: 'success', onClick: runQuery });
+
+    $('#btnSave').dxButton({
+        text: 'Save Definition', icon: 'save',
+        onClick: function () {
+            var entity = entityBox.option('value');
+            var cols = (colsBox.option('value') || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+            window.epms.openCrud({
+                title: 'Save Report Definition',
+                url: '/api/v1/report-builder/definitions',
+                fields: [
+                    { name: 'name', label: 'Definition Name', required: true },
+                    { name: 'isShared', label: 'Share with Organization', type: 'checkbox' }
+                ],
+                data: { entityName: entity, columnsJson: JSON.stringify(cols), isShared: true },
+                onSaved: loadDefs
+            });
+        }
+    });
+
+    $('#btnDefLoad').dxButton({
+        text: 'Load & Run', icon: 'arrowright', type: 'default',
+        onClick: function () {
+            if (!selectedDef) { window.epms.toast('Select a saved definition first.', 'warning'); return; }
+            entityBox.option('value', selectedDef.entityName || 'Employee');
+            try {
+                var parsed = JSON.parse(selectedDef.columnsJson || '[]');
+                colsBox.option('value', Array.isArray(parsed) ? parsed.join(', ') : '');
+            } catch (e) { colsBox.option('value', ''); }
+            runQuery();
+        }
+    });
+
+    $('#btnDefEdit').dxButton({
+        text: 'Edit Definition', icon: 'edit',
+        onClick: function () {
+            if (!selectedDef) { window.epms.toast('Select a saved definition first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Edit Report Definition — ' + selectedDef.name,
+                url: '/api/v1/crud/ReportDefinition/' + encodeURIComponent(selectedDef.reportDefinitionId),
+                method: 'PUT',
+                data: Object.assign({}, selectedDef),
+                fields: [
+                    { name: 'name', label: 'Definition Name', required: true },
+                    { name: 'entityName', label: 'Entity Name', type: 'select', items: entities.map(function (e) { return { id: e, text: e }; }) },
+                    { name: 'columnsJson', label: 'Columns JSON', type: 'textarea', colSpan: 2 },
+                    { name: 'isShared', label: 'Share with Organization', type: 'checkbox' }
+                ],
+                onSaved: loadDefs
+            });
+        }
+    });
+
+    $('#btnDefDel').dxButton({
+        text: 'Delete Definition', icon: 'trash', type: 'danger',
+        onClick: function () {
+            if (!selectedDef) { window.epms.toast('Select a saved definition first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Report Definition', 'Delete saved report "' + selectedDef.name + '"?', function () {
+                window.epms.deleteJson('/api/v1/crud/ReportDefinition/' + encodeURIComponent(selectedDef.reportDefinitionId))
+                    .done(function () { window.epms.toast('Report definition deleted.'); selectedDef = null; loadDefs(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    function loadDefs() {
+        $.getJSON('/api/v1/report-builder/definitions').done(function (rows) {
+            var list = rows || [];
+            $('#kRbDefs').text(list.length);
+            $('#defs').dxDataGrid({
+                dataSource: list, showBorders: true, rowAlternationEnabled: true, keyExpr: 'reportDefinitionId',
+                selection: { mode: 'single' },
+                onSelectionChanged: function (e) { selectedDef = (e.selectedRowsData || [])[0] || null; },
+                columns: [
+                    { dataField: 'name', caption: 'Definition Name', minWidth: 180 },
+                    { dataField: 'entityName', caption: 'Entity', width: 180 },
+                    { dataField: 'columnsJson', caption: 'Columns JSON' },
+                    { dataField: 'isShared', caption: 'Shared', dataType: 'boolean', width: 95 }
+                ]
+            });
+        });
+    }
+    loadDefs();
+})();
+</script>
+}
