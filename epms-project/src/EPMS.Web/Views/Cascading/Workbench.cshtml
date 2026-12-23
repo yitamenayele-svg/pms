@@ -2,16 +2,23 @@
     ViewData["Title"] = "Cascading & Alignment Workbench";
     ViewData["PageTitle"] = "Cascading & Alignment Workbench";
     ViewData["PageSub"] = "Cascade parent objectives and KPI targets across organizational levels with self-link & duplicate guards, volume reconciliation, and v4 provenance lineage.";
-    ViewData["HeaderLinks"] = new (string, string)[] { ("Open Plan Cloning Wizard", "/Planning/Cycles") };
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Open Saved Drafts", "/Cascading/Drafts"), ("Open Plan Cloning Wizard", "/Planning/Cycles") };
 }
 
 <partial name="_PageHeader" />
 
 <div class="kpi-row" id="cascadeKpiRow">
     <div class="kpi-card"><div class="label">Cascade Links</div><div class="value epms-tabular" id="kLinksTotal">—</div></div>
-    <div class="kpi-card amber"><div class="label">Draft</div><div class="value epms-tabular" id="kLinksDraft">—</div></div>
+    <div class="kpi-card amber"><div class="label">Draft (Uncommitted)</div><div class="value epms-tabular" id="kLinksDraft">—</div></div>
     <div class="kpi-card blue"><div class="label">Submitted</div><div class="value epms-tabular" id="kLinksSub">—</div></div>
+    <div class="kpi-card blue"><div class="label">Under Review</div><div class="value epms-tabular" id="kLinksRev">—</div></div>
     <div class="kpi-card green"><div class="label">Approved</div><div class="value epms-tabular" id="kLinksAppr">—</div></div>
+    <div class="kpi-card red"><div class="label">Returned / Rejected</div><div class="value epms-tabular" id="kLinksRet">—</div></div>
+</div>
+
+<div class="epms-callout" style="margin-bottom:14px;font-size:12.5px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <span><strong>Draft Isolation:</strong> Saving a cascading allocation as <strong>Draft</strong> allows partial/incomplete fields and does <strong>not</strong> affect official weight reconciliation, trigger notifications, or start approval workflows until formally submitted.</span>
+    <a href="/Cascading/Drafts" style="font-weight:700;white-space:nowrap">Open Saved Drafts &rarr;</a>
 </div>
 
 <div class="epms-card" style="margin-bottom:16px">
@@ -53,9 +60,10 @@
     <div id="childRows"></div>
     <div class="epms-toolbar" style="margin-top:8px">
         <div id="btnAddChild"></div>
+        <div id="btnSaveDraft"></div>
         <div id="btnAllocate"></div>
     </div>
-    <div id="allocSummary" class="epms-callout" style="font-size:13px;margin-top:8px">Add at least one child objective row.</div>
+    <div id="allocSummary" class="epms-callout" style="font-size:13px;margin-top:8px">Add at least one child objective row. Incomplete entries can be saved with <strong>Save as Draft</strong>.</div>
 </div>
 
 <div class="epms-card">
@@ -100,17 +108,21 @@
     function refreshKpis() {
         $.getJSON('/api/data/links', { skip: 0, take: 1000 }).done(function (res) {
             var rows = (res && res.data) ? res.data : [];
-            var draft = 0, sub = 0, appr = 0;
+            var draft = 0, sub = 0, rev = 0, appr = 0, ret = 0;
             rows.forEach(function (r) {
                 var s = String(r.approvalStatus || '').toUpperCase();
                 if (s === 'DRAFT') draft++;
                 else if (s === 'SUBMITTED' || s === 'PENDING') sub++;
+                else if (s === 'UNDER_REVIEW') rev++;
                 else if (s === 'APPROVED') appr++;
+                else if (s === 'RETURNED' || s === 'REJECTED') ret++;
             });
             $('#kLinksTotal').text(res.totalCount != null ? res.totalCount : rows.length);
             $('#kLinksDraft').text(draft);
             $('#kLinksSub').text(sub);
+            $('#kLinksRev').text(rev);
             $('#kLinksAppr').text(appr);
+            $('#kLinksRet').text(ret);
         });
     }
 
@@ -296,6 +308,37 @@
     $('#btnAddChild').dxButton({ text: 'Add Child Row', icon: 'add', onClick: addChildRow });
     addChildRow();
 
+    $('#btnSaveDraft').dxButton({
+        text: 'Save as Draft', icon: 'save', onClick: function () {
+            var cycleId = cycleBox.option('value');
+            if (!cycleId) { window.epms.toast('Select a planning cycle to save a draft.', 'warning'); return; }
+            var parentObjectiveId = parentObjBox.option('value') || null;
+            var parentKpiId = parentKpiBox.option('value') || null;
+            var cascadeMode = modeBox.option('value') || 'ALLOCATED_VOLUME';
+            var children = collectChildren();
+            var first = children.length ? children[0] : {};
+            var payload = {
+                cycleId: cycleId,
+                perspectiveId: currentCascadePersp || null,
+                parentObjectiveId: parentObjectiveId,
+                childObjectiveId: first.childObjectiveId || null,
+                parentKpiId: parentKpiId,
+                childKpiId: first.childKpiId || null,
+                cascadeMode: cascadeMode,
+                contributionWeightPct: first.contributionWeightPct != null ? first.contributionWeightPct : null,
+                allocatedTargetValue: first.allocatedTargetValue != null ? first.allocatedTargetValue : null,
+                allocationSharePct: first.allocationSharePct != null ? first.allocationSharePct : null
+            };
+            window.epms.postJson('/api/v1/cascading/drafts', payload).done(function () {
+                window.epms.toast('Saved as Draft. No notifications or weight roll-ups were triggered.');
+                grid.refresh();
+                refreshKpis();
+            }).fail(function (xhr) {
+                window.epms.toast('Could not save draft: ' + window.epms.apiError(xhr), 'error');
+            });
+        }
+    });
+
     $('#btnAllocate').dxButton({
         text: 'Allocate Cascade', icon: 'flowchart', type: 'success', onClick: function () {
             var cycleId = cycleBox.option('value');
@@ -322,7 +365,7 @@
                 parentObjectiveId: parentObjectiveId, parentKpiId: parentKpiId,
                 cascadeMode: cascadeMode, children: children
             }).done(function (created) {
-                window.epms.toast('Allocated ' + created.length + ' cascade link(s) in DRAFT status.');
+                window.epms.toast('Allocated ' + created.length + ' cascade link(s) in DRAFT status. Submit when ready for review.');
                 grid.refresh();
                 refreshKpis();
             }).fail(function (xhr) {
@@ -331,18 +374,37 @@
         }
     });
 
+    function transitionSelectedLink(action, successMsg) {
+        if (!selectedLink) { window.epms.toast('Select a link row first.', 'warning'); return; }
+        window.epms.postJson('/api/v1/cascading/links/' + selectedLink.linkId + '/transition', { action: action })
+            .done(function () { window.epms.toast(successMsg); grid.refresh(); refreshKpis(); })
+            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
     window.epms.toolbar('#tbLinks', [
-        { text: 'Submit Link', icon: 'arrowright', onClick: function () {
-            if (!selectedLink) { window.epms.toast('Select a link row first.', 'warning'); return; }
-            window.epms.postJson('/api/v1/cascading/links/' + selectedLink.linkId + '/transition', { action: 'SUBMIT' })
-                .done(function () { window.epms.toast('Link submitted for approval.'); grid.refresh(); refreshKpis(); })
-                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        { text: 'Saved Drafts', icon: 'doc', onClick: function () { location.href = '/Cascading/Drafts'; } },
+        { text: 'Edit Draft', icon: 'edit', onClick: function () {
+            if (!selectedLink) { window.epms.toast('Select a draft link first.', 'warning'); return; }
+            if (selectedLink.approvalStatus !== 'DRAFT' && selectedLink.approvalStatus !== 'RETURNED') {
+                window.epms.toast('Only DRAFT or RETURNED links can be edited.', 'warning'); return;
+            }
+            location.href = '/Cascading/Drafts?editId=' + encodeURIComponent(selectedLink.linkId);
         } },
+        { text: 'Submit Link', icon: 'arrowright', type: 'default', onClick: function () { transitionSelectedLink('SUBMIT', 'Link submitted for review.'); } },
+        { text: 'Start Review', icon: 'find', onClick: function () { transitionSelectedLink('REVIEW', 'Link moved to UNDER_REVIEW.'); } },
         { text: 'Approve Link', icon: 'check', type: 'success', onClick: function () {
             if (!selectedLink) { window.epms.toast('Select a link row first.', 'warning'); return; }
-            window.epms.confirmAction('Approve Cascade Link', 'Confirm alignment and approve this cascade allocation?', function () {
-                window.epms.postJson('/api/v1/cascading/links/' + selectedLink.linkId + '/transition', { action: 'APPROVE' })
-                    .done(function () { window.epms.toast('Link approved.'); grid.refresh(); refreshKpis(); })
+            window.epms.confirmAction('Approve Cascade Link', 'Confirm alignment and approve this submitted cascade allocation?', function () {
+                transitionSelectedLink('APPROVE', 'Link approved.');
+            });
+        } },
+        { text: 'Return', icon: 'undo', onClick: function () { transitionSelectedLink('RETURN', 'Link returned for revision.'); } },
+        { text: 'Reject', icon: 'close', type: 'danger', onClick: function () { transitionSelectedLink('REJECT', 'Link rejected.'); } },
+        { text: 'Delete Draft', icon: 'trash', type: 'danger', onClick: function () {
+            if (!selectedLink) { window.epms.toast('Select a draft link first.', 'warning'); return; }
+            window.epms.confirmAction('Delete Draft Link', 'Permanently remove this unsubmitted cascading draft?', function () {
+                window.epms.deleteJson('/api/v1/cascading/links/' + selectedLink.linkId)
+                    .done(function () { window.epms.toast('Draft deleted.'); selectedLink = null; grid.refresh(); refreshKpis(); })
                     .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
             });
         } }
@@ -623,22 +685,48 @@
                         { dataField: 'rationale', colSpan: 2, label: { text: 'How It Supports ICT / Company' }, editorType: 'dxTextArea' }
                     ]
                 }).dxForm('instance');
-                var bar = $('<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">').appendTo(ce);
-                $('<div>').appendTo(bar).dxButton({ text: 'Cancel', onClick: function () { pop.hide(); } });
-                $('<div>').appendTo(bar).dxButton({
-                    text: mode === 'cascade' ? 'Create Cascaded Goal' : 'Save Goal', type: 'success',
+                var bar = $('<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">').appendTo(ce);
+                $('<span class="epms-muted" style="font-size:11.5px">Save partial progress as Draft. Strict validation runs on Submit.</span>').appendTo(bar);
+                var btns = $('<div style="display:flex;gap:8px">').appendTo(bar);
+                $('<div>').appendTo(btns).dxButton({ text: 'Cancel', onClick: function () { pop.hide(); } });
+                $('<div>').appendTo(btns).dxButton({
+                    text: 'Save as Draft', icon: 'save',
                     onClick: function () {
-                        var v = formInst.validate();
-                        if (v && !v.isValid) return;
-                        var fd = formInst.option('formData');
+                        var fd = formInst.option('formData') || {};
+                        fd.status = 'DRAFT';
+                        if (!fd.code) fd.code = 'GOAL-DRF-' + (alignGoals.length + 1);
+                        if (!fd.title) fd.title = 'Untitled Goal Draft';
                         if (mode === 'edit' && refGoal) {
                             Object.assign(refGoal, fd);
-                            window.epms.toast('Updated goal ' + fd.code + '.');
+                            window.epms.toast('Saved draft changes to ' + fd.code + '.');
                         } else {
                             fd.id = 'goal-' + Date.now();
                             alignGoals.push(fd);
                             alignState.selectedId = fd.id;
-                            window.epms.toast('Added goal ' + fd.code + '.');
+                            window.epms.toast('Saved goal ' + fd.code + ' as Draft.');
+                        }
+                        pop.hide();
+                        renderAlignmentBoard();
+                    }
+                });
+                $('<div>').appendTo(btns).dxButton({
+                    text: mode === 'cascade' ? 'Cascade & Submit' : 'Save & Submit', icon: 'arrowright', type: 'success',
+                    onClick: function () {
+                        var v = formInst.validate();
+                        if (v && !v.isValid) {
+                            window.epms.toast('Complete all required fields before submitting, or use Save as Draft.', 'warning');
+                            return;
+                        }
+                        var fd = formInst.option('formData');
+                        fd.status = 'SUBMITTED';
+                        if (mode === 'edit' && refGoal) {
+                            Object.assign(refGoal, fd);
+                            window.epms.toast('Submitted goal ' + fd.code + ' for review.');
+                        } else {
+                            fd.id = 'goal-' + Date.now();
+                            alignGoals.push(fd);
+                            alignState.selectedId = fd.id;
+                            window.epms.toast('Submitted goal ' + fd.code + ' for review.');
                         }
                         pop.hide();
                         renderAlignmentBoard();

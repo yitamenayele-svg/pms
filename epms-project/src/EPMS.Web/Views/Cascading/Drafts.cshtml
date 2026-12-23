@@ -1,0 +1,348 @@
+@{
+    ViewData["Title"] = "Saved Drafts & Submission Queue";
+    ViewData["PageTitle"] = "Saved Drafts & Submission Queue";
+    ViewData["PageSub"] = "Manage partially completed cascading targets, strategic objectives, and KPI drafts before formal submission. Drafts never trigger notifications, roll-ups, or approval workflows.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Cascading Workbench", "/Cascading/Workbench"), ("Strategic Objectives", "/Planning/Objectives"), ("KPI Catalogue", "/Planning/KpiCatalogue") };
+}
+
+<partial name="_PageHeader" />
+
+<div class="kpi-row" id="draftKpiRow">
+    <div class="kpi-card amber"><div class="label">Draft (Uncommitted)</div><div class="value epms-tabular" id="kDrfCount">—</div></div>
+    <div class="kpi-card blue"><div class="label">Submitted</div><div class="value epms-tabular" id="kSubCount">—</div></div>
+    <div class="kpi-card blue"><div class="label">Under Review</div><div class="value epms-tabular" id="kRevCount">—</div></div>
+    <div class="kpi-card red"><div class="label">Returned / Rejected</div><div class="value epms-tabular" id="kRetCount">—</div></div>
+    <div class="kpi-card green"><div class="label">Ready to Submit</div><div class="value epms-tabular" id="kReadyCount">—</div></div>
+</div>
+
+<div class="epms-callout" style="margin-bottom:14px;font-size:12.5px">
+    <strong>Draft Data Integrity &amp; Isolation:</strong> Items saved in <strong>DRAFT</strong> status may contain incomplete fields and remain isolated from official organizational commitments, reconciliation totals, and notifications. Strict validation runs only when you click <strong>Submit</strong>.
+</div>
+
+<div class="epms-card">
+    <div class="epms-toolbar" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <div id="fDraftCycle"></div>
+        <div id="fDraftType"></div>
+        <div id="fDraftStatus"></div>
+        <div id="fDraftSearch"></div>
+        <div id="tbDrafts"></div>
+    </div>
+    <div id="draftGrid"></div>
+</div>
+
+<div id="draftPopup"></div>
+
+@section Scripts {
+<script>
+(function () {
+    var allItems = [], selected = null, currentCycle = null, currentType = 'ALL', currentStatus = 'ALL', currentSearch = '';
+    var cyclesList = [], perspList = [], objList = [], kpiList = [];
+
+    function updateKpis(rows) {
+        var drf = 0, sub = 0, rev = 0, ret = 0, ready = 0;
+        (rows || []).forEach(function (r) {
+            var s = String(r.status || '').toUpperCase();
+            if (s === 'DRAFT') { drf++; if (r.isReadyToSubmit) ready++; }
+            else if (s === 'SUBMITTED') sub++;
+            else if (s === 'UNDER_REVIEW') rev++;
+            else if (s === 'RETURNED' || s === 'REJECTED') { ret++; if (s === 'RETURNED' && r.isReadyToSubmit) ready++; }
+        });
+        $('#kDrfCount').text(drf);
+        $('#kSubCount').text(sub);
+        $('#kRevCount').text(rev);
+        $('#kRetCount').text(ret);
+        $('#kReadyCount').text(ready);
+    }
+
+    var grid = $('#draftGrid').dxDataGrid({
+        dataSource: [],
+        keyExpr: 'id',
+        showBorders: true,
+        rowAlternationEnabled: true,
+        columnAutoWidth: true,
+        hoverStateEnabled: true,
+        selection: { mode: 'single' },
+        paging: { pageSize: 15 },
+        pager: { showPageSizeSelector: true, allowedPageSizes: [10, 15, 25, 50], showInfo: true },
+        export: { enabled: true },
+        searchPanel: { visible: false },
+        columns: [
+            { dataField: 'entityType', caption: 'Type', width: 135, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'code', caption: 'Code', width: 160 },
+            { dataField: 'title', caption: 'Title / Allocation', minWidth: 220 },
+            { dataField: 'perspectiveName', caption: 'BSC Perspective', width: 165 },
+            { dataField: 'ownerUnit', caption: 'Unit / Owner', width: 160 },
+            { dataField: 'weightPct', caption: 'Weight %', width: 95, alignment: 'right', format: '#,##0.##' },
+            { dataField: 'targetValue', caption: 'Target', width: 100, alignment: 'right', format: '#,##0.##' },
+            {
+                caption: 'Readiness', width: 200,
+                calculateCellValue: function (r) {
+                    return r.isReadyToSubmit ? 'Ready to Submit' : 'Missing: ' + (r.missingFields || []).join(', ');
+                },
+                cellTemplate: function (el, i) {
+                    var ok = i.data && i.data.isReadyToSubmit;
+                    el.html(ok
+                        ? '<span class="epms-badge ok">Ready to Submit</span>'
+                        : '<span class="epms-badge warn">' + window.epms.esc(i.text) + '</span>');
+                }
+            },
+            { dataField: 'status', caption: 'Status', width: 125, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } }
+        ],
+        onSelectionChanged: function (e) { selected = (e.selectedRowsData || [])[0] || null; },
+        onRowDblClick: function (e) { if (e.data) openDraftEditor(e.data); }
+    }).dxDataGrid('instance');
+
+    function loadDrafts() {
+        var params = {};
+        if (currentCycle) params.cycleId = currentCycle;
+        if (currentType && currentType !== 'ALL') params.entityType = currentType;
+        if (currentStatus && currentStatus !== 'ALL') params.status = currentStatus;
+        if (currentSearch) params.search = currentSearch;
+        $.getJSON('/api/v1/cascading/drafts', params).done(function (res) {
+            allItems = (res && res.items) ? res.items : [];
+            grid.option('dataSource', allItems);
+            updateKpis(allItems);
+            var qs = new URLSearchParams(location.search);
+            var editId = qs.get('editId');
+            if (editId) {
+                var found = allItems.find(function (x) { return x.id === editId; });
+                if (found) openDraftEditor(found);
+            }
+        }).fail(function (xhr) {
+            window.epms.toast('Failed to load drafts: ' + window.epms.apiError(xhr), 'error');
+        });
+    }
+
+    function endpointFor(item) {
+        if (item.entityType === 'CASCADE_LINK') return '/api/v1/cascading/links/' + item.id;
+        if (item.entityType === 'OBJECTIVE') return '/api/v1/objectives/' + item.id;
+        if (item.entityType === 'KPI') return '/api/v1/kpis/' + item.id;
+        return null;
+    }
+
+    function transitionDraft(item, action, okMsg) {
+        var base = endpointFor(item);
+        if (!base) { window.epms.toast('Workflow transition not configured for ' + item.entityType, 'warning'); return; }
+        window.epms.postJson(base + '/transition', { action: action })
+            .done(function () { window.epms.toast(okMsg); loadDrafts(); })
+            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    function openDraftEditor(existing) {
+        if (existing && existing.entityType !== 'CASCADE_LINK') {
+            if (existing.entityType === 'OBJECTIVE') location.href = '/Planning/Objectives';
+            else if (existing.entityType === 'KPI') location.href = '/Planning/KpiCatalogue';
+            else location.href = '/Cascading/Workbench';
+            return;
+        }
+        if (existing && !existing.canEdit) {
+            window.epms.toast('Only DRAFT or RETURNED items permitted by your role can be edited.', 'warning');
+            return;
+        }
+        var cid = (existing && existing.cycleId) || currentCycle || (cyclesList[0] && cyclesList[0].id);
+        if (!cid) { window.epms.toast('Select a planning cycle first.', 'warning'); return; }
+
+        var initial = existing ? {
+            cycleId: existing.cycleId || cid,
+            perspectiveId: existing.perspectiveId || null,
+            parentObjectiveId: existing.parentObjectiveId || null,
+            childObjectiveId: existing.childObjectiveId || null,
+            parentKpiId: existing.parentKpiId || null,
+            childKpiId: existing.childKpiId || null,
+            cascadeMode: existing.cascadeMode || 'ALLOCATED_VOLUME',
+            contributionWeightPct: existing.weightPct != null ? existing.weightPct : null,
+            allocatedTargetValue: existing.targetValue != null ? existing.targetValue : null,
+            allocationSharePct: existing.sharePct != null ? existing.sharePct : null
+        } : {
+            cycleId: cid,
+            perspectiveId: null,
+            parentObjectiveId: null,
+            childObjectiveId: null,
+            parentKpiId: null,
+            childKpiId: null,
+            cascadeMode: 'ALLOCATED_VOLUME',
+            contributionWeightPct: null,
+            allocatedTargetValue: null,
+            allocationSharePct: null
+        };
+
+        var formInst = null;
+        var pop = $('#draftPopup').dxPopup({
+            title: existing ? 'Continue Editing Draft — ' + existing.code : 'New Cascading Target Draft',
+            width: 700, height: 'auto', showCloseButton: true, visible: true, dragEnabled: true,
+            contentTemplate: function (ce) {
+                var fEl = $('<div>').appendTo(ce);
+                formInst = fEl.dxForm({
+                    formData: initial,
+                    colCount: 2,
+                    labelLocation: 'top',
+                    items: [
+                        { dataField: 'perspectiveId', label: { text: 'BSC Perspective' }, editorType: 'dxSelectBox', editorOptions: { dataSource: perspList, displayExpr: 'label', valueExpr: 'id', showClearButton: true, searchEnabled: true } },
+                        { dataField: 'cascadeMode', label: { text: 'Cascade Mode' }, editorType: 'dxSelectBox', editorOptions: { dataSource: ['ALLOCATED_VOLUME', 'SCORE_CONTRIBUTION', 'SHARED_JOINT'] } },
+                        { dataField: 'parentObjectiveId', label: { text: 'Parent Objective (req. on Submit)' }, editorType: 'dxSelectBox', editorOptions: { dataSource: objList, displayExpr: 'label', valueExpr: 'id', showClearButton: true, searchEnabled: true } },
+                        { dataField: 'childObjectiveId', label: { text: 'Child Objective (req. on Submit)' }, editorType: 'dxSelectBox', editorOptions: { dataSource: objList, displayExpr: 'label', valueExpr: 'id', showClearButton: true, searchEnabled: true } },
+                        { dataField: 'parentKpiId', label: { text: 'Parent KPI (optional)' }, editorType: 'dxSelectBox', editorOptions: { dataSource: kpiList, displayExpr: 'label', valueExpr: 'id', showClearButton: true, searchEnabled: true } },
+                        { dataField: 'childKpiId', label: { text: 'Child KPI (optional)' }, editorType: 'dxSelectBox', editorOptions: { dataSource: kpiList, displayExpr: 'label', valueExpr: 'id', showClearButton: true, searchEnabled: true } },
+                        { dataField: 'contributionWeightPct', label: { text: 'Contribution Weight % (req. on Submit)' }, editorType: 'dxNumberBox', editorOptions: { min: 0, max: 100, showSpinButtons: true } },
+                        { dataField: 'allocatedTargetValue', label: { text: 'Allocated Target Value (req. for Volume)' }, editorType: 'dxNumberBox', editorOptions: { showSpinButtons: true } },
+                        { dataField: 'allocationSharePct', label: { text: 'Allocation Share %' }, editorType: 'dxNumberBox', editorOptions: { min: 0, max: 100, showSpinButtons: true } }
+                    ]
+                }).dxForm('instance');
+
+                var bar = $('<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:16px;flex-wrap:wrap">').appendTo(ce);
+                $('<span class="epms-muted" style="font-size:11.5px">Partial drafts save safely without triggering notifications or roll-ups.</span>').appendTo(bar);
+                var btns = $('<div style="display:flex;gap:8px">').appendTo(bar);
+                $('<div>').appendTo(btns).dxButton({ text: 'Cancel', onClick: function () { pop.hide(); } });
+                $('<div>').appendTo(btns).dxButton({
+                    text: 'Save as Draft', icon: 'save',
+                    onClick: function () {
+                        var fd = formInst.option('formData');
+                        var req = existing
+                            ? $.ajax({ url: '/api/v1/cascading/links/' + existing.id, method: 'PUT', contentType: 'application/json', data: JSON.stringify(fd) })
+                            : window.epms.postJson('/api/v1/cascading/drafts', fd);
+                        req.done(function () {
+                            window.epms.toast('Saved as Draft. Continue editing anytime.');
+                            pop.hide();
+                            loadDrafts();
+                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                });
+                $('<div>').appendTo(btns).dxButton({
+                    text: 'Validate & Submit', icon: 'arrowright', type: 'success',
+                    onClick: function () {
+                        var fd = formInst.option('formData');
+                        var saveReq = existing
+                            ? $.ajax({ url: '/api/v1/cascading/links/' + existing.id, method: 'PUT', contentType: 'application/json', data: JSON.stringify(fd) })
+                            : window.epms.postJson('/api/v1/cascading/drafts', fd);
+                        saveReq.done(function (saved) {
+                            var targetId = (saved && saved.linkId) || (existing && existing.id);
+                            window.epms.postJson('/api/v1/cascading/links/' + targetId + '/transition', { action: 'SUBMIT' })
+                                .done(function () {
+                                    window.epms.toast('Validated and submitted for review.');
+                                    pop.hide();
+                                    loadDrafts();
+                                })
+                                .fail(function (xhr) {
+                                    window.epms.toast('Saved as draft — fix before submitting: ' + window.epms.apiError(xhr), 'warning');
+                                    loadDrafts();
+                                });
+                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                });
+            }
+        }).dxPopup('instance');
+    }
+
+    function loadLookups(cid) {
+        if (!cid) return;
+        $.when(
+            window.epms.lookupItems('perspectives', cid),
+            window.epms.lookupItems('objectives', cid),
+            window.epms.lookupItems('kpis')
+        ).done(function (pRes, oRes, kRes) {
+            perspList = pRes[0] || [];
+            objList = (oRes[0] || []).map(function (o) { return { id: o.id, label: o.code + ' — ' + o.label }; });
+            kpiList = (kRes[0] || []).map(function (k) { return { id: k.id, label: k.code + ' — ' + k.label }; });
+        });
+    }
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        cyclesList = cycles || [];
+        var first = cyclesList.length ? cyclesList[0].id : null;
+        currentCycle = first;
+        $('#fDraftCycle').dxSelectBox({
+            dataSource: cyclesList, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 220, value: first,
+            placeholder: 'Planning cycle',
+            onValueChanged: function (e) { currentCycle = e.value || null; loadLookups(currentCycle); loadDrafts(); }
+        });
+        loadLookups(first);
+        loadDrafts();
+    });
+
+    $('#fDraftType').dxSelectBox({
+        dataSource: [
+            { id: 'ALL', text: 'All Types' },
+            { id: 'CASCADE_LINK', text: 'Cascade Links' },
+            { id: 'OBJECTIVE', text: 'Objectives' },
+            { id: 'KPI', text: 'KPIs' },
+            { id: 'CASCADE_SESSION', text: 'Sessions' }
+        ],
+        displayExpr: 'text', valueExpr: 'id', value: 'ALL', width: 160,
+        onValueChanged: function (e) { currentType = e.value || 'ALL'; loadDrafts(); }
+    });
+
+    $('#fDraftStatus').dxSelectBox({
+        dataSource: [
+            { id: 'ALL', text: 'All Statuses' },
+            { id: 'DRAFT', text: 'Draft' },
+            { id: 'SUBMITTED', text: 'Submitted' },
+            { id: 'UNDER_REVIEW', text: 'Under Review' },
+            { id: 'RETURNED', text: 'Returned' },
+            { id: 'REJECTED', text: 'Rejected' }
+        ],
+        displayExpr: 'text', valueExpr: 'id', value: 'ALL', width: 155,
+        onValueChanged: function (e) { currentStatus = e.value || 'ALL'; loadDrafts(); }
+    });
+
+    $('#fDraftSearch').dxTextBox({
+        placeholder: 'Search code, title, unit...', mode: 'search', width: 210, valueChangeEvent: 'keyup',
+        onValueChanged: function (e) { currentSearch = e.value || ''; loadDrafts(); }
+    });
+
+    window.epms.toolbar('#tbDrafts', [
+        { text: 'New Draft', icon: 'add', type: 'default', onClick: function () { openDraftEditor(null); } },
+        { text: 'Continue Editing', icon: 'edit', onClick: function () {
+            if (!selected) { window.epms.toast('Select a draft row first.', 'warning'); return; }
+            openDraftEditor(selected);
+        } },
+        { text: 'Submit', icon: 'arrowright', type: 'success', onClick: function () {
+            if (!selected) { window.epms.toast('Select a draft row first.', 'warning'); return; }
+            transitionDraft(selected, 'SUBMIT', 'Submitted for review and approval.');
+        } },
+        { text: 'Start Review', icon: 'find', onClick: function () {
+            if (!selected) { window.epms.toast('Select a submitted item first.', 'warning'); return; }
+            transitionDraft(selected, 'REVIEW', 'Moved to UNDER_REVIEW.');
+        } },
+        { text: 'Approve', icon: 'check', onClick: function () {
+            if (!selected) { window.epms.toast('Select a submitted item first.', 'warning'); return; }
+            transitionDraft(selected, 'APPROVE', 'Approved.');
+        } },
+        { text: 'Return', icon: 'undo', onClick: function () {
+            if (!selected) { window.epms.toast('Select an item first.', 'warning'); return; }
+            transitionDraft(selected, 'RETURN', 'Returned for revision.');
+        } },
+        { text: 'Audit / Review', icon: 'comment', onClick: function () {
+            if (!selected) { window.epms.toast('Select a row first.', 'warning'); return; }
+            if (window.epms && window.epms.openReviewDrawer) {
+                window.epms.openReviewDrawer({
+                    title: selected.code + ' — ' + selected.title,
+                    status: selected.status,
+                    auditEntityId: selected.id,
+                    varianceMetrics: {
+                        weightPct: selected.weightPct,
+                        targetValue: selected.targetValue
+                    }
+                });
+            }
+        } },
+        { text: 'Delete Draft', icon: 'trash', type: 'danger', onClick: function () {
+            if (!selected) { window.epms.toast('Select a draft row first.', 'warning'); return; }
+            if (!selected.canDelete) { window.epms.toast('Only DRAFT, RETURNED, or REJECTED items can be deleted.', 'warning'); return; }
+            var delUrl = selected.entityType === 'CASCADE_LINK'
+                ? '/api/v1/cascading/links/' + selected.id
+                : selected.entityType === 'OBJECTIVE'
+                    ? '/api/v1/objectives/' + selected.id
+                    : selected.entityType === 'KPI'
+                        ? '/api/v1/kpis/' + selected.id
+                        : null;
+            if (!delUrl) return;
+            window.epms.confirmAction('Delete Saved Draft', 'Delete "' + selected.code + '" permanently?', function () {
+                window.epms.deleteJson(delUrl)
+                    .done(function () { window.epms.toast('Draft deleted.'); selected = null; loadDrafts(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        } }
+    ]);
+})();
+</script>
+}

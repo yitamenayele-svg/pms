@@ -5,7 +5,6 @@
 }
 
 <partial name="_PageHeader" />
-</div>
 
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Recorded Actuals</div><div class="value epms-tabular" id="kActualTotal">—</div></div>
@@ -40,7 +39,7 @@
 <div class="epms-card">
     <div class="epms-card-header">
         <h3>Recorded Actuals Register</h3>
-        <span class="epms-muted" style="font-size:12.5px">Double-click a row to inspect submission metadata and achievement breakdown</span>
+        <span class="epms-muted" style="font-size:12.5px">Click any row to open the inline variance review &amp; audit trail drawer</span>
     </div>
     <div id="grid"></div>
 </div>
@@ -122,21 +121,88 @@
             return '/api/v1/actuals/' + d.kpiId + '/periods/' + d.periodId + '?subjectId=' + encodeURIComponent(d.subjectId) + '&subjectType=' + encodeURIComponent(d.subjectType || 'UNIT');
         },
         editing: { mode: 'popup', allowUpdating: true, allowAdding: false, allowDeleting: false },
-        onRowDblClick: function (e) {
-            if (!e.data) return;
-            var r = e.data;
-            window.epms.openDetail('Actual Submission Details', [
-                { label: 'Actual ID', value: r.actualId },
-                { label: 'Subject Type', value: r.subjectType },
-                { label: 'Target Value', value: r.targetValue },
-                { label: 'Raw Actual Value', value: r.rawActualValue },
-                { label: 'Achievement %', html: window.epms.ragBadge(r.achievementPct) },
-                { label: 'Status', html: window.epms.statusBadge(r.status) },
+        onRowClick: function (e) { if (e.data) openActualReviewDrawer(e.data); },
+        onRowDblClick: function (e) { if (e.data) openActualReviewDrawer(e.data); }
+    });
+
+    function openActualReviewDrawer(r) {
+        if (!r) return;
+        var meta = kpiMeta[r.kpiId] || null;
+        var statusUpper = String(r.status || 'DRAFT').toUpperCase();
+        var canSubmit = statusUpper === 'DRAFT' || statusUpper === 'RETURNED' || statusUpper === 'REJECTED';
+        var acts = [];
+        if (canSubmit) {
+            acts.push({
+                text: 'Submit for Verification',
+                icon: 'check',
+                type: 'success',
+                onClick: function (comment, close) {
+                    window.epms.postJson('/api/v1/actuals/' + r.actualId + '/submit', { comment: comment || undefined })
+                        .done(function () {
+                            window.epms.toast('Actual submitted for verification.');
+                            grid.refresh();
+                            refreshStats();
+                            close();
+                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                }
+            });
+        }
+        if (r.workflowInstanceId) {
+            acts.push({
+                text: 'Approve',
+                icon: 'check',
+                type: 'success',
+                onClick: function (comment, close) {
+                    window.epms.postJson('/api/v1/workflows/' + r.workflowInstanceId + '/transition', { action: 'APPROVE', comment: comment || undefined })
+                        .done(function () {
+                            window.epms.toast('Actual approved.');
+                            grid.refresh();
+                            refreshStats();
+                            close();
+                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                }
+            });
+            acts.push({
+                text: 'Return',
+                icon: 'undo',
+                requireComment: true,
+                onClick: function (comment, close) {
+                    window.epms.postJson('/api/v1/workflows/' + r.workflowInstanceId + '/transition', { action: 'RETURN', comment: comment })
+                        .done(function () {
+                            window.epms.toast('Actual returned for revision.');
+                            grid.refresh();
+                            refreshStats();
+                            close();
+                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                }
+            });
+        }
+        window.epms.openReviewDrawer({
+            kicker: 'KPI Actual Variance & Audit Trail',
+            title: (r.subjectType || 'UNIT') + ' Actual Submission',
+            subtitle: 'Record ID: ' + (r.actualId || '—'),
+            score: r.achievementPct != null ? r.achievementPct : null,
+            badgeHtml: window.epms.statusBadge(r.status || 'DRAFT'),
+            auditEntityId: r.actualId,
+            workflowInstanceId: r.workflowInstanceId || null,
+            varianceMetrics: {
+                baseline: r.baselineValue != null ? r.baselineValue : null,
+                target: r.targetValue != null ? r.targetValue : null,
+                actual: r.rawActualValue != null ? r.rawActualValue : null,
+                unit: (meta && meta.unitOfMeasure) || '',
+                scorePct: r.achievementPct != null ? r.achievementPct : null,
+                direction: (meta && meta.direction) || 'HIGHER_IS_BETTER'
+            },
+            fields: [
+                { label: 'Subject Type', value: r.subjectType || '—' },
+                { label: 'Status', html: window.epms.statusBadge(r.status || 'DRAFT') },
                 { label: 'Submitted By', value: r.submittedBy || '—' },
                 { label: 'Recorded At (UTC)', value: r.serverReceivedAtUtc ? new Date(r.serverReceivedAtUtc).toLocaleString() : '—' }
-            ]);
-        }
-    });
+            ],
+            varianceSummary: r.varianceNote || 'Inspect target-to-actual variance, select a root cause if off-target, and verify the immutable audit trail before submitting or approving.',
+            actions: acts.length ? acts : undefined
+        });
+    }
 
     function loadPeriods(cycleId) {
         window.epms.lookupItems('periods', cycleId).done(function (rows) {

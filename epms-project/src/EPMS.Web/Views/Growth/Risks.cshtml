@@ -1,0 +1,282 @@
+@{
+    ViewData["Title"] = "Risk Register & Matrix";
+    ViewData["PageTitle"] = "Strategic Risks, Matrix & Governance Register";
+    ViewData["PageSub"] = "Monitor enterprise and hub-level strategic risks, filter by Business Unit, Date Range, and Risk Severity, review mitigation trails inline, and export filter-aware board packs.";
+    ViewData["HeaderLinks"] = new (string, string)[]
+    {
+        ("Executive Dashboard", "/Dashboard/Executive"),
+        ("Strategy Planning", "/Planning/Strategy"),
+        ("Approvals Inbox", "/Workflow/Inbox")
+    };
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="riskFilterScopeText">Loading…</span></span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span id="riskFilterBadge" class="badge blue">All Risks</span>
+        <div id="btnRiskNew"></div>
+        <div id="btnRiskCsv"></div>
+        <div id="btnRiskPdf"></div>
+    </div>
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">Risks in Scope</div><div class="value epms-tabular" id="kRiskTotal">—</div></div>
+    <div class="kpi-card red"><div class="label">Critical (&ge;15)</div><div class="value epms-tabular" id="kRiskCrit">—</div></div>
+    <div class="kpi-card amber"><div class="label">High (10–14)</div><div class="value epms-tabular" id="kRiskHigh">—</div></div>
+    <div class="kpi-card green"><div class="label">Mitigated / Closed</div><div class="value epms-tabular" id="kRiskClosed">—</div></div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>5 &times; 5 Risk Exposure Matrix</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">Click any cell to filter the register</span>
+        </div>
+        <div id="riskPageMatrix"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Risk Exposure by Category</h3>
+        </div>
+        <div id="riskCategoryChart" style="height:260px"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Strategic Risk Register</h3>
+        <span style="font-size:12px;color:var(--epms-muted)">Click a risk row to open the inline review drawer</span>
+    </div>
+    <div id="riskRegisterGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var allRisks = [];
+    var cellFilter = null;
+
+    function getBand(r) {
+        if (r && r.severityBand) return String(r.severityBand).toUpperCase();
+        var s = Number((r && r.exposureScore) || ((r && r.likelihood) * (r && r.impact)) || 0);
+        return s >= 15 ? 'CRITICAL' : s >= 10 ? 'HIGH' : s >= 5 ? 'MODERATE' : 'LOW';
+    }
+
+    function filteredRisks() {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { businessUnit: 'ALL', dateFrom: '', dateTo: '', riskSeverity: 'ALL' };
+        return allRisks.filter(function (r) {
+            if (cellFilter && (r.likelihood !== cellFilter.l || r.impact !== cellFilter.imp)) return false;
+            if (f.businessUnit && f.businessUnit !== 'ALL') {
+                var target = String(f.businessUnit).toLowerCase();
+                var uId = String(r.ownerUnitId || '').toLowerCase();
+                var uNm = String(r.ownerUnitName || '').toLowerCase();
+                if (uId !== target && (!uNm || (uNm.indexOf(target) === -1 && target.indexOf(uNm) === -1))) return false;
+            }
+            if (f.dateFrom || f.dateTo) {
+                var rawD = r.reviewDateUtc || r.createdAtUtc || '';
+                var d = rawD ? String(rawD).slice(0, 10) : '';
+                if (d) {
+                    if (f.dateFrom && d < f.dateFrom) return false;
+                    if (f.dateTo && d > f.dateTo) return false;
+                }
+            }
+            if (f.riskSeverity && f.riskSeverity !== 'ALL') {
+                if (getBand(r) !== f.riskSeverity) return false;
+            }
+            return true;
+        });
+    }
+
+    function renderMatrix(rows) {
+        var host = $('#riskPageMatrix').empty();
+        var grid = $('<div class="epms-risk-matrix" role="grid" aria-label="5 by 5 risk exposure matrix">');
+        for (var l = 5; l >= 1; l--) {
+            grid.append($('<div class="risk-axis-lbl">').text('L' + l));
+            for (var imp = 1; imp <= 5; imp++) {
+                (function (lk, im) {
+                    var score = lk * im;
+                    var band = score >= 15 ? 'CRITICAL' : score >= 10 ? 'HIGH' : score >= 5 ? 'MODERATE' : 'LOW';
+                    var cnt = rows.filter(function (r) { return Number(r.likelihood) === lk && Number(r.impact) === im; }).length;
+                    var selected = cellFilter && cellFilter.l === lk && cellFilter.imp === im;
+                    var el = $('<button type="button" class="risk-cell band-' + band.toLowerCase() + '">')
+                        .css('outline', selected ? '2px solid #0f172a' : 'none')
+                        .attr('title', 'L' + lk + ' × I' + im + ' = ' + score + ' (' + band + ')')
+                        .on('click', function () {
+                            cellFilter = (cellFilter && cellFilter.l === lk && cellFilter.imp === im) ? null : { l: lk, imp: im };
+                            renderAll();
+                        });
+                    el.append($('<div class="rm-score">').text(score));
+                    el.append($('<div class="rm-count">').text(cnt + ' risk' + (cnt === 1 ? '' : 's')));
+                    grid.append(el);
+                })(l, imp);
+            }
+        }
+        grid.append($('<div class="risk-axis-lbl">'));
+        for (var i = 1; i <= 5; i++) grid.append($('<div class="risk-axis-lbl">').text('I' + i));
+        host.append(grid);
+    }
+
+    function openRiskDrawer(r) {
+        var kpiList = (r.linkedKpis || []).map(function (k) { return k.kpiCode + ' — ' + k.kpiName + ' (' + k.impactSeverity + ')'; }).join('; ');
+        window.epms.openReviewDrawer({
+            kicker: 'Strategic Risk Governance · ' + (r.category || 'STRATEGIC'),
+            title: (r.riskCode || 'RISK') + ' — ' + getBand(r) + ' Exposure (' + (r.exposureScore || 0) + ')',
+            subtitle: 'Owner Unit: ' + (r.ownerUnitName || 'Enterprise') + ' · Owner: ' + (r.ownerName || 'Unassigned'),
+            badgeHtml: window.epms.riskBadge(r.exposureScore || (r.likelihood * r.impact)),
+            fields: [
+                { label: 'Status', html: window.epms.statusBadge(r.status || 'OPEN') },
+                { label: 'Category', value: r.category || 'STRATEGIC' },
+                { label: 'Likelihood', value: r.likelihood },
+                { label: 'Impact', value: r.impact },
+                { label: 'Review Date', value: r.reviewDateUtc ? String(r.reviewDateUtc).slice(0, 10) : '—' },
+                { label: 'Linked KPIs', value: kpiList || 'None linked' }
+            ],
+            varianceSummary: (r.descriptionEn || '') + (r.mitigationPlan ? (' | Mitigation Plan: ' + r.mitigationPlan) : ''),
+            actions: [
+                {
+                    text: 'Mark Mitigating', icon: 'edit', type: 'default',
+                    onClick: function (comment, close) {
+                        window.epms.putJson('/api/v1/risks/' + r.riskId, Object.assign({}, r, { status: 'MITIGATING', mitigationPlan: comment || r.mitigationPlan }))
+                            .done(function () { window.epms.toast('Risk status updated to MITIGATING.'); close(); loadRisks(); })
+                            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                },
+                {
+                    text: 'Close Risk', icon: 'check', type: 'success',
+                    onClick: function (comment, close) {
+                        window.epms.putJson('/api/v1/risks/' + r.riskId, Object.assign({}, r, { status: 'CLOSED', mitigationPlan: comment || r.mitigationPlan }))
+                            .done(function () { window.epms.toast('Risk closed.'); close(); loadRisks(); })
+                            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                }
+            ]
+        });
+    }
+
+    function renderAll() {
+        var rows = filteredRisks();
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : null;
+        if (window.epms.activeFilterLabel) $('#riskFilterScopeText').text(window.epms.activeFilterLabel(f) + (cellFilter ? (' | Matrix L' + cellFilter.l + '×I' + cellFilter.imp) : ''));
+        $('#riskFilterBadge').text(rows.length + ' risk(s) shown');
+
+        var crit = 0, high = 0, closed = 0, byCat = {};
+        rows.forEach(function (r) {
+            var b = getBand(r);
+            if (b === 'CRITICAL') crit++;
+            if (b === 'HIGH') high++;
+            if (String(r.status || '').toUpperCase() === 'CLOSED') closed++;
+            var c = r.category || 'STRATEGIC';
+            byCat[c] = (byCat[c] || 0) + 1;
+        });
+        $('#kRiskTotal').text(rows.length);
+        $('#kRiskCrit').text(crit);
+        $('#kRiskHigh').text(high);
+        $('#kRiskClosed').text(closed);
+
+        renderMatrix(rows);
+
+        var catRows = Object.keys(byCat).map(function (k) { return { category: k, count: byCat[k] }; });
+        window.epms.chart('#riskCategoryChart', {
+            dataSource: catRows, height: 250,
+            commonSeriesSettings: { argumentField: 'category', type: 'bar', color: '#d97706' },
+            series: [{ valueField: 'count', name: 'Risks' }],
+            valueAxis: { allowDecimals: false },
+            legend: { visible: false }
+        });
+
+        $('#riskRegisterGrid').dxDataGrid({
+            dataSource: rows, keyExpr: 'riskId', showBorders: true, rowAlternationEnabled: true,
+            searchPanel: { visible: true, width: 240 }, filterRow: { visible: true }, paging: { pageSize: 12 },
+            columns: [
+                { dataField: 'riskCode', caption: 'Code', width: 100 },
+                { dataField: 'category', caption: 'Category', width: 120 },
+                { dataField: 'descriptionEn', caption: 'Risk Description', minWidth: 230 },
+                { dataField: 'ownerUnitName', caption: 'Owner Unit', width: 170 },
+                { dataField: 'exposureScore', caption: 'Score', width: 85, alignment: 'right', sortOrder: 'desc' },
+                { dataField: 'severityBand', caption: 'Severity', width: 125, cellTemplate: function (c, o) { c.html(window.epms.riskBadge(o.data.exposureScore || 0)); } },
+                { dataField: 'status', caption: 'Status', width: 115, cellTemplate: function (c, o) { c.html(window.epms.statusBadge(o.value)); } },
+                { dataField: 'reviewDateUtc', caption: 'Review Date', dataType: 'date', width: 115 }
+            ],
+            onRowClick: function (ev) { if (ev.data) openRiskDrawer(ev.data); }
+        });
+    }
+
+    function exportRisksPack(format) {
+        var rows = filteredRisks().map(function (r) {
+            return {
+                Code: r.riskCode,
+                Category: r.category,
+                OwnerUnit: r.ownerUnitName || 'Enterprise',
+                Description: r.descriptionEn,
+                Exposure: r.exposureScore,
+                Severity: getBand(r),
+                Status: r.status,
+                ReviewDate: r.reviewDateUtc ? String(r.reviewDateUtc).slice(0, 10) : ''
+            };
+        });
+        window.epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Strategic Risk Register Board Pack',
+            subtitle: 'Filtered risk exposure & governance matrix',
+            filename: 'EPMS_Risk_Register_Board_Pack',
+            badgeSub: 'RISK PACK',
+            summaryCards: [
+                { label: 'Filtered Risks', value: String(rows.length) },
+                { label: 'Critical Risks', value: $('#kRiskCrit').text() },
+                { label: 'High Risks', value: $('#kRiskHigh').text() }
+            ],
+            sections: [{
+                heading: '1. Filtered Strategic Risk Register',
+                columns: ['Code', 'Category', 'OwnerUnit', 'Description', 'Exposure', 'Severity', 'Status', 'ReviewDate'],
+                rows: rows
+            }],
+            csvRows: rows
+        });
+    }
+
+    function loadRisks() {
+        $.getJSON('/api/v1/risks').done(function (data) {
+            allRisks = Array.isArray(data) ? data : [];
+            renderAll();
+        }).fail(function (xhr) {
+            window.epms.toast('Failed to load risks: ' + window.epms.apiError(xhr), 'error');
+        });
+    }
+
+    $('#btnRiskNew').dxButton({
+        text: 'New Risk', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.lookupItems('units').done(function (units) {
+                window.epms.openCrud({
+                    title: 'Register Strategic Risk',
+                    url: '/api/v1/risks',
+                    data: { category: 'STRATEGIC', likelihood: 3, impact: 3, status: 'OPEN' },
+                    fields: [
+                        { name: 'riskCode', label: 'Risk Code', required: true, maxLength: 32 },
+                        { name: 'category', label: 'Category', type: 'select', required: true, items: ['STRATEGIC', 'OPERATIONAL', 'FINANCIAL', 'COMPLIANCE', 'SUPPLY_CHAIN'].map(function (x) { return { id: x, text: x }; }) },
+                        { name: 'ownerUnitId', label: 'Owner Business Unit', type: 'select', items: (units || []).map(function (u) { return { id: u.id, text: (u.code ? u.code + ' · ' : '') + u.label }; }) },
+                        { name: 'likelihood', label: 'Likelihood (1-5)', type: 'number', required: true, min: 1, max: 5 },
+                        { name: 'impact', label: 'Impact (1-5)', type: 'number', required: true, min: 1, max: 5 },
+                        { name: 'reviewDateUtc', label: 'Review Date', type: 'date' },
+                        { name: 'descriptionEn', label: 'Risk Description', type: 'textarea', required: true, colSpan: 2 },
+                        { name: 'mitigationPlan', label: 'Mitigation Plan', type: 'textarea', colSpan: 2 }
+                    ],
+                    onSaved: loadRisks
+                });
+            });
+        }
+    });
+    $('#btnRiskCsv').dxButton({ text: 'Board CSV', icon: 'exportxlsx', stylingMode: 'outlined', onClick: function () { exportRisksPack('csv'); } });
+    $('#btnRiskPdf').dxButton({ text: 'Board PDF', icon: 'exportpdf', type: 'default', onClick: function () { exportRisksPack('pdf'); } });
+
+    if (window.epms.onGlobalFilterChange) {
+        window.epms.onGlobalFilterChange(renderAll);
+    }
+
+    loadRisks();
+})();
+</script>
+}

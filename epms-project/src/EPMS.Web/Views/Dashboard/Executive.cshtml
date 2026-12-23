@@ -66,6 +66,15 @@
 
 <partial name="_KpiRow" />
 
+<div class="epms-filter-context-bar" id="execGlobalFilterBar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="execFilterScopeText">Loading…</span></span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span id="execFilterCountBadge" class="badge blue">All Data</span>
+        <div id="btnExecBoardCsv"></div>
+        <div id="btnExecBoardPdf"></div>
+    </div>
+</div>
+
 <div class="epms-card">
     <div class="epms-card-header">
         <div>
@@ -336,109 +345,7 @@
 
         $.getJSON('/api/v1/dashboards/executive/summary' + query).done(function (d) {
             latestSummary = d;
-            latestRisks = d.topRisks || [];
-            var scoreText = (d.overallScore || 0).toFixed(2) + '%';
-            $('#kOverall').text(scoreText);
-            $('#heroOverallScore').text(scoreText);
-            $('#heroCycleLabel').text('Strategic Balanced Scorecard · ' + (d.cycleLabel || 'Active Cycle'));
-            $('#heroStatusTag').text((d.overallScore || 0) >= 75 ? 'Positive' : 'Watch');
-            $('#kCycleInfo').text((d.cycleLabel || 'No Cycle') + ' · ' + (d.cycleStatus || 'DRAFT'));
-            $('#kExec').text((d.planExecutionPct || 0).toFixed(1) + '%');
-            $('#kObjCount').text((d.totalObjectives || 0) + ' strategic objectives');
-            $('#kKpiTotalVal').text(d.totalObjectives || 0);
-            $('#kObjCycle').text('Across 4 perspectives');
-            $('#kKpiStats').text((d.achievedCount || 0) + ' / ' + (d.partiallyAchievedCount || 0));
-            $('#kKpiTotal').text((d.totalKpis || 0) + ' total KPIs');
-            $('#kUnachieved').text(d.unachievedCount || 0);
-            $('#kOverdueDelta').text((d.overdueActivities || []).length + ' overdue items');
-
-            var ap = d.approvalStatus || { pending: 0, approved: 0, returned: 0, rejected: 0 };
-            var totalSub = (ap.approved || 0) + (ap.pending || 0) + (ap.returned || 0) + (ap.rejected || 0);
-            $('#kPending').text(ap.pending || 0);
-            $('#kPendingDelta').text('Out of ' + totalSub + ' submissions');
-
-            window.epms.chart('#perspChart', {
-                dataSource: d.perspectivePerformance || [], height: 290,
-                commonSeriesSettings: { argumentField: 'perspective', type: 'bar', color: '#16a34a' },
-                series: [{ valueField: 'avgScore', name: 'Avg Achievement %' }],
-                valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
-                legend: { visible: false }
-            });
-
-            window.epms.chart('#deptChart', {
-                dataSource: d.departmentPerformance || [], height: 290,
-                commonSeriesSettings: { argumentField: 'department', type: 'bar', color: '#2563eb' },
-                series: [{ valueField: 'avgScore', name: 'Unit Score %' }],
-                argumentAxis: { label: { rotationAngle: -25, overlappingBehavior: 'rotate' } },
-                valueAxis: { min: 0, max: 120, title: { text: 'Final Score %' } },
-                legend: { visible: false }
-            });
-
-            window.epms.chart('#quarterlyChart', {
-                dataSource: d.quarterlyTrend || [], height: 280,
-                commonSeriesSettings: { argumentField: 'period', type: 'spline', color: '#38a169', point: { visible: true, size: 7 } },
-                series: [{ valueField: 'avgScore', name: 'Period Score %' }],
-                valueAxis: { min: 0, max: 120, title: { text: 'Achievement %' } },
-                legend: { visible: true, horizontalAlignment: 'center', verticalAlignment: 'bottom' }
-            });
-
-            renderPerspectiveQuarterlyChart(d.perspectiveQuarterlyTrend);
-
-            window.epms.chart('#annualChart', {
-                dataSource: d.annualTrend || [], height: 270,
-                commonSeriesSettings: { argumentField: 'year', type: 'area', color: '#0d9488' },
-                series: [{ valueField: 'avgScore', name: 'Cycle Score %' }],
-                valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
-                legend: { visible: false }
-            });
-
-            renderRiskMatrix(d.riskMatrix);
-
-            var apRows = [
-                { status: 'Approved', count: ap.approved || 0 },
-                { status: 'Pending Review', count: ap.pending || 0 },
-                { status: 'Returned', count: ap.returned || 0 },
-                { status: 'Rejected', count: ap.rejected || 0 }
-            ];
-            $('#approvalChart').dxPieChart({
-                dataSource: apRows, type: 'doughnut', height: 230,
-                palette: ['#16a34a', '#d97706', '#2563eb', '#dc2626'],
-                series: [{ argumentField: 'status', valueField: 'count', label: { visible: true, connector: { visible: true } } }],
-                tooltip: { enabled: true }
-            });
-            $('#approvalSummary').html(
-                '<span class="badge-green">Approved: ' + (ap.approved || 0) + '</span>' +
-                '<span class="badge-amber">Pending: ' + (ap.pending || 0) + '</span>' +
-                '<span class="badge-blue">Returned: ' + (ap.returned || 0) + '</span>' +
-                '<span class="badge-red">Rejected: ' + (ap.rejected || 0) + '</span>'
-            );
-
-            $('#topRisksGrid').dxDataGrid({
-                dataSource: d.topRisks || [], keyExpr: 'riskId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
-                columns: [
-                    { dataField: 'riskCode', caption: 'Code', width: 95 },
-                    { dataField: 'descriptionEn', caption: 'Risk Description' },
-                    { dataField: 'exposureScore', caption: 'Exposure', width: 90, sortOrder: 'desc', alignment: 'right' },
-                    { dataField: 'severity', caption: 'Band', width: 115, cellTemplate: function (c, o) { c.html(window.epms.riskBadge(o.data.exposureScore || o.value)); } }
-                ]
-            });
-
-            $('#overdueGrid').dxDataGrid({
-                dataSource: d.overdueActivities || [], keyExpr: 'id', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
-                columns: [
-                    { dataField: 'kind', caption: 'Type', width: 95 },
-                    { dataField: 'title', caption: 'Deliverable' },
-                    { dataField: 'owner', caption: 'Owner', width: 140 },
-                    { dataField: 'daysOverdue', caption: 'Days Late', width: 95, sortOrder: 'desc', alignment: 'right' }
-                ]
-            });
-
-            var ins = $('#insightsList').empty();
-            var list = d.managementInsights || [];
-            if (!list.length) ins.append($('<li style="color:var(--epms-muted)">').text('No automated management alerts for the active filter scope.'));
-            else list.forEach(function (txt) { ins.append($('<li>').text(txt)); });
-
-            renderExecutiveKpiMatrix(d.kpiMatrix || []);
+            applyExecutiveDashboardView(d);
         }).fail(function (xhr) {
             window.epms.toast('Failed to load executive summary: ' + window.epms.apiError(xhr), 'error');
         });
@@ -473,6 +380,271 @@
         });
 
         loadHierarchicalRollup();
+    }
+
+    function filterExecArray(rows, opts) {
+        return window.epms.applyGlobalFilterToArray ? window.epms.applyGlobalFilterToArray(rows || [], opts) : (rows || []);
+    }
+
+    function getRiskSeverityOf(r) {
+        if (r && r.severity) return String(r.severity).toUpperCase();
+        var s = Number((r && r.exposureScore) || 0);
+        return s >= 15 ? 'CRITICAL' : s >= 10 ? 'HIGH' : s >= 5 ? 'MODERATE' : 'LOW';
+    }
+
+    function getScoreSeverityOf(score) {
+        var s = Number(score || 0);
+        return s < 78 ? 'CRITICAL' : s < 84 ? 'HIGH' : s < 90 ? 'MODERATE' : 'LOW';
+    }
+
+    function getFilteredExecSlices(d) {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { businessUnit: 'ALL', dateFrom: '', dateTo: '', riskSeverity: 'ALL' };
+        var depts = (d.departmentPerformance || []).filter(function (u) {
+            if (f.businessUnit && f.businessUnit !== 'ALL') {
+                var t = String(f.businessUnit).toLowerCase();
+                var uName = String(u.department || '').toLowerCase();
+                var uId = String(u.unitId || u.unitCode || '').toLowerCase();
+                if (uId !== t && uName.indexOf(t) === -1 && t.indexOf(uName) === -1) return false;
+            }
+            if (f.riskSeverity && f.riskSeverity !== 'ALL') {
+                if (getScoreSeverityOf(u.avgScore) !== f.riskSeverity) return false;
+            }
+            return true;
+        });
+        var risks = (d.topRisks || []).filter(function (r) {
+            if (f.businessUnit && f.businessUnit !== 'ALL') {
+                var t = String(f.businessUnit).toLowerCase();
+                var ownerU = String(r.ownerUnitName || r.ownerUnitId || '').toLowerCase();
+                if (ownerU && ownerU.indexOf(t) === -1 && t.indexOf(ownerU) === -1) return false;
+            }
+            if (f.riskSeverity && f.riskSeverity !== 'ALL') {
+                if (getRiskSeverityOf(r) !== f.riskSeverity) return false;
+            }
+            return true;
+        });
+        var overdue = filterExecArray(d.overdueActivities || [], { unitField: 'owner', dateField: 'dueDate' });
+        var kpis = (d.kpiMatrix || []).filter(function (k) {
+            if (f.riskSeverity && f.riskSeverity !== 'ALL') {
+                if (getScoreSeverityOf(k.scorePct) !== f.riskSeverity) return false;
+            }
+            return true;
+        });
+        return { f: f, depts: depts, risks: risks, overdue: overdue, kpis: kpis };
+    }
+
+    function applyExecutiveDashboardView(d) {
+        if (!d) return;
+        var sl = getFilteredExecSlices(d);
+        var f = sl.f;
+        latestRisks = sl.risks;
+
+        if (window.epms.activeFilterLabel) {
+            $('#execFilterScopeText').text(window.epms.activeFilterLabel(f));
+        }
+        var activeCnt = window.epms.countActiveGlobalFilters ? window.epms.countActiveGlobalFilters(f) : 0;
+        $('#execFilterCountBadge')
+            .attr('class', activeCnt > 0 ? 'badge green' : 'badge blue')
+            .text(activeCnt > 0 ? (sl.depts.length + ' units · ' + sl.risks.length + ' risks · ' + sl.kpis.length + ' KPIs') : 'All Data');
+
+        var effScore = sl.depts.length && activeCnt > 0
+            ? sl.depts.reduce(function (a, b) { return a + Number(b.avgScore || 0); }, 0) / sl.depts.length
+            : Number(d.overallScore || 0);
+        var scoreText = effScore.toFixed(2) + '%';
+        $('#kOverall').text(scoreText);
+        $('#heroOverallScore').text(scoreText);
+        $('#heroCycleLabel').text('Strategic Balanced Scorecard · ' + (d.cycleLabel || 'Active Cycle'));
+        $('#heroStatusTag').text(effScore >= 75 ? 'Positive' : 'Watch');
+        $('#kCycleInfo').text((d.cycleLabel || 'No Cycle') + ' · ' + (d.cycleStatus || 'DRAFT'));
+        $('#kExec').text((d.planExecutionPct || 0).toFixed(1) + '%');
+        $('#kObjCount').text((d.totalObjectives || 0) + ' strategic objectives');
+        $('#kKpiTotalVal').text(d.totalObjectives || 0);
+        $('#kObjCycle').text('Across 4 perspectives');
+        $('#kKpiStats').text((d.achievedCount || 0) + ' / ' + (d.partiallyAchievedCount || 0));
+        $('#kKpiTotal').text(sl.kpis.length + ' filtered / ' + (d.totalKpis || 0) + ' total KPIs');
+        $('#kUnachieved').text(d.unachievedCount || 0);
+        $('#kOverdueDelta').text(sl.overdue.length + ' overdue items');
+
+        var ap = d.approvalStatus || { pending: 0, approved: 0, returned: 0, rejected: 0 };
+        var totalSub = (ap.approved || 0) + (ap.pending || 0) + (ap.returned || 0) + (ap.rejected || 0);
+        $('#kPending').text(ap.pending || 0);
+        $('#kPendingDelta').text('Out of ' + totalSub + ' submissions');
+
+        window.epms.chart('#perspChart', {
+            dataSource: d.perspectivePerformance || [], height: 290,
+            commonSeriesSettings: { argumentField: 'perspective', type: 'bar', color: '#16a34a' },
+            series: [{ valueField: 'avgScore', name: 'Avg Achievement %' }],
+            valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
+            legend: { visible: false }
+        });
+
+        window.epms.chart('#deptChart', {
+            dataSource: sl.depts, height: 290,
+            commonSeriesSettings: { argumentField: 'department', type: 'bar', color: '#2563eb' },
+            series: [{ valueField: 'avgScore', name: 'Unit Score %' }],
+            argumentAxis: { label: { rotationAngle: -25, overlappingBehavior: 'rotate' } },
+            valueAxis: { min: 0, max: 120, title: { text: 'Final Score %' } },
+            legend: { visible: false }
+        });
+
+        window.epms.chart('#quarterlyChart', {
+            dataSource: d.quarterlyTrend || [], height: 280,
+            commonSeriesSettings: { argumentField: 'period', type: 'spline', color: '#38a169', point: { visible: true, size: 7 } },
+            series: [{ valueField: 'avgScore', name: 'Period Score %' }],
+            valueAxis: { min: 0, max: 120, title: { text: 'Achievement %' } },
+            legend: { visible: true, horizontalAlignment: 'center', verticalAlignment: 'bottom' }
+        });
+
+        renderPerspectiveQuarterlyChart(d.perspectiveQuarterlyTrend);
+
+        window.epms.chart('#annualChart', {
+            dataSource: d.annualTrend || [], height: 270,
+            commonSeriesSettings: { argumentField: 'year', type: 'area', color: '#0d9488' },
+            series: [{ valueField: 'avgScore', name: 'Cycle Score %' }],
+            valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
+            legend: { visible: false }
+        });
+
+        var filteredMatrix = (d.riskMatrix || []).map(function (c) {
+            if (f.riskSeverity && f.riskSeverity !== 'ALL' && String(c.severity || '').toUpperCase() !== f.riskSeverity) {
+                return Object.assign({}, c, { count: 0 });
+            }
+            return c;
+        });
+        renderRiskMatrix(filteredMatrix);
+
+        var apRows = [
+            { status: 'Approved', count: ap.approved || 0 },
+            { status: 'Pending Review', count: ap.pending || 0 },
+            { status: 'Returned', count: ap.returned || 0 },
+            { status: 'Rejected', count: ap.rejected || 0 }
+        ];
+        $('#approvalChart').dxPieChart({
+            dataSource: apRows, type: 'doughnut', height: 230,
+            palette: ['#16a34a', '#d97706', '#2563eb', '#dc2626'],
+            series: [{ argumentField: 'status', valueField: 'count', label: { visible: true, connector: { visible: true } } }],
+            tooltip: { enabled: true }
+        });
+        $('#approvalSummary').html(
+            '<span class="badge-green">Approved: ' + (ap.approved || 0) + '</span>' +
+            '<span class="badge-amber">Pending: ' + (ap.pending || 0) + '</span>' +
+            '<span class="badge-blue">Returned: ' + (ap.returned || 0) + '</span>' +
+            '<span class="badge-red">Rejected: ' + (ap.rejected || 0) + '</span>'
+        );
+
+        $('#topRisksGrid').dxDataGrid({
+            dataSource: sl.risks, keyExpr: 'riskId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+            columns: [
+                { dataField: 'riskCode', caption: 'Code', width: 95 },
+                { dataField: 'descriptionEn', caption: 'Risk Description' },
+                { dataField: 'exposureScore', caption: 'Exposure', width: 90, sortOrder: 'desc', alignment: 'right' },
+                { dataField: 'severity', caption: 'Band', width: 115, cellTemplate: function (c, o) { c.html(window.epms.riskBadge(o.data.exposureScore || o.value)); } }
+            ],
+            onRowClick: function (ev) {
+                if (!ev.data) return;
+                var r = ev.data;
+                window.epms.openReviewDrawer({
+                    kicker: 'Strategic Risk Review',
+                    title: (r.riskCode || 'RISK') + ' — Exposure ' + (r.exposureScore || 0),
+                    subtitle: 'Owner: ' + (r.ownerUnitName || 'Enterprise'),
+                    badgeHtml: window.epms.riskBadge(r.exposureScore || r.severity),
+                    fields: [
+                        { label: 'Category', value: r.category || 'STRATEGIC' },
+                        { label: 'Status', html: window.epms.statusBadge(r.status || 'OPEN') },
+                        { label: 'Likelihood', value: r.likelihood || '—' },
+                        { label: 'Impact', value: r.impact || '—' }
+                    ],
+                    varianceSummary: r.descriptionEn + (r.mitigationPlan ? (' — Mitigation: ' + r.mitigationPlan) : ''),
+                    actions: [{ text: 'Open Risk Register', icon: 'warning', type: 'default', onClick: function () { location.href = '/Growth/Risks'; } }]
+                });
+            }
+        });
+
+        $('#overdueGrid').dxDataGrid({
+            dataSource: sl.overdue, keyExpr: 'id', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+            columns: [
+                { dataField: 'kind', caption: 'Type', width: 95 },
+                { dataField: 'title', caption: 'Deliverable' },
+                { dataField: 'owner', caption: 'Owner', width: 140 },
+                { dataField: 'daysOverdue', caption: 'Days Late', width: 95, sortOrder: 'desc', alignment: 'right' }
+            ],
+            onRowClick: function (ev) {
+                if (!ev.data) return;
+                var o = ev.data;
+                window.epms.openReviewDrawer({
+                    kicker: 'Overdue Deliverable Review',
+                    title: o.title || 'Overdue Item',
+                    subtitle: (o.kind || 'TASK') + ' · Owner: ' + (o.owner || 'Unassigned'),
+                    badgeHtml: window.epms.statusBadge('OVERDUE'),
+                    deltaText: (o.daysOverdue || 0) + ' day(s) late',
+                    fields: [
+                        { label: 'Type', value: o.kind || 'TASK' },
+                        { label: 'Owner', value: o.owner || 'Unassigned' },
+                        { label: 'Days Overdue', value: o.daysOverdue || 0 },
+                        { label: 'Due Date', value: o.dueDate || '—' }
+                    ],
+                    varianceSummary: 'Item exceeded its scheduled milestone date. Coordinate remediation or reassign ownership via the Tasks Board.',
+                    actions: [{ text: 'Open Tasks Board', icon: 'tasklist', type: 'default', onClick: function () { location.href = '/Execution/Tasks'; } }]
+                });
+            }
+        });
+
+        var ins = $('#insightsList').empty();
+        var list = d.managementInsights || [];
+        if (!list.length) ins.append($('<li style="color:var(--epms-muted)">').text('No automated management alerts for the active filter scope.'));
+        else list.forEach(function (txt) { ins.append($('<li>').text(txt)); });
+
+        renderExecutiveKpiMatrix(sl.kpis);
+    }
+
+    function openKpiReviewSideDrawer(row) {
+        var meta = getKpiInspection(row);
+        var owner = meta.owner || {};
+        var qoq = computeKpiQoq(row);
+        var breach = evaluateKpiToleranceRow(row);
+        var trailRows = (meta.historicalLogs || []).map(function (h) {
+            return {
+                action: h.status || 'RECORDED',
+                actorUserId: h.submittedBy || owner.primaryOwner || 'Data Steward',
+                fromStep: h.period || 'Period',
+                toStep: 'Actual ' + h.actual + ' / Target ' + h.target,
+                comment: 'Attainment score: ' + Number(h.scorePct || 0).toFixed(1) + '%',
+                timestamp: h.timestamp
+            };
+        });
+        var varNote = (meta.varianceNotes && meta.varianceNotes[0]) ? (meta.varianceNotes[0].note + ' Action: ' + (meta.varianceNotes[0].actionPlan || '')) : (breach ? breach.reason : 'Score is within configured tolerance bounds.');
+        window.epms.openReviewDrawer({
+            kicker: (row.perspective || 'BSC') + ' · ' + (row.objectiveCode || 'KPI'),
+            title: (row.kpiCode || '') + ' — ' + (row.kpiName || 'KPI Measure'),
+            subtitle: 'Owner: ' + (owner.primaryOwner || 'KPI Owner') + ' (' + (owner.directorate || 'Enterprise') + ')',
+            score: Number(row.scorePct || 0),
+            badgeHtml: breach ? '<span class="badge red">ALERT: ' + window.epms.esc(breach.ruleCode) + '</span>' : window.epms.statusBadge(row.status || 'ON_TRACK'),
+            deltaText: 'QoQ: ' + (qoq.delta >= 0 ? '+' : '') + qoq.delta.toFixed(1) + ' pts',
+            fields: [
+                { label: 'Baseline', value: row.baselineValue },
+                { label: 'Target', value: row.targetValue },
+                { label: 'Polarity', value: row.direction || 'HIGHER_IS_BETTER' },
+                { label: 'Weight %', value: (row.weightPct || 0) + '%' },
+                { label: 'Data Steward', value: owner.dataSteward || 'Analytics Lead' },
+                { label: 'Verification', value: owner.verificationLevel || 'Audit-Verified' }
+            ],
+            varianceSummary: varNote,
+            trailRows: trailRows,
+            actions: [
+                {
+                    text: 'Approve Variance', icon: 'check', type: 'success',
+                    onClick: function (comment, close) {
+                        meta.varianceNotes = meta.varianceNotes || [];
+                        meta.varianceNotes.unshift({ category: 'APPROVED', author: 'Executive Reviewer', timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '), note: comment || 'Reviewed and cleared inside executive side drawer.', actionPlan: 'Continue monitoring next period.' });
+                        window.epms.toast('Variance note recorded and approved for ' + row.kpiCode + '.');
+                        close();
+                    }
+                },
+                {
+                    text: 'Full Inspection Modal', icon: 'expand', type: 'normal',
+                    onClick: function (_, close) { close(); openKpiInspectionModal(row); }
+                }
+            ]
+        });
     }
 
     var latestRollupReport = null;
@@ -1803,7 +1975,7 @@
                 }
             ],
             onRowClick: function (e) {
-                if (e.rowType === 'data' && e.data) openKpiInspectionModal(e.data);
+                if (e.rowType === 'data' && e.data) openKpiReviewSideDrawer(e.data);
             },
             onRowDblClick: function (e) {
                 if (e.rowType === 'data' && e.data) openKpiInspectionModal(e.data);
@@ -1841,40 +2013,95 @@
     $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', type: 'normal', onClick: loadDashboard });
     $('#btnPrint').dxButton({ text: 'Print', icon: 'print', type: 'normal', onClick: function () { window.print(); } });
 
+    function buildExecBoardPack(format, scope) {
+        var d = latestSummary || {};
+        var sl = getFilteredExecSlices(d);
+        var sections = [];
+        if (scope === 'full' || scope === 'scorecard') {
+            sections.push({
+                heading: '1. Balanced Scorecard Perspective Summary',
+                columns: ['Code', 'Perspective', 'Weight %', 'KPIs', 'Avg Score %'],
+                rows: (d.perspectivePerformance || []).map(function (p) {
+                    return [p.code, p.perspective, p.weightPct + '%', p.kpiCount, (p.avgScore || 0).toFixed(1) + '%'];
+                })
+            });
+            sections.push({
+                heading: '2. Filtered Organizational Unit Standings (' + sl.depts.length + ')',
+                columns: ['Code', 'Organizational Unit', 'Final Score %', 'Completeness %'],
+                rows: sl.depts.map(function (u) {
+                    return [u.unitCode, u.department, (u.avgScore || 0).toFixed(1) + '%', u.completenessPct + '%'];
+                })
+            });
+            sections.push({
+                heading: '3. Filtered Top Strategic Risks (' + sl.risks.length + ')',
+                columns: ['Code', 'Description', 'Exposure', 'Severity'],
+                rows: sl.risks.map(function (r) {
+                    return [r.riskCode, r.descriptionEn, r.exposureScore, getRiskSeverityOf(r)];
+                })
+            });
+        }
+        if (scope === 'full' || scope === 'cascade') {
+            sections.push({
+                heading: '4. Cascaded Metrics Alignment (Company -> Individual)',
+                columns: ['Code', 'Tier', 'Perspective', 'Objective', 'Measure', 'Target', 'Score %'],
+                rows: CASCADE_BASELINE_ROWS.map(function (r) {
+                    return [r.Code, r.Tier, r.Perspective, r.Objective, r.Measure, r.Target, r.ScorePct + '%'];
+                })
+            });
+        }
+        window.epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Executive Balanced Scorecard Board Pack',
+            subtitle: 'Cycle: ' + (d.cycleLabel || 'Active') + ' | Overall Score: ' + (d.overallScore || 0).toFixed(2) + '%',
+            filename: 'EPMS_Executive_Board_Pack_' + scope,
+            badgeSub: 'BOARD PACK',
+            summaryCards: [
+                { label: 'Overall Score', value: (d.overallScore || 0).toFixed(2) + '%' },
+                { label: 'Filtered Units', value: String(sl.depts.length) },
+                { label: 'Filtered Risks', value: String(sl.risks.length) },
+                { label: 'Filtered KPIs', value: String(sl.kpis.length) }
+            ],
+            sections: sections
+        });
+    }
+
+    $('#btnExecBoardCsv').dxButton({
+        text: 'Board CSV', icon: 'exportxlsx', stylingMode: 'outlined',
+        onClick: function () { buildExecBoardPack('csv', 'full'); }
+    });
+    $('#btnExecBoardPdf').dxButton({
+        text: 'Board PDF', icon: 'exportpdf', type: 'success',
+        onClick: function () { buildExecBoardPack('pdf', 'full'); }
+    });
+
     window.epms.createExportToolbar('#btnExportPack', {
         scope: 'full',
         onExportExcel: function (scope) {
             var d = latestSummary || {};
+            var sl = getFilteredExecSlices(d);
             var sheets = [];
             if (scope === 'full' || scope === 'scorecard') {
                 sheets.push({
                     name: 'Executive Summary',
                     rows: [
                         { Metric: 'Planning Cycle', Value: d.cycleLabel || 'Active Cycle' },
+                        { Metric: 'Active Filters', Value: window.epms.activeFilterLabel ? window.epms.activeFilterLabel() : 'All' },
                         { Metric: 'Overall Score (%)', Value: Number((d.overallScore || 0).toFixed(2)) },
-                        { Metric: 'Plan Execution Rate (%)', Value: Number((d.planExecutionPct || 0).toFixed(1)) },
-                        { Metric: 'Total Objectives', Value: d.totalObjectives || 0 },
-                        { Metric: 'Total KPIs', Value: d.totalKpis || 0 },
-                        { Metric: 'KPIs Achieved', Value: d.achievedCount || 0 }
+                        { Metric: 'Filtered Units', Value: sl.depts.length },
+                        { Metric: 'Filtered Risks', Value: sl.risks.length },
+                        { Metric: 'Filtered KPIs', Value: sl.kpis.length }
                     ]
                 });
                 sheets.push({
-                    name: 'Perspective Quarterly',
-                    rows: (d.perspectiveQuarterlyTrend || []).map(function (q) {
-                        return {
-                            Quarter: q.quarter,
-                            CustomerPct: q.customer,
-                            InternalProcessPct: q.internalProcess,
-                            FinancialPct: q.financial,
-                            LearningGrowthPct: q.learningGrowth,
-                            TargetPct: q.target
-                        };
+                    name: 'Unit Scorecards',
+                    rows: sl.depts.map(function (u) {
+                        return { Code: u.unitCode, Department: u.department, AvgScorePct: u.avgScore, CompletenessPct: u.completenessPct };
                     })
                 });
                 sheets.push({
-                    name: 'Unit Scorecards',
-                    rows: (d.departmentPerformance || []).map(function (u) {
-                        return { Code: u.unitCode, Department: u.department, AvgScorePct: u.avgScore, CompletenessPct: u.completenessPct };
+                    name: 'Filtered Risks',
+                    rows: sl.risks.map(function (r) {
+                        return { Code: r.riskCode, Description: r.descriptionEn, Exposure: r.exposureScore, Severity: getRiskSeverityOf(r) };
                     })
                 });
             }
@@ -1884,48 +2111,15 @@
             window.epms.exportWorkbookXls(sheets, 'EPMS_Executive_Scorecard_' + scope);
         },
         onExportPdf: function (scope) {
-            var d = latestSummary || {};
-            var sections = [];
-            if (scope === 'full' || scope === 'scorecard') {
-                sections.push({
-                    heading: '1. Balanced Scorecard Perspective Summary',
-                    columns: ['Code', 'Perspective', 'Weight %', 'KPIs', 'Avg Score %'],
-                    rows: (d.perspectivePerformance || []).map(function (p) {
-                        return [p.code, p.perspective, p.weightPct + '%', p.kpiCount, (p.avgScore || 0).toFixed(1) + '%'];
-                    })
-                });
-                sections.push({
-                    heading: '2. Perspective Quarterly Historical Progression',
-                    columns: ['Quarter', 'Customer', 'Internal Process', 'Financial', 'Learning & Growth', 'Target'],
-                    rows: (d.perspectiveQuarterlyTrend || []).map(function (q) {
-                        return [q.quarter, q.customer + '%', q.internalProcess + '%', q.financial + '%', q.learningGrowth + '%', q.target + '%'];
-                    })
-                });
-                sections.push({
-                    heading: '3. Organizational Unit Standings',
-                    columns: ['Code', 'Organizational Unit', 'Final Score %', 'Completeness %'],
-                    rows: (d.departmentPerformance || []).map(function (u) {
-                        return [u.unitCode, u.department, (u.avgScore || 0).toFixed(1) + '%', u.completenessPct + '%'];
-                    })
-                });
-            }
-            if (scope === 'full' || scope === 'cascade') {
-                sections.push({
-                    heading: '4. Cascaded Metrics Alignment (Company -> DG -> DDG -> ICT -> Network -> Individual)',
-                    columns: ['Code', 'Tier', 'Perspective', 'Objective', 'Measure', 'Target', 'Score %'],
-                    rows: CASCADE_BASELINE_ROWS.map(function (r) {
-                        return [r.Code, r.Tier, r.Perspective, r.Objective, r.Measure, r.Target, r.ScorePct + '%'];
-                    })
-                });
-            }
-            window.epms.exportStructuredPdf(
-                'EPMS Executive Balanced Scorecard & Cascaded Metrics',
-                'Cycle: ' + (d.cycleLabel || 'Active') + ' | Overall Score: ' + (d.overallScore || 0).toFixed(2) + '% | Generated: ' + new Date().toLocaleDateString(),
-                sections,
-                'EPMS_Executive_Report_' + scope
-            );
+            buildExecBoardPack('pdf', scope);
         }
     });
+
+    if (window.epms.onGlobalFilterChange) {
+        window.epms.onGlobalFilterChange(function () {
+            if (latestSummary) applyExecutiveDashboardView(latestSummary);
+        });
+    }
 
     window.epms.grid('#snapshotsGrid', {
         url: '/api/data/snapshots', keyField: 'snapshotId', filterRow: true, exportFileName: 'Executive_Scorecard_Snapshots',

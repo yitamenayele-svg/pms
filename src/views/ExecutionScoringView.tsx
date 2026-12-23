@@ -12,8 +12,16 @@ import {
   type RestatementRecord,
 } from '../data/epmsViewsData';
 import type { ScorecardSnapshot } from '../types/epms';
+import {
+  matchesBusinessUnit,
+  matchesDateRange,
+  resolveUnitRiskSeverity,
+  unitMatchesGlobalRiskFilter,
+  useGlobalFilters,
+} from '../context/GlobalFilterContext';
 import { RadialScoreGauge } from '../components/charts/PerformanceCharts';
 import { KpiMetricStrip, ModuleHeader } from '../components/ui/ModuleWorkspace';
+import { KpiApprovalDrawer, type KpiApprovalItem, type KpiDecisionPayload } from '../components/ui/KpiApprovalDrawer';
 import {
   ConfirmDialog,
   CrudToolbar,
@@ -35,6 +43,11 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
   const [selectedKpiId, setSelectedKpiId] = useState<string>(KPI_CATALOGUE[0].id);
   const [actualInput, setActualInput] = useState<string>(String(KPI_CATALOGUE[0].actual));
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'warning' | 'error' } | null>(null);
+  const [reviewItem, setReviewItem] = useState<{
+    item: KpiApprovalItem;
+    kind: 'KPI' | 'EVIDENCE' | 'RESTATEMENT' | 'SNAPSHOT';
+    sourceId: string;
+  } | null>(null);
 
   const [tasks, setTasks] = useState<OperationalTaskRecord[]>(OPERATIONAL_TASKS);
   const [evidenceList, setEvidenceList] = useState<EvidenceItemRecord[]>(EVIDENCE_QUEUE);
@@ -248,6 +261,71 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
     notify(`Sealed immutable SHA-256 snapshot (${hash}) for ${created.subjectName}.`);
   }
 
+  function handleDrawerDecision(decision: KpiDecisionPayload['decision'], payload: KpiDecisionPayload) {
+    if (!reviewItem) return;
+    if (decision === 'NOTE') {
+      notify(`Saved variance note for ${reviewItem.item.code}.`);
+      return;
+    }
+    const { kind, sourceId } = reviewItem;
+    if (kind === 'KPI') {
+      const nextStatus: KpiCatalogueRecord['status'] =
+        decision === 'APPROVE' ? 'ON_TRACK' : 'AT_RISK';
+      setKpis((prev) => prev.map((k) => (k.id === sourceId ? { ...k, status: nextStatus } : k)));
+    } else if (kind === 'EVIDENCE') {
+      const nextStatus: EvidenceItemRecord['status'] =
+        decision === 'APPROVE' ? 'VERIFIED' : 'RETURNED';
+      setEvidenceList((prev) => prev.map((e) => (e.id === sourceId ? { ...e, status: nextStatus } : e)));
+    } else if (kind === 'RESTATEMENT') {
+      const nextStatus: RestatementRecord['status'] =
+        decision === 'APPROVE' ? 'APPROVED' : decision === 'REJECT' ? 'REJECTED' : 'PENDING';
+      setRestatements((prev) => prev.map((r) => (r.id === sourceId ? { ...r, status: nextStatus } : r)));
+    }
+    const tone = decision === 'APPROVE' ? 'success' : 'warning';
+    notify(
+      `${decision === 'APPROVE' ? 'Approved' : decision === 'RETURN' ? 'Returned' : 'Rejected'} ${reviewItem.item.code} — ${payload.comment}`,
+      tone
+    );
+  }
+
+  function openKpiDrawer(k: KpiCatalogueRecord) {
+    setReviewItem({
+      kind: 'KPI',
+      sourceId: k.id,
+      item: {
+        id: `kpi:${k.id}`,
+        code: k.code,
+        title: k.name,
+        kicker: 'KPI Actual Variance & Approval',
+        subtitle: `${k.objectiveCode} · ${k.frequency}`,
+        perspective: k.perspective,
+        objectiveCode: k.objectiveCode,
+        owner: USER_PROFILE.fullName,
+        unit: USER_PROFILE.unit,
+        periodLabel: 'FY 2025/26 Q2',
+        status: k.status,
+        baseline: k.baseline,
+        target: k.target,
+        actual: k.actual,
+        scorePct: k.scorePct,
+        weightPct: k.weightPct,
+        unitMeasure: k.unitMeasure,
+        direction: k.polarity,
+      },
+    });
+  }
+
+  const approvalDrawerNode = (
+    <KpiApprovalDrawer
+      open={!!reviewItem}
+      item={reviewItem?.item ?? null}
+      onClose={() => setReviewItem(null)}
+      onDecision={handleDrawerDecision}
+      reviewerName={USER_PROFILE.fullName}
+      reviewerRole={USER_PROFILE.title}
+    />
+  );
+
   // Interactive Actuals Entry & Annual Plan
   if (viewId === 'execution-actuals' || viewId === 'execution-annual-plan') {
     return (
@@ -316,7 +394,7 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
               { key: 'status', label: 'Status', render: (k) => <StatusText status={k.status} /> },
               {
                 key: 'id',
-                label: 'Quick Edit',
+                label: 'Actions',
                 render: (k) => (
                   <RowActions
                     editLabel="Update Actual"
@@ -324,12 +402,22 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
                       setSelectedKpiId(k.id);
                       setActualInput(String(k.actual));
                     }}
+                    extra={
+                      <button
+                        type="button"
+                        onClick={() => openKpiDrawer(k)}
+                        className="px-2 py-1 text-[11px] font-semibold rounded border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer whitespace-nowrap"
+                      >
+                        Review / Audit
+                      </button>
+                    }
                   />
                 ),
               },
             ]}
           />
         </Panel>
+        {approvalDrawerNode}
       </div>
     );
   }
@@ -539,6 +627,30 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
                       <>
                         <button
                           type="button"
+                          onClick={() =>
+                            setReviewItem({
+                              kind: 'EVIDENCE',
+                              sourceId: ev.id,
+                              item: {
+                                id: `ev:${ev.id}`,
+                                code: ev.refCode,
+                                title: ev.kpiName,
+                                kicker: 'Evidence Pack Verification',
+                                subtitle: ev.artifactName,
+                                owner: ev.submittedBy,
+                                unit: ev.unit,
+                                periodLabel: ev.submittedAt,
+                                status: ev.status,
+                                varianceNote: `Reported actual: ${ev.reportedActual} · Artifact: ${ev.artifactName}`,
+                              },
+                            })
+                          }
+                          className="px-2 py-1 text-[11px] font-semibold rounded border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer whitespace-nowrap"
+                        >
+                          Audit
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => {
                             setEvidenceList((prev) => prev.map((x) => (x.id === ev.id ? { ...x, status: 'VERIFIED' } : x)));
                             notify(`Verified evidence ${ev.refCode}.`);
@@ -567,6 +679,7 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
             ]}
           />
         </Panel>
+        {approvalDrawerNode}
 
         <ModalDialog open={evModalOpen} title="Submit Supporting Documentary Evidence" onClose={() => setEvModalOpen(false)}>
           <form onSubmit={submitEvidence} className="space-y-4">
@@ -702,30 +815,61 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
                 render: (r) => (
                   <RowActions
                     extra={
-                      r.status === 'PENDING' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRestatements((prev) => prev.map((x) => (x.id === r.id ? { ...x, status: 'APPROVED' } : x)));
-                              notify(`Approved restatement ${r.code}.`);
-                            }}
-                            className="px-2 py-1 text-[11px] font-semibold rounded bg-[#16a34a] text-white cursor-pointer"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRestatements((prev) => prev.map((x) => (x.id === r.id ? { ...x, status: 'REJECTED' } : x)));
-                              notify(`Rejected restatement ${r.code}.`, 'warning');
-                            }}
-                            className="px-2 py-1 text-[11px] font-semibold rounded border border-slate-200 dark:border-slate-700 text-red-700 dark:text-red-400 cursor-pointer"
-                          >
-                            Reject
-                          </button>
-                        </>
-                      )
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReviewItem({
+                              kind: 'RESTATEMENT',
+                              sourceId: r.id,
+                              item: {
+                                id: `rst:${r.id}`,
+                                code: r.code,
+                                title: `Restatement for ${r.kpiCode}`,
+                                kicker: 'Governed Score Restatement Review',
+                                subtitle: `${r.unit} · ${r.period}`,
+                                unit: r.unit,
+                                periodLabel: r.period,
+                                status: r.status,
+                                baseline: r.previousScore,
+                                target: r.previousScore,
+                                actual: r.proposedScore,
+                                scorePct: r.proposedScore,
+                                unitMeasure: '%',
+                                direction: 'HIGHER_BETTER',
+                                varianceNote: r.reason,
+                              },
+                            })
+                          }
+                          className="px-2 py-1 text-[11px] font-semibold rounded border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer whitespace-nowrap"
+                        >
+                          Review
+                        </button>
+                        {r.status === 'PENDING' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRestatements((prev) => prev.map((x) => (x.id === r.id ? { ...x, status: 'APPROVED' } : x)));
+                                notify(`Approved restatement ${r.code}.`);
+                              }}
+                              className="px-2 py-1 text-[11px] font-semibold rounded bg-[#16a34a] text-white cursor-pointer"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRestatements((prev) => prev.map((x) => (x.id === r.id ? { ...x, status: 'REJECTED' } : x)));
+                                notify(`Rejected restatement ${r.code}.`, 'warning');
+                              }}
+                              className="px-2 py-1 text-[11px] font-semibold rounded border border-slate-200 dark:border-slate-700 text-red-700 dark:text-red-400 cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        )}
+                      </>
                     }
                   />
                 ),
@@ -733,6 +877,7 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
             ]}
           />
         </Panel>
+        {approvalDrawerNode}
 
         <ModalDialog open={restateModalOpen} title="Submit Post-Finalization Restatement" onClose={() => setRestateModalOpen(false)}>
           <form onSubmit={submitRestatement} className="space-y-4">
@@ -771,7 +916,21 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
   }
 
   // Unit Scorecard, Employee Scorecard, Evaluations, Snapshots
-  const unitRows = EXECUTIVE_DATASETS['cyc-2026:ALL'].departments;
+  const { filters: globalFilters } = useGlobalFilters();
+  const unitRows = EXECUTIVE_DATASETS['cyc-2026:ALL'].departments.filter(
+    (u) =>
+      matchesBusinessUnit(globalFilters, u.department, u.unitCode) &&
+      unitMatchesGlobalRiskFilter(globalFilters, u.department, u.avgScore)
+  );
+  const filteredSnapshots = snapshots.filter(
+    (s) =>
+      matchesBusinessUnit(globalFilters, s.subjectName, s.subjectCode) &&
+      matchesDateRange(globalFilters, s.finalizedAt) &&
+      unitMatchesGlobalRiskFilter(globalFilters, s.subjectName, s.finalScore)
+  );
+  const filteredMeanScore = unitRows.length
+    ? unitRows.reduce((acc, r) => acc + r.avgScore, 0) / unitRows.length
+    : 0;
   const heading =
     viewId === 'scoring-unit'
       ? 'Organizational Unit Scorecards'
@@ -793,9 +952,9 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
       />
       <KpiMetricStrip
         items={[
-          { label: 'Enterprise Mean Score', value: '87.4%', note: 'FY 2025/26 current standing', tone: 'emerald' },
+          { label: 'Filtered Mean Score', value: unitRows.length ? `${filteredMeanScore.toFixed(1)}%` : '—', note: 'FY 2025/26 matching scope', tone: 'emerald' },
           { label: 'Unit Scorecards Scored', value: unitRows.length, note: 'HQ Directorates & Hubs', tone: 'teal' },
-          { label: 'Sealed Snapshots', value: snapshots.length, note: '100% SHA-256 verifiable', tone: 'teal' },
+          { label: 'Sealed Snapshots', value: filteredSnapshots.length, note: '100% SHA-256 verifiable', tone: 'teal' },
           { label: 'Pending Restatements', value: restatements.filter((r) => r.status === 'PENDING').length, note: 'Requires Planning + Audit approval', tone: 'amber' },
         ]}
       />
@@ -803,7 +962,11 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
       <div className="space-y-4">
         <Panel title="Unit Scorecard Standings">
           <DataTable
-            rows={unitRows.map((u) => ({ ...u, id: u.unitId }))}
+            rows={unitRows.map((u) => ({
+              ...u,
+              id: u.unitId,
+              riskSeverity: resolveUnitRiskSeverity(u.department, u.avgScore),
+            }))}
             exportFilename="Unit_Scorecards"
             columns={[
               { key: 'unitCode', label: 'Code', width: '95px' },
@@ -811,14 +974,37 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
               { key: 'kpisAchieved', label: 'KPIs Hit', align: 'right', render: (u) => `${u.kpisAchieved} / ${u.kpisTotal}` },
               { key: 'completenessPct', label: 'Completeness', align: 'right', render: (u) => <ScoreValue value={u.completenessPct} /> },
               { key: 'avgScore', label: 'Final Score', align: 'right', render: (u) => <ScoreValue value={u.avgScore} /> },
+              { key: 'riskSeverity', label: 'Risk', render: (u) => <StatusText status={u.riskSeverity} /> },
               { key: 'rating', label: 'Rating', align: 'right', render: (u) => `${u.rating.toFixed(1)} / 5` },
             ]}
           />
         </Panel>
-        <Panel title="Immutable Snapshots Register">
+        <Panel title="Immutable Snapshots Register" subtitle="Click any snapshot row to inspect audit trail and variance summary">
           <DataTable
-            rows={snapshots}
+            rows={filteredSnapshots}
             exportFilename="Scorecard_Snapshots"
+            onRowClick={(s) =>
+              setReviewItem({
+                kind: 'SNAPSHOT',
+                sourceId: s.id,
+                item: {
+                  id: `snap:${s.id}`,
+                  code: s.subjectCode,
+                  title: `${s.subjectName} — v${s.version}`,
+                  kicker: 'Sealed Scorecard Snapshot Audit',
+                  subtitle: `${s.cycleLabel} · ${s.periodLabel}`,
+                  unit: s.subjectName,
+                  periodLabel: s.periodLabel,
+                  status: 'FINALIZED',
+                  target: 85,
+                  actual: s.finalScore,
+                  scorePct: s.finalScore,
+                  unitMeasure: '%',
+                  direction: 'HIGHER_BETTER',
+                  varianceNote: `Completeness ${s.completenessPct}% · Rating ${s.rating.toFixed(1)}/5 · SHA-256 prefix ${s.sha256Prefix}.`,
+                },
+              })
+            }
             columns={[
               { key: 'subjectCode', label: 'Code' },
               { key: 'subjectName', label: 'Subject' },
@@ -831,6 +1017,7 @@ export function ExecutionScoringView({ viewId }: { viewId: string }) {
           />
         </Panel>
       </div>
+      {approvalDrawerNode}
     </div>
   );
 }

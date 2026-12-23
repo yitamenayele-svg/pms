@@ -14,6 +14,14 @@
     <div class="kpi-card red"><div class="label">Returned / Rejected</div><div class="value epms-tabular" id="kWfRet">—</div></div>
 </div>
 
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="wfFilterScopeText">Loading…</span></span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <div id="btnWfCsv"></div>
+        <div id="btnWfPdf"></div>
+    </div>
+</div>
+
 <div class="epms-card">
     <div class="epms-card-header">
         <h3>Approval Queue</h3>
@@ -59,10 +67,65 @@
             { dataField: 'submittedByUserId', caption: 'Submitter', width: 165 },
             { dataField: 'slaDueAtUtc', caption: 'SLA Due', dataType: 'datetime', width: 160 }
         ],
+        onRowClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openReviewDrawer({
+                kicker: 'Workflow Approval · ' + (r.workflowType || 'APPROVAL'),
+                title: (r.entityType || 'Item') + ' (' + (r.currentStepCode || 'STEP') + ')',
+                subtitle: 'Quorum: ' + (r.approvalsReceived || 0) + ' / ' + (r.quorumRequired || 1) + ' · Assignee: ' + (r.currentAssigneeUserId || '—'),
+                badgeHtml: window.epms.statusBadge(r.status),
+                workflowInstanceId: r.workflowInstanceId,
+                fields: [
+                    { label: 'Workflow', value: r.workflowType },
+                    { label: 'Current Step', value: r.currentStepCode },
+                    { label: 'Submitter', value: r.submittedByUserId },
+                    { label: 'SLA Due', value: r.slaDueAtUtc ? String(r.slaDueAtUtc).slice(0, 10) : '—' }
+                ],
+                onChanged: function () { grid.refresh(); refreshStats(); }
+            });
+        },
         onRowDblClick: function (e) {
             if (e.data) window.epms.openWorkflowHistory(e.data.workflowInstanceId, 'History — ' + e.data.entityType + ' (' + e.data.currentStepCode + ')');
         }
     });
+
+    function applyWfGlobalFilters() {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { dateFrom: '', dateTo: '', riskSeverity: 'ALL' };
+        if (window.epms.activeFilterLabel) $('#wfFilterScopeText').text(window.epms.activeFilterLabel(f));
+        var c = [];
+        if (f.dateFrom) c.push(['slaDueAtUtc', '>=', f.dateFrom]);
+        if (f.dateTo) c.push(['slaDueAtUtc', '<=', f.dateTo]);
+        if (f.riskSeverity === 'CRITICAL') c.push(['status', '=', 'REJECTED']);
+        else if (f.riskSeverity === 'HIGH') c.push(['status', '=', 'RETURNED']);
+        if (!c.length) grid.clearFilter();
+        else if (c.length === 1) grid.filter(c[0]);
+        else grid.filter(c.reduce(function (a, b) { return [a, 'and', b]; }));
+    }
+
+    function exportWfPack(format) {
+        var rows = grid.getVisibleRows().filter(function (r) { return r.rowType === 'data'; }).map(function (r) {
+            var d = r.data;
+            return { Workflow: d.workflowType, Entity: d.entityType, Step: d.currentStepCode, Status: d.status, Assignee: d.currentAssigneeUserId, SlaDue: d.slaDueAtUtc ? String(d.slaDueAtUtc).slice(0, 10) : '' };
+        });
+        window.epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Workflow Approvals Queue Pack',
+            filename: 'EPMS_Workflow_Approvals_Pack',
+            badgeSub: 'APPROVALS',
+            summaryCards: [
+                { label: 'Visible Items', value: String(rows.length) },
+                { label: 'Pending', value: $('#kWfRun').text() },
+                { label: 'Approved', value: $('#kWfAppr').text() }
+            ],
+            sections: [{ heading: '1. Filtered Approval Queue', columns: ['Workflow', 'Entity', 'Step', 'Status', 'Assignee', 'SlaDue'], rows: rows }],
+            csvRows: rows
+        });
+    }
+    $('#btnWfCsv').dxButton({ text: 'Export CSV', icon: 'exportxlsx', stylingMode: 'outlined', onClick: function () { exportWfPack('csv'); } });
+    $('#btnWfPdf').dxButton({ text: 'Export PDF', icon: 'exportpdf', type: 'success', onClick: function () { exportWfPack('pdf'); } });
+    if (window.epms.onGlobalFilterChange) window.epms.onGlobalFilterChange(applyWfGlobalFilters);
+    applyWfGlobalFilters();
 
     function wf(action) {
         var r = grid.getSelectedRowsData()[0];

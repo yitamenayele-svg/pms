@@ -218,9 +218,365 @@ public sealed class ApiCascadingExecutionController : ControllerBase
     [HttpGet("cascading/reconciliation")]
     public async Task<IActionResult> Reconciliation(Guid cycleId)
     {
-        var parents = await _db.ObjectiveCascadingLinks.AsNoTracking().Where(l => l.CycleId == cycleId)
-            .GroupBy(l => l.ParentKpiId).Select(g => new { ParentKpiId = g.Key, Children = g.Count(), ShareSum = g.Sum(x => x.AllocationSharePct) }).ToListAsync();
+        var links = await _db.ObjectiveCascadingLinks.AsNoTracking()
+            .Where(l => l.CycleId == cycleId)
+            .ToListAsync();
+        var parents = links
+            .GroupBy(l => l.ParentKpiId)
+            .Select(g => new
+            {
+                ParentKpiId = g.Key,
+                Children = g.Count(x => x.ApprovalStatus != "DRAFT" && x.ApprovalStatus != "REJECTED"),
+                DraftCount = g.Count(x => x.ApprovalStatus == "DRAFT"),
+                ShareSum = g.Where(x => x.ApprovalStatus != "DRAFT" && x.ApprovalStatus != "REJECTED")
+                    .Sum(x => x.AllocationSharePct ?? 0m)
+            })
+            .ToList();
         return Ok(parents);
+    }
+
+    private bool IsApproverRole =>
+        _user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "DirectorGeneral" or "BranchManager");
+
+    private bool IsDraftAuthorRole =>
+        _user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "DirectorGeneral" or "BranchManager" or "Manager");
+
+    private async Task<bool> CanAccessObjectiveUnitAsync(Guid? objectiveId)
+    {
+        if (Exempt) return true;
+        if (objectiveId is not Guid oid || oid == Guid.Empty) return IsDraftAuthorRole;
+        var ownerUnitId = await _db.StrategicObjectives.AsNoTracking()
+            .Where(o => o.ObjectiveId == oid)
+            .Select(o => (Guid?)o.OwnerUnitId)
+            .FirstOrDefaultAsync();
+        if (ownerUnitId is not Guid uid || uid == Guid.Empty) return IsDraftAuthorRole;
+        var subtree = await SubtreeUnitIdsAsync();
+        return subtree.Contains(uid);
+    }
+
+    public sealed class DraftSaveRequest
+    {
+        public Guid CycleId { get; set; }
+        public Guid? PerspectiveId { get; set; }
+        public Guid? ParentObjectiveId { get; set; }
+        public Guid? ChildObjectiveId { get; set; }
+        public Guid? ParentKpiId { get; set; }
+        public Guid? ChildKpiId { get; set; }
+        public string CascadeMode { get; set; } = "ALLOCATED_VOLUME";
+        public decimal? ContributionWeightPct { get; set; }
+        public decimal? AllocatedTargetValue { get; set; }
+        public decimal? AllocationSharePct { get; set; }
+    }
+
+    /// <summary>
+    /// Unified Drafts listing across ObjectiveCascadingLinks, StrategicObjectives, KPIs, and CascadeSessions.
+    /// Excludes other users' out-of-scope drafts; returns readiness guidance (missingFields) for each item.
+    /// </summary>
+    [HttpGet("cascading/drafts")]
+    public async Task<IActionResult> ListDrafts(Guid? cycleId = null, string? status = null, string? entityType = null, string? search = null)
+    {
+        if (!Exempt && !_user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "DirectorGeneral" or "BranchManager" or "Manager" or "Auditor"))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "You do not have permission to view planning drafts." });
+
+        var subtree = Exempt ? new List<Guid>() : await SubtreeUnitIdsAsync();
+        var activeStatuses = new[] { "DRAFT", "SUBMITTED", "UNDER_REVIEW", "RETURNED", "REJECTED" };
+        var objQuery = _db.StrategicObjectives.AsNoTracking().AsQueryable();
+        if (cycleId is Guid cid && cid != Guid.Empty) objQuery = objQuery.Where(o => o.CycleId == cid);
+        var objList = await objQuery.ToListAsync();
+        var objMap = objList.ToDictionary(o => o.ObjectiveId);
+
+        var perspMap = await _db.Perspectives.AsNoTracking()
+            .ToDictionaryAsync(p => p.PerspectiveId, p => p.NameEn);
+        var unitMap = await _db.OrganizationalUnits.AsNoTracking()
+            .ToDictionaryAsync(u => u.UnitId, u => u.NameEn);
+
+        var items = new List<object>();
+
+        // 1. Cascading Links
+        if (string.IsNullOrWhiteSpace(entityType) || entityType.Equals("ALL", StringComparison.OrdinalIgnoreCase) || entityType.Equals("CASCADE_LINK", StringComparison.OrdinalIgnoreCase))
+        {
+            var lq = _db.ObjectiveCascadingLinks.AsNoTracking()
+                .Where(l => activeStatuses.Contains(l.ApprovalStatus));
+            if (cycleId is Guid lcid && lcid != Guid.Empty) lq = lq.Where(l => l.CycleId == lcid);
+            var links = await lq.ToListAsync();
+            foreach (var l in links)
+            {
+                if (_user.Roles.Contains("Auditor") && !Exempt && l.ApprovalStatus == "DRAFT") continue;
+                objMap.TryGetValue(l.ParentObjectiveId, out var po);
+                objMap.TryGetValue(l.ChildObjectiveId, out var co);
+                if (!Exempt)
+                {
+                    bool inScope = (po != null && subtree.Contains(po.OwnerUnitId)) || (co != null && subtree.Contains(co.OwnerUnitId));
+                    if (!inScope) continue;
+                }
+                var missing = new List<string>();
+                if (l.ParentObjectiveId == Guid.Empty) missing.Add("Parent Objective");
+                if (l.ChildObjectiveId == Guid.Empty) missing.Add("Child Objective");
+                if (l.PerspectiveId is null || l.PerspectiveId == Guid.Empty) missing.Add("BSC Perspective");
+                if (l.ContributionWeightPct <= 0) missing.Add("Contribution Weight %");
+                if (string.Equals(l.CascadeMode, ScoringCodes.CascadeAllocatedVolume, StringComparison.OrdinalIgnoreCase) && (l.AllocatedTargetValue is null || l.AllocatedTargetValue <= 0))
+                    missing.Add("Allocated Target Value");
+                string perspName = l.PerspectiveId is Guid pid && perspMap.TryGetValue(pid, out var pn) ? pn : (po != null && perspMap.TryGetValue(po.PerspectiveId, out var ppn) ? ppn : "Unassigned");
+                string unitName = co != null && unitMap.TryGetValue(co.OwnerUnitId, out var cun) ? cun : (po != null && unitMap.TryGetValue(po.OwnerUnitId, out var pun) ? pun : "Unassigned");
+                items.Add(new
+                {
+                    id = l.LinkId,
+                    entityType = "CASCADE_LINK",
+                    code = $"CL-{(po?.ObjectiveCode ?? "PARENT")}-{(co?.ObjectiveCode ?? "TBD")}",
+                    title = $"{po?.TitleEn ?? "Pending Parent"} → {co?.TitleEn ?? "Pending Child"}",
+                    cycleId = l.CycleId,
+                    perspectiveId = l.PerspectiveId,
+                    perspectiveName = perspName,
+                    parentObjectiveId = l.ParentObjectiveId,
+                    childObjectiveId = l.ChildObjectiveId,
+                    parentKpiId = l.ParentKpiId,
+                    childKpiId = l.ChildKpiId,
+                    cascadeMode = l.CascadeMode,
+                    weightPct = l.ContributionWeightPct,
+                    targetValue = l.AllocatedTargetValue,
+                    sharePct = l.AllocationSharePct,
+                    ownerUnit = unitName,
+                    status = l.ApprovalStatus,
+                    missingFields = missing,
+                    isReadyToSubmit = missing.Count == 0,
+                    canEdit = IsDraftAuthorRole && (l.ApprovalStatus == "DRAFT" || l.ApprovalStatus == "RETURNED"),
+                    canDelete = IsDraftAuthorRole && (l.ApprovalStatus == "DRAFT" || l.ApprovalStatus == "RETURNED" || l.ApprovalStatus == "REJECTED"),
+                    canApprove = IsApproverRole,
+                    updatedAt = l.EffectiveFrom
+                });
+            }
+        }
+
+        // 2. Strategic Objectives in Draft / Review / Returned / Rejected
+        if (string.IsNullOrWhiteSpace(entityType) || entityType.Equals("ALL", StringComparison.OrdinalIgnoreCase) || entityType.Equals("OBJECTIVE", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var o in objList.Where(x => activeStatuses.Contains(x.ApprovalStatus)))
+            {
+                if (_user.Roles.Contains("Auditor") && !Exempt && o.ApprovalStatus == "DRAFT") continue;
+                if (!Exempt && !subtree.Contains(o.OwnerUnitId)) continue;
+                var missing = new List<string>();
+                if (string.IsNullOrWhiteSpace(o.ObjectiveCode)) missing.Add("Objective Code");
+                if (string.IsNullOrWhiteSpace(o.TitleEn)) missing.Add("Title");
+                if (o.PerspectiveId == Guid.Empty) missing.Add("BSC Perspective");
+                if (o.WeightPct <= 0) missing.Add("Weight %");
+                items.Add(new
+                {
+                    id = o.ObjectiveId,
+                    entityType = "OBJECTIVE",
+                    code = o.ObjectiveCode,
+                    title = o.TitleEn,
+                    cycleId = o.CycleId,
+                    perspectiveId = (Guid?)o.PerspectiveId,
+                    perspectiveName = perspMap.TryGetValue(o.PerspectiveId, out var opn) ? opn : "Unassigned",
+                    weightPct = o.WeightPct,
+                    targetValue = (decimal?)null,
+                    ownerUnit = unitMap.TryGetValue(o.OwnerUnitId, out var oun) ? oun : "Unassigned",
+                    status = o.ApprovalStatus,
+                    missingFields = missing,
+                    isReadyToSubmit = missing.Count == 0,
+                    canEdit = IsDraftAuthorRole && (o.ApprovalStatus == "DRAFT" || o.ApprovalStatus == "RETURNED"),
+                    canDelete = IsDraftAuthorRole && (o.ApprovalStatus == "DRAFT" || o.ApprovalStatus == "RETURNED" || o.ApprovalStatus == "REJECTED"),
+                    canApprove = IsApproverRole,
+                    updatedAt = o.CreatedAtUtc ?? DateTimeOffset.UtcNow
+                });
+            }
+        }
+
+        // 3. KPIs in Draft / Review / Returned / Rejected
+        if (string.IsNullOrWhiteSpace(entityType) || entityType.Equals("ALL", StringComparison.OrdinalIgnoreCase) || entityType.Equals("KPI", StringComparison.OrdinalIgnoreCase))
+        {
+            var kpis = await _db.KPIs.AsNoTracking()
+                .Where(k => activeStatuses.Contains(k.Status))
+                .ToListAsync();
+            foreach (var k in kpis)
+            {
+                objMap.TryGetValue(k.ObjectiveId, out var po);
+                if (cycleId is Guid kcid && kcid != Guid.Empty && po != null && po.CycleId != kcid) continue;
+                if (_user.Roles.Contains("Auditor") && !Exempt && k.Status == "DRAFT") continue;
+                Guid? ownerUnit = k.OwnerUnitId ?? po?.OwnerUnitId;
+                if (!Exempt && (ownerUnit is null || !subtree.Contains(ownerUnit.Value))) continue;
+                var missing = new List<string>();
+                if (string.IsNullOrWhiteSpace(k.KpiCode)) missing.Add("KPI Code");
+                if (string.IsNullOrWhiteSpace(k.NameEn)) missing.Add("KPI Name");
+                if (k.PerspectiveId is null || k.PerspectiveId == Guid.Empty) missing.Add("BSC Perspective");
+                if (k.WeightPct <= 0) missing.Add("Weight %");
+                if (k.AnnualTargetValue is null) missing.Add("Annual Target");
+                items.Add(new
+                {
+                    id = k.KpiId,
+                    entityType = "KPI",
+                    code = k.KpiCode,
+                    title = k.NameEn,
+                    cycleId = po?.CycleId,
+                    perspectiveId = k.PerspectiveId,
+                    perspectiveName = k.PerspectiveId is Guid kpid && perspMap.TryGetValue(kpid, out var kpn) ? kpn : "Unassigned",
+                    weightPct = k.WeightPct,
+                    targetValue = k.AnnualTargetValue,
+                    ownerUnit = ownerUnit is Guid ou && unitMap.TryGetValue(ou, out var kun) ? kun : "Unassigned",
+                    status = k.Status,
+                    missingFields = missing,
+                    isReadyToSubmit = missing.Count == 0,
+                    canEdit = IsDraftAuthorRole && (k.Status == "DRAFT" || k.Status == "RETURNED"),
+                    canDelete = IsDraftAuthorRole && (k.Status == "DRAFT" || k.Status == "RETURNED" || k.Status == "REJECTED"),
+                    canApprove = IsApproverRole,
+                    updatedAt = k.ModifiedAtUtc ?? k.CreatedAtUtc ?? DateTimeOffset.UtcNow
+                });
+            }
+        }
+
+        // 4. Cascade Sessions in Draft
+        if (string.IsNullOrWhiteSpace(entityType) || entityType.Equals("ALL", StringComparison.OrdinalIgnoreCase) || entityType.Equals("CASCADE_SESSION", StringComparison.OrdinalIgnoreCase))
+        {
+            var sq = _db.CascadeSessions.AsNoTracking().Where(s => activeStatuses.Contains(s.Status));
+            if (cycleId is Guid scid && scid != Guid.Empty) sq = sq.Where(s => s.CycleId == scid);
+            foreach (var s in await sq.ToListAsync())
+            {
+                if (_user.Roles.Contains("Auditor") && !Exempt && s.Status == "DRAFT") continue;
+                var missing = new List<string>();
+                if (string.IsNullOrWhiteSpace(s.Title)) missing.Add("Session Title");
+                items.Add(new
+                {
+                    id = s.SessionId,
+                    entityType = "CASCADE_SESSION",
+                    code = s.SessionCode,
+                    title = s.Title,
+                    cycleId = s.CycleId,
+                    perspectiveName = "Multi-Perspective",
+                    weightPct = (decimal?)null,
+                    targetValue = (decimal?)null,
+                    ownerUnit = s.InitiatedBy ?? "Planning",
+                    status = s.Status,
+                    missingFields = missing,
+                    isReadyToSubmit = missing.Count == 0,
+                    canEdit = IsDraftAuthorRole && (s.Status == "DRAFT" || s.Status == "RETURNED"),
+                    canDelete = IsDraftAuthorRole && s.Status == "DRAFT",
+                    canApprove = IsApproverRole,
+                    updatedAt = s.CreatedAtUtc
+                });
+            }
+        }
+
+        IEnumerable<object> filtered = items;
+        if (!string.IsNullOrWhiteSpace(status) && !status.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+        {
+            filtered = filtered.Where(x => string.Equals((string?)x.GetType().GetProperty("status")?.GetValue(x), status, StringComparison.OrdinalIgnoreCase));
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            string qText = search.Trim().ToLowerInvariant();
+            filtered = filtered.Where(x =>
+            {
+                var c = ((string?)x.GetType().GetProperty("code")?.GetValue(x) ?? "").ToLowerInvariant();
+                var t = ((string?)x.GetType().GetProperty("title")?.GetValue(x) ?? "").ToLowerInvariant();
+                var u = ((string?)x.GetType().GetProperty("ownerUnit")?.GetValue(x) ?? "").ToLowerInvariant();
+                return c.Contains(qText) || t.Contains(qText) || u.Contains(qText);
+            });
+        }
+
+        var result = filtered.ToList();
+        return Ok(new { items = result, total = result.Count });
+    }
+
+    /// <summary>
+    /// Save as Draft endpoint: allows partial cascading target / link records without triggering
+    /// target-sum reconciliation, notifications, or approval workflows.
+    /// </summary>
+    [HttpPost("cascading/drafts")]
+    public async Task<IActionResult> SaveCascadeDraft(DraftSaveRequest req)
+    {
+        if (!IsDraftAuthorRole)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Your role cannot create cascading drafts." });
+        if (req.CycleId == Guid.Empty)
+            return BadRequest(new { error = "ERR_CYCLE_REQUIRED", details = "Select a Planning Cycle to save a draft." });
+        if (!await CanAccessObjectiveUnitAsync(req.ParentObjectiveId))
+            return ScopeForbidden();
+
+        // Preserve perspective integrity when both parent & child objectives are already provided
+        Guid? resolvedPerspId = req.PerspectiveId;
+        if (req.ParentObjectiveId is Guid pid && pid != Guid.Empty)
+        {
+            var po = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == pid);
+            if (po != null) resolvedPerspId ??= po.PerspectiveId;
+            if (po != null && req.ChildObjectiveId is Guid cid && cid != Guid.Empty)
+            {
+                if (cid == pid)
+                    return BadRequest(new { error = "ERR_CASCADE_SELF_LINK", details = "An objective cannot cascade to itself." });
+                var co = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == cid);
+                if (co != null && co.PerspectiveId != po.PerspectiveId)
+                    return BadRequest(new { error = "ERR_PERSPECTIVE_MISMATCH", details = "Parent and Child objectives must share the same BSC Perspective." });
+            }
+        }
+
+        var draft = new ObjectiveCascadingLink
+        {
+            CycleId = req.CycleId,
+            PerspectiveId = resolvedPerspId,
+            ParentObjectiveId = req.ParentObjectiveId ?? Guid.Empty,
+            ChildObjectiveId = req.ChildObjectiveId ?? Guid.Empty,
+            ParentKpiId = req.ParentKpiId,
+            ChildKpiId = req.ChildKpiId,
+            CascadeMode = string.IsNullOrWhiteSpace(req.CascadeMode) ? "ALLOCATED_VOLUME" : req.CascadeMode,
+            ContributionWeightPct = req.ContributionWeightPct ?? 0m,
+            AllocatedTargetValue = req.AllocatedTargetValue,
+            AllocationSharePct = req.AllocationSharePct,
+            ApprovalStatus = "DRAFT",
+            EffectiveFrom = DateTime.Today
+        };
+        _db.ObjectiveCascadingLinks.Add(draft);
+        await _db.SaveChangesAsync();
+        // Audit only — intentionally DO NOT create notifications or workflow instances on Save as Draft.
+        await _audit.AppendAsync("ObjectiveCascadingLink", draft.LinkId, "DRAFT_SAVED", _user.UserId, null, "DRAFT", null);
+        return Created($"/api/v1/cascading/links/{draft.LinkId}", draft);
+    }
+
+    /// <summary>Continue editing a saved DRAFT or RETURNED cascading link.</summary>
+    [HttpPut("cascading/links/{linkId:guid}")]
+    public async Task<IActionResult> UpdateCascadeDraft(Guid linkId, DraftSaveRequest req)
+    {
+        if (!IsDraftAuthorRole)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Your role cannot edit cascading drafts." });
+        var link = await _db.ObjectiveCascadingLinks.FirstOrDefaultAsync(l => l.LinkId == linkId);
+        if (link is null) return NotFound();
+        if (link.ApprovalStatus is not ("DRAFT" or "RETURNED"))
+            return Conflict(new { error = "ERR_DRAFT_LOCKED", details = $"Cannot edit a cascading link in status {link.ApprovalStatus}. Only DRAFT or RETURNED items may be edited." });
+        if (!await CanAccessObjectiveUnitAsync(link.ParentObjectiveId))
+            return ScopeForbidden();
+
+        if (req.ParentObjectiveId.HasValue) link.ParentObjectiveId = req.ParentObjectiveId.Value;
+        if (req.ChildObjectiveId.HasValue) link.ChildObjectiveId = req.ChildObjectiveId.Value;
+        if (req.PerspectiveId.HasValue) link.PerspectiveId = req.PerspectiveId.Value;
+        if (req.ParentKpiId.HasValue) link.ParentKpiId = req.ParentKpiId;
+        if (req.ChildKpiId.HasValue) link.ChildKpiId = req.ChildKpiId;
+        if (!string.IsNullOrWhiteSpace(req.CascadeMode)) link.CascadeMode = req.CascadeMode;
+        if (req.ContributionWeightPct.HasValue) link.ContributionWeightPct = req.ContributionWeightPct.Value;
+        if (req.AllocatedTargetValue.HasValue) link.AllocatedTargetValue = req.AllocatedTargetValue.Value;
+        if (req.AllocationSharePct.HasValue) link.AllocationSharePct = req.AllocationSharePct.Value;
+
+        if (link.ParentObjectiveId != Guid.Empty && link.ChildObjectiveId != Guid.Empty && link.ParentObjectiveId == link.ChildObjectiveId)
+            return BadRequest(new { error = "ERR_CASCADE_SELF_LINK", details = "An objective cannot cascade to itself." });
+
+        await _db.SaveChangesAsync();
+        await _audit.AppendAsync("ObjectiveCascadingLink", link.LinkId, "DRAFT_UPDATED", _user.UserId, null, link.ApprovalStatus, null);
+        return Ok(link);
+    }
+
+    /// <summary>Delete an unsubmitted DRAFT, RETURNED, or REJECTED cascading link.</summary>
+    [HttpDelete("cascading/links/{linkId:guid}")]
+    public async Task<IActionResult> DeleteCascadeDraft(Guid linkId)
+    {
+        if (!IsDraftAuthorRole)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Your role cannot delete cascading drafts." });
+        var link = await _db.ObjectiveCascadingLinks.FirstOrDefaultAsync(l => l.LinkId == linkId);
+        if (link is null) return NotFound();
+        if (link.ApprovalStatus is not ("DRAFT" or "RETURNED" or "REJECTED"))
+            return Conflict(new { error = "ERR_DRAFT_LOCKED", details = $"Cannot delete a cascading link in status {link.ApprovalStatus}." });
+        if (!await CanAccessObjectiveUnitAsync(link.ParentObjectiveId))
+            return ScopeForbidden();
+
+        _db.ObjectiveCascadingLinks.Remove(link);
+        await _db.SaveChangesAsync();
+        await _audit.AppendAsync("ObjectiveCascadingLink", linkId, "DRAFT_DELETED", _user.UserId, null, "DELETED", null);
+        return NoContent();
     }
 
     public sealed class TransitionRequest { public string Action { get; set; } = ""; public string? Comment { get; set; } }
@@ -231,27 +587,81 @@ public sealed class ApiCascadingExecutionController : ControllerBase
         var link = await _db.ObjectiveCascadingLinks.FirstOrDefaultAsync(l => l.LinkId == linkId);
         if (link is null) return NotFound();
         string act = (req.Action ?? "").ToUpperInvariant();
-        // v2.0: explicit state machine + authorization (APPROVE requires CascadingAllocate).
+        // Strict lifecycle: DRAFT -> SUBMITTED -> UNDER_REVIEW -> APPROVED | REJECTED | RETURNED
         var allowed = act switch
         {
             "SUBMIT" => new[] { "DRAFT", "RETURNED" },
-            "APPROVE" => new[] { "SUBMITTED", "DRAFT" },
-            "REJECT" => new[] { "SUBMITTED", "DRAFT" },
-            "RETURN" => new[] { "SUBMITTED" },
+            "REVIEW" => new[] { "SUBMITTED" },
+            "APPROVE" => new[] { "SUBMITTED", "UNDER_REVIEW" },
+            "REJECT" => new[] { "SUBMITTED", "UNDER_REVIEW" },
+            "RETURN" => new[] { "SUBMITTED", "UNDER_REVIEW" },
             _ => Array.Empty<string>()
         };
-        if (allowed.Length == 0) return BadRequest(new { error = $"Unknown cascading action '{req.Action}'. Use SUBMIT, APPROVE, REJECT or RETURN." });
+        if (allowed.Length == 0) return BadRequest(new { error = $"Unknown cascading action '{req.Action}'. Use SUBMIT, REVIEW, APPROVE, REJECT or RETURN." });
         if (!allowed.Contains(link.ApprovalStatus))
-            return Conflict(new { error = $"ERR_INVALID_TRANSITION", details = $"Cannot {act} a link in status {link.ApprovalStatus}." });
-        if (act == "APPROVE" && !_user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "BranchManager"))
-            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Approving cascading links requires SystemAdmin, PlanningDirector or BranchManager." });
+            return Conflict(new { error = "ERR_INVALID_TRANSITION", details = $"Cannot {act} a link in status {link.ApprovalStatus}. Drafts must be formally submitted before review or approval." });
+        if (act is "APPROVE" or "REJECT" or "RETURN" or "REVIEW" && !IsApproverRole)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Reviewing or approving cascading links requires SystemAdmin, PlanningDirector, DirectorGeneral or BranchManager." });
+        if (act == "SUBMIT")
+        {
+            if (!IsDraftAuthorRole)
+                return StatusCode(StatusCodes.Status403Forbidden, new { error = "Your role cannot submit cascading targets." });
+            if (!await CanAccessObjectiveUnitAsync(link.ParentObjectiveId))
+                return ScopeForbidden();
+
+            // Strict validation executed ONLY on Submit (never on Save as Draft)
+            var errors = new List<string>();
+            if (link.ParentObjectiveId == Guid.Empty) errors.Add("Parent Objective is required.");
+            if (link.ChildObjectiveId == Guid.Empty) errors.Add("Child Objective is required.");
+            if (link.ParentObjectiveId != Guid.Empty && link.ParentObjectiveId == link.ChildObjectiveId)
+                errors.Add("Parent and Child objectives must differ.");
+            if (link.ContributionWeightPct <= 0 || link.ContributionWeightPct > 100)
+                errors.Add("Contribution Weight % must be between 1 and 100.");
+            if (string.Equals(link.CascadeMode, ScoringCodes.CascadeAllocatedVolume, StringComparison.OrdinalIgnoreCase) &&
+                (link.AllocatedTargetValue is null || link.AllocatedTargetValue <= 0))
+                errors.Add("Allocated Target Value (> 0) is required for ALLOCATED_VOLUME mode.");
+            if (link.ParentObjectiveId != Guid.Empty && link.ChildObjectiveId != Guid.Empty)
+            {
+                var po = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == link.ParentObjectiveId);
+                var co = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == link.ChildObjectiveId);
+                if (po is null || co is null) errors.Add("Selected Parent or Child objective does not exist.");
+                else if (po.PerspectiveId != co.PerspectiveId)
+                    errors.Add("Cross-perspective cascade blocked: Parent and Child objectives must share the same BSC Perspective.");
+            }
+            if (errors.Count > 0)
+                return BadRequest(new { error = "ERR_SUBMIT_VALIDATION", details = string.Join(" ", errors), missingFields = errors });
+        }
+
+        string prevStatus = link.ApprovalStatus;
         link.ApprovalStatus = act switch
         {
-            "SUBMIT" => "SUBMITTED", "APPROVE" => "APPROVED", "REJECT" => "REJECTED", "RETURN" => "RETURNED",
+            "SUBMIT" => "SUBMITTED",
+            "REVIEW" => "UNDER_REVIEW",
+            "APPROVE" => "APPROVED",
+            "REJECT" => "REJECTED",
+            "RETURN" => "RETURNED",
             _ => link.ApprovalStatus
         };
+
+        // Notifications are intentionally emitted ONLY upon formal SUBMIT (never on Save as Draft)
+        if (act == "SUBMIT")
+        {
+            _db.Notifications.Add(new Notification
+            {
+                UserId = "planning-reviewers",
+                Category = "CASCADING",
+                Title = "Cascading target submitted for review",
+                Body = $"Cascade link {link.LinkId} was submitted from {prevStatus} for review and approval. {req.Comment}".Trim(),
+                LinkUrl = "/Cascading/Workbench",
+                IsRead = false,
+                CreatedAtUtc = DateTimeOffset.UtcNow,
+                Channel = "INAPP",
+                Priority = 2
+            });
+        }
+
         await _db.SaveChangesAsync();
-        await _audit.AppendAsync("ObjectiveCascadingLink", link.LinkId, $"TRANSITION_{req.Action}", _user.UserId, null, link.ApprovalStatus, null);
+        await _audit.AppendAsync("ObjectiveCascadingLink", link.LinkId, $"TRANSITION_{act}", _user.UserId, prevStatus, link.ApprovalStatus, null);
         return Ok(link);
     }
 

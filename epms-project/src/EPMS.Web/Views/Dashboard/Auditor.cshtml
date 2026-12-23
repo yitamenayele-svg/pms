@@ -15,6 +15,11 @@
 <partial name="_PageHeader" />
 <partial name="_KpiRow" />
 
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="audDashScopeText">Loading…</span></span>
+    <span class="badge blue">SHA-256 Read-Only Ledger</span>
+</div>
+
 <div class="epms-grid-2">
     <div class="epms-card">
         <div class="epms-card-header">
@@ -40,7 +45,7 @@
         $('#kHolds').text(r && r.totalCount != null ? r.totalCount : ((r && r.data) ? r.data.length : 0));
     });
 
-    window.epms.grid('#grid', {
+    var audGrid = window.epms.grid('#grid', {
         url: '/api/data/audit', keyField: 'auditId', exportFileName: 'Score_Audit_Trail', filterRow: true,
         columns: [
             { dataField: 'eventSeq', caption: 'Seq', width: 75, alignment: 'right', sortOrder: 'desc' },
@@ -49,20 +54,35 @@
             { dataField: 'actorUserId', caption: 'Actor', width: 150 },
             { dataField: 'createdAtUtc', caption: 'Timestamp', dataType: 'datetime', width: 165 }
         ],
-        onRowDblClick: function (e) {
+        onRowClick: function (e) {
             if (!e.data) return;
-            window.epms.openDetail('Audit Event #' + e.data.eventSeq, [
-                { label: 'Entity Type', value: e.data.entityType },
-                { label: 'Entity ID', value: e.data.entityId },
-                { label: 'Event Type', html: window.epms.statusBadge(e.data.eventType) },
-                { label: 'Actor', value: e.data.actorUserId },
-                { label: 'Score Delta', value: e.data.scoreDelta },
-                { label: 'Entry SHA-256', value: e.data.entrySha256 },
-                { label: 'Prev SHA-256', value: e.data.prevEntrySha256 },
-                { label: 'Details', value: e.data.details || e.data.reason }
-            ]);
+            window.epms.openReviewDrawer({
+                kicker: 'Audit Ledger Event #' + (e.data.eventSeq || ''),
+                title: (e.data.entityType || 'Entity') + ' · ' + (e.data.eventType || 'EVENT'),
+                badgeHtml: window.epms.statusBadge(e.data.eventType),
+                fields: [
+                    { label: 'Entity ID', value: e.data.entityId },
+                    { label: 'Actor', value: e.data.actorUserId },
+                    { label: 'Score Delta', value: e.data.scoreDelta },
+                    { label: 'Timestamp', value: e.data.createdAtUtc ? new Date(e.data.createdAtUtc).toLocaleString() : '—' }
+                ],
+                varianceSummary: 'SHA-256: ' + (e.data.entrySha256 || '—')
+            });
         }
     });
+
+    function applyAuditorDateFilter() {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { dateFrom: '', dateTo: '' };
+        if (window.epms.activeFilterLabel) $('#audDashScopeText').text(window.epms.activeFilterLabel(f));
+        var c = [];
+        if (f.dateFrom) c.push(['createdAtUtc', '>=', f.dateFrom]);
+        if (f.dateTo) c.push(['createdAtUtc', '<=', f.dateTo]);
+        if (!c.length) audGrid.clearFilter();
+        else if (c.length === 1) audGrid.filter(c[0]);
+        else audGrid.filter([c[0], 'and', c[1]]);
+    }
+    if (window.epms.onGlobalFilterChange) window.epms.onGlobalFilterChange(applyAuditorDateFilter);
+    applyAuditorDateFilter();
 
     window.epms.grid('#holdsGrid', {
         url: '/api/data/legalholds', keyField: 'legalHoldId', pageSize: 10, exportFileName: 'Legal_Holds',

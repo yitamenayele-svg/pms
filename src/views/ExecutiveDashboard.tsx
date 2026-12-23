@@ -33,6 +33,7 @@ import {
 import { PerspectiveTrendRechart } from '../components/charts/PerspectiveTrendRechart';
 import { ExecutiveKpiMatrix } from '../components/charts/ExecutiveKpiMatrix';
 import { DevExpressExportToolbar } from '../components/ui/DevExpressExportToolbar';
+import { KpiApprovalDrawer } from '../components/ui/KpiApprovalDrawer';
 import {
   DataTable,
   ModalDialog,
@@ -41,13 +42,28 @@ import {
   StatusText,
   ToastBanner,
 } from '../components/ui/WorkspacePrimitives';
+import {
+  normalizePerspective,
+  type CanonicalPerspectiveCode,
+} from '../utils/perspectiveValidation';
+import {
+  matchesBusinessUnit,
+  matchesDateRange,
+  matchesRiskSeverity,
+  unitMatchesGlobalRiskFilter,
+  useGlobalFilters,
+} from '../context/GlobalFilterContext';
 
 export function ExecutiveDashboard({
   onNavigate,
   onPushNotifications,
+  onDrillToPerspective,
+  onDrillToUnit,
 }: {
   onNavigate: (viewId: string) => void;
   onPushNotifications?: (items: EpmsNotification[]) => void;
+  onDrillToPerspective?: (perspective: CanonicalPerspectiveCode) => void;
+  onDrillToUnit?: (unitName: string) => void;
 }) {
   const [selectedCycleId, setSelectedCycleId] = useState<string>('cyc-2026');
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('ALL');
@@ -61,6 +77,8 @@ export function ExecutiveDashboard({
   } | null>(null);
 
   const [selectedSnapshot, setSelectedSnapshot] = useState<ScorecardSnapshot | null>(null);
+
+  const { filters, activeCount: globalFilterCount, resetFilters } = useGlobalFilters();
 
   const periodsForCycle = useMemo(
     () => FISCAL_PERIODS.filter((p) => p.cycleId === selectedCycleId),
@@ -76,6 +94,47 @@ export function ExecutiveDashboard({
       EXECUTIVE_DATASETS['cyc-2026:ALL']
     );
   }, [selectedCycleId, selectedPeriodId]);
+
+  const filteredDepartments = useMemo(
+    () =>
+      dataset.departments.filter(
+        (d) =>
+          matchesBusinessUnit(filters, d.department, d.unitCode) &&
+          unitMatchesGlobalRiskFilter(filters, d.department, d.avgScore)
+      ),
+    [dataset.departments, filters]
+  );
+
+  const filteredRisks = useMemo(
+    () =>
+      STRATEGIC_RISKS.filter(
+        (r) =>
+          matchesBusinessUnit(filters, r.ownerUnit) &&
+          matchesRiskSeverity(filters, r.severity)
+      ),
+    [filters]
+  );
+
+  const filteredOverdue = useMemo(
+    () =>
+      OVERDUE_DELIVERABLES.filter(
+        (od) =>
+          matchesBusinessUnit(filters, od.unit) &&
+          matchesDateRange(filters, od.dueDate)
+      ),
+    [filters]
+  );
+
+  const filteredSnapshots = useMemo(
+    () =>
+      SCORECARD_SNAPSHOTS.filter(
+        (s) =>
+          matchesBusinessUnit(filters, s.subjectName, s.subjectCode) &&
+          matchesDateRange(filters, s.finalizedAt) &&
+          unitMatchesGlobalRiskFilter(filters, s.subjectName, s.finalScore)
+      ),
+    [filters]
+  );
 
   const activeCycle =
     PLANNING_CYCLES.find((c) => c.id === selectedCycleId) ?? PLANNING_CYCLES[0];
@@ -108,6 +167,24 @@ export function ExecutiveDashboard({
         tone="success"
         onDismiss={() => setExportToast(null)}
       />
+      {globalFilterCount > 0 && (
+        <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+          <span>
+            <strong>Global Filters Active ({globalFilterCount}):</strong> Showing{' '}
+            <strong>{filteredDepartments.length}</strong> unit scorecards ·{' '}
+            <strong>{filteredRisks.length}</strong> strategic risks ·{' '}
+            <strong>{filteredOverdue.length}</strong> overdue items ·{' '}
+            <strong>{filteredSnapshots.length}</strong> snapshots
+          </span>
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="font-semibold underline hover:text-emerald-700 dark:hover:text-emerald-100 cursor-pointer"
+          >
+            Clear Filters
+          </button>
+        </div>
+      )}
       {/* Page Title & Cycle Filter Toolbar */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
@@ -439,6 +516,28 @@ export function ExecutiveDashboard({
           className="lg:col-span-7"
         >
           <LinearPerspectiveGauges perspectives={dataset.perspectives} />
+          {onDrillToPerspective && (
+            <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Drill into Perspective:
+              </span>
+              {dataset.perspectives.map((p) => {
+                const code = normalizePerspective(p.name) ?? 'FINANCIAL';
+                return (
+                  <button
+                    key={p.name}
+                    type="button"
+                    onClick={() => onDrillToPerspective(code)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0e151e] hover:border-[#16a34a] text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    <span>{p.name.split(' ')[0]}</span>
+                    <span className="font-mono text-[#16a34a] dark:text-emerald-400">{p.avgScore.toFixed(1)}%</span>
+                    <span>→</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </Panel>
       </div>
 
@@ -473,12 +572,34 @@ export function ExecutiveDashboard({
         >
           <ComparisonBarChart
             barColor="#2563eb"
-            data={dataset.departments.map((d) => ({
+            data={filteredDepartments.map((d) => ({
               label: d.unitCode,
               value: d.avgScore,
               meta: `${d.kpisAchieved}/${d.kpisTotal} KPIs`,
             }))}
           />
+          {filteredDepartments.length === 0 && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-2">
+              No business units match the active global filter criteria.
+            </p>
+          )}
+          {onDrillToUnit && filteredDepartments.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Drill to Hub:
+              </span>
+              {filteredDepartments.slice(0, 5).map((d) => (
+                <button
+                  key={d.unitCode}
+                  type="button"
+                  onClick={() => onDrillToUnit(d.department)}
+                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0e151e] hover:border-sky-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                >
+                  {d.unitCode} →
+                </button>
+              ))}
+            </div>
+          )}
         </Panel>
       </div>
 
@@ -520,7 +641,7 @@ export function ExecutiveDashboard({
           className="lg:col-span-4"
         >
           <RiskMatrixGrid
-            risks={STRATEGIC_RISKS}
+            risks={filteredRisks}
             onSelectCell={(likelihood, impact, matching) =>
               setRiskCellModal({ likelihood, impact, risks: matching })
             }
@@ -573,7 +694,7 @@ export function ExecutiveDashboard({
           }
         >
           <DataTable<StrategicRisk>
-            rows={STRATEGIC_RISKS}
+            rows={filteredRisks}
             searchPlaceholder="Search risks…"
             exportFilename="EPMS_Top_Strategic_Risks"
             columns={[
@@ -612,7 +733,7 @@ export function ExecutiveDashboard({
           }
         >
           <DataTable
-            rows={OVERDUE_DELIVERABLES}
+            rows={filteredOverdue}
             searchPlaceholder="Search deliverables…"
             exportFilename="EPMS_Overdue_Deliverables"
             columns={[
@@ -649,7 +770,7 @@ export function ExecutiveDashboard({
         }
       >
         <DataTable<ScorecardSnapshot>
-          rows={SCORECARD_SNAPSHOTS}
+          rows={filteredSnapshots}
           searchPlaceholder="Search unit, employee, or period…"
           exportFilename="Executive_Scorecard_Snapshots"
           onRowClick={(row) => setSelectedSnapshot(row)}
@@ -733,49 +854,37 @@ export function ExecutiveDashboard({
           ))}
       </ModalDialog>
 
-      {/* Snapshot Detail Modal */}
-      <ModalDialog
+      {/* Inline Side Drawer for Snapshot Variance & Audit Trail */}
+      <KpiApprovalDrawer
         open={!!selectedSnapshot}
-        title={
-          selectedSnapshot
-            ? `Snapshot v${selectedSnapshot.version} — ${selectedSnapshot.subjectName}`
-            : ''
-        }
-        subtitle="Cryptographically sealed Balanced Scorecard snapshot verification"
         onClose={() => setSelectedSnapshot(null)}
-      >
-        {selectedSnapshot && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-500 dark:text-slate-400">Subject Code & Scope</div>
-              <div className="font-semibold text-slate-900 dark:text-slate-100 mt-1">
-                {selectedSnapshot.subjectCode} · {selectedSnapshot.subjectType}
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-500 dark:text-slate-400">Final Score & Rating</div>
-              <div className="mt-1 flex items-center gap-2">
-                <ScoreValue value={selectedSnapshot.finalScore} />
-                <span className="font-mono text-slate-600 dark:text-slate-300">
-                  ({selectedSnapshot.rating.toFixed(1)} / 5.0)
-                </span>
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-500 dark:text-slate-400">Completeness Gate</div>
-              <div className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 mt-1">
-                {selectedSnapshot.completenessPct}% Verified
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-500 dark:text-slate-400">Ledger SHA-256 Digest</div>
-              <div className="font-mono text-slate-800 dark:text-slate-200 mt-1">
-                {selectedSnapshot.sha256Prefix}…9f2a
-              </div>
-            </div>
-          </div>
-        )}
-      </ModalDialog>
+        item={
+          selectedSnapshot
+            ? {
+                id: `snap:${selectedSnapshot.id}`,
+                code: selectedSnapshot.subjectCode,
+                title: `Snapshot v${selectedSnapshot.version} — ${selectedSnapshot.subjectName}`,
+                kicker: 'Executive Snapshot Variance & Audit Trail',
+                subtitle: `${selectedSnapshot.subjectType} · ${selectedSnapshot.periodLabel}`,
+                unit: selectedSnapshot.subjectName,
+                periodLabel: selectedSnapshot.periodLabel,
+                status: 'FINALIZED',
+                target: 85,
+                actual: selectedSnapshot.finalScore,
+                scorePct: selectedSnapshot.finalScore,
+                unitMeasure: '%',
+                direction: 'HIGHER_BETTER',
+                varianceNote: `Completeness ${selectedSnapshot.completenessPct}% verified · Rating ${selectedSnapshot.rating.toFixed(1)} / 5.0 · Ledger SHA-256 prefix ${selectedSnapshot.sha256Prefix}…9f2a.`,
+              }
+            : null
+        }
+        onDecision={(decision, payload) => {
+          if (!selectedSnapshot) return;
+          setExportToast(
+            `${decision === 'NOTE' ? 'Saved variance note on' : decision === 'APPROVE' ? 'Confirmed sign-off for' : decision === 'RETURN' ? 'Returned' : 'Rejected'} ${selectedSnapshot.subjectCode}: ${payload.comment}`
+          );
+        }}
+      />
     </div>
   );
 }

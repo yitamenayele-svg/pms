@@ -1,0 +1,1225 @@
+@{
+    ViewData["Title"] = "Strategy Planning";
+    ViewData["PageTitle"] = "Strategy Planning & Multi-Level KPI Cascading";
+    ViewData["PageSub"] = "DevExpress workspace for managing organizational objectives, Balanced Scorecard perspectives, duplicate-free KPIs, and cascading across all hierarchical tiers (Enterprise → Directorate → Hub → Team → Individual).";
+    ViewData["HeaderLinks"] = new (string, string)[]
+    {
+        ("Plan Designer (Gantt)", "/Planning/Designer"),
+        ("Cascading Workbench", "/Cascading/Workbench"),
+        ("Completeness Gate", "/Cascading/Completeness"),
+        ("BSC Perspectives", "/Planning/Perspectives")
+    };
+}
+
+<partial name="_PageHeader" />
+
+<div id="strategyLoadPanel"></div>
+
+<!-- Top DevExtreme Command Toolbar -->
+<div class="epms-card" style="margin-bottom:12px;padding:8px 12px">
+    <div id="stratTopToolbar"></div>
+</div>
+
+<div class="epms-filter-context-bar" id="stratGlobalFilterInfo">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="stratFilterScopeText">Loading…</span></span>
+    <span id="stratFilterMatchCount" class="badge blue">All nodes</span>
+</div>
+
+<!-- DevExtreme Analytics Summary Row (BarGauge + Perspective Chart + Tree Validation Box) -->
+<div style="display:grid;grid-template-columns:280px 1fr;gap:12px;margin-bottom:12px">
+    <div class="epms-card" style="padding:12px;display:flex;flex-direction:column;justify-content:space-between">
+        <div class="epms-card-header" style="margin-bottom:6px;padding-bottom:6px">
+            <h3 style="font-size:13.5px;margin:0">Perspective Weight Balance</h3>
+        </div>
+        <div id="stratWeightGauge" style="height:175px"></div>
+        <div id="stratWeightSummary" style="font-size:12px;color:var(--epms-muted);text-align:center;margin-top:4px">Loading balance…</div>
+    </div>
+    <div class="epms-card" style="padding:12px">
+        <div class="epms-card-header" style="margin-bottom:6px;padding-bottom:6px;display:flex;justify-content:space-between;align-items:center">
+            <h3 style="font-size:13.5px;margin:0">Objectives, KPIs &amp; Cascade Links by BSC Perspective</h3>
+            <div id="stratSummaryCounts" style="font-size:12px;color:var(--epms-muted)"></div>
+        </div>
+        <div id="stratPerspChart" style="height:195px"></div>
+    </div>
+</div>
+
+<!-- Main DevExtreme TabPanel Workspace -->
+<div class="epms-card" style="padding:10px">
+    <div id="strategyTabPanel"></div>
+</div>
+
+<!-- DevExtreme Context Menu & Cascade Allocation Popup -->
+<div id="treeContextMenu"></div>
+<div id="cascadePopup"></div>
+
+@section Scripts {
+<script>
+(function () {
+    'use strict';
+
+    var state = {
+        cycles: [],
+        cycleId: null,
+        perspectiveId: null,
+        tierFilter: 'ALL',
+        perspectives: [],
+        perspMap: {},
+        objectives: [],
+        objMap: {},
+        kpis: [],
+        planNodes: [],
+        cascadeLinks: [],
+        mergedTreeNodes: [],
+        weightValidation: { valid: true, perspectiveWeightSum: 0, issues: [] },
+        selectedTreeNode: null,
+        selectedObj: null,
+        selectedKpi: null,
+        selectedLink: null
+    };
+
+    var loadPanel = $('#strategyLoadPanel').dxLoadPanel({
+        shadingColor: 'rgba(15,23,42,0.18)',
+        position: { of: '#strategyTabPanel' },
+        visible: false,
+        showIndicator: true,
+        showPane: true,
+        message: 'Loading strategy hierarchy…'
+    }).dxLoadPanel('instance');
+
+    var cycleEditor = null;
+    var perspEditor = null;
+    var tierEditor = null;
+    var treeInst = null;
+    var objGrid = null;
+    var kpiGrid = null;
+    var linkGrid = null;
+    var weightGauge = null;
+    var perspChart = null;
+    var cascadePopup = null;
+
+    function canonCat(code) {
+        var c = String(code || '').toUpperCase();
+        if (c === 'FIN' || c === 'FINANCIAL') return 'FINANCIAL';
+        if (c === 'CUS' || c === 'CUSTOMER') return 'CUSTOMER';
+        if (c === 'LRN' || c === 'LEARNING') return 'LEARNING';
+        return 'PROCESS';
+    }
+
+    function nodeBadgeColor(type) {
+        var t = String(type || '').toUpperCase();
+        if (t === 'PLAN') return 'blue';
+        if (t === 'PERSPECTIVE') return 'teal';
+        if (t === 'OBJECTIVE') return 'green';
+        if (t === 'CASCADED_OBJECTIVE') return 'amber';
+        if (t === 'KPI') return 'blue';
+        if (t === 'INITIATIVE') return 'grey';
+        return 'grey';
+    }
+
+    function tierLabel(type) {
+        var t = String(type || '').toUpperCase();
+        if (t === 'PLAN') return 'Tier 0 · Cycle';
+        if (t === 'PERSPECTIVE') return 'Tier 1 · BSC';
+        if (t === 'OBJECTIVE') return 'Tier 1–2 · Org Obj';
+        if (t === 'CASCADED_OBJECTIVE') return 'Tier 3–5 · Cascaded';
+        if (t === 'KPI') return 'Measure · KPI';
+        if (t === 'INITIATIVE') return 'Action · Initiative';
+        return t || '—';
+    }
+
+    function objLabel(id) {
+        var o = state.objMap[id];
+        return o ? (o.code + ' — ' + o.label) : (id || '—');
+    }
+
+    // Build unified multi-level tree combining /api/v1/plan-designer/tree + /api/v1/cascading/tree
+    function buildMergedHierarchy() {
+        var rawNodes = (state.planNodes || []).slice();
+        var links = state.cascadeLinks || [];
+
+        // Map objective entityId -> tree nodeId
+        var objNodeByEntity = {};
+        rawNodes.forEach(function (n) {
+            if (n.nodeType === 'OBJECTIVE' && n.entityId) objNodeByEntity[n.entityId] = n;
+        });
+
+        // Map childObjectiveId -> link info for reparenting cascaded objectives under their parent objective
+        var parentByChildObj = {};
+        links.forEach(function (l) {
+            if (l.childObjectiveId && l.parentObjectiveId && l.childObjectiveId !== l.parentObjectiveId) {
+                if (objNodeByEntity[l.parentObjectiveId] && objNodeByEntity[l.childObjectiveId]) {
+                    parentByChildObj[l.childObjectiveId] = l;
+                }
+            }
+        });
+
+        // Detect cycles defensively before reparenting
+        function createsCycle(childId, parentId) {
+            var cur = parentId;
+            var seen = {};
+            while (cur && !seen[cur]) {
+                if (cur === childId) return true;
+                seen[cur] = true;
+                var up = parentByChildObj[cur];
+                cur = up ? up.parentObjectiveId : null;
+            }
+            return false;
+        }
+
+        var merged = rawNodes.map(function (n) {
+            var copy = Object.assign({}, n, {
+                perspectiveId: (n.meta && n.meta.perspectiveId) || (n.nodeType === 'PERSPECTIVE' ? n.entityId : null),
+                cascadeMode: null,
+                contributionWeightPct: null,
+                allocatedTargetValue: null,
+                allocationSharePct: null
+            });
+            if (n.nodeType === 'OBJECTIVE' && parentByChildObj[n.entityId]) {
+                var lnk = parentByChildObj[n.entityId];
+                if (!createsCycle(n.entityId, lnk.parentObjectiveId)) {
+                    copy.parentId = objNodeByEntity[lnk.parentObjectiveId].nodeId;
+                    copy.nodeType = 'CASCADED_OBJECTIVE';
+                    copy.cascadeMode = lnk.cascadeMode;
+                    copy.contributionWeightPct = lnk.contributionWeightPct;
+                    copy.allocatedTargetValue = lnk.allocatedTargetValue;
+                    copy.allocationSharePct = lnk.allocationSharePct;
+                    copy.status = lnk.approvalStatus || copy.status;
+                }
+            }
+            return copy;
+        });
+
+        // Also inject any KPI cascade links not already nested as distinct link rows under their parent KPI/Objective
+        var idx = 0;
+        links.forEach(function (l) {
+            if (l.parentKpiId && l.childKpiId) {
+                var parentNode = objNodeByEntity[l.parentObjectiveId];
+                if (parentNode) {
+                    merged.push({
+                        nodeId: 'clk-' + (l.linkId || (++idx)),
+                        parentId: parentNode.nodeId,
+                        entityId: l.childKpiId,
+                        nodeType: 'KPI',
+                        code: 'CASCADE',
+                        name: (l.childObjectiveCode ? l.childObjectiveCode + ' — ' : '') + (l.childObjectiveTitle || 'Cascaded KPI Allocation'),
+                        weightPct: l.contributionWeightPct,
+                        ownerUnitName: 'Cascaded Tier',
+                        ownerName: l.cascadeMode || 'ALLOCATED',
+                        status: l.approvalStatus || 'DRAFT',
+                        perspectiveId: l.perspectiveId,
+                        cascadeMode: l.cascadeMode,
+                        contributionWeightPct: l.contributionWeightPct,
+                        allocatedTargetValue: l.allocatedTargetValue,
+                        allocationSharePct: l.allocationSharePct
+                    });
+                }
+            }
+        });
+
+        // Apply perspective filter keeping ancestor PLAN node visible
+        if (state.perspectiveId) {
+            var keep = {};
+            var byId = {};
+            merged.forEach(function (m) { byId[m.nodeId] = m; });
+            merged.forEach(function (m) {
+                if (m.nodeType === 'PLAN' || m.perspectiveId === state.perspectiveId) {
+                    var cur = m;
+                    while (cur && !keep[cur.nodeId]) {
+                        keep[cur.nodeId] = true;
+                        cur = cur.parentId ? byId[cur.parentId] : null;
+                    }
+                }
+            });
+            merged = merged.filter(function (m) { return !!keep[m.nodeId]; });
+        }
+
+        // Apply tier filter keeping ancestor chain visible
+        if (state.tierFilter && state.tierFilter !== 'ALL') {
+            var keepT = {};
+            var byIdT = {};
+            merged.forEach(function (m) { byIdT[m.nodeId] = m; });
+            merged.forEach(function (m) {
+                var match = (state.tierFilter === 'OBJECTIVE' && (m.nodeType === 'OBJECTIVE' || m.nodeType === 'CASCADED_OBJECTIVE'))
+                    || m.nodeType === state.tierFilter;
+                if (match) {
+                    var cur = m;
+                    while (cur && !keepT[cur.nodeId]) {
+                        keepT[cur.nodeId] = true;
+                        cur = cur.parentId ? byIdT[cur.parentId] : null;
+                    }
+                }
+            });
+            merged = merged.filter(function (m) { return !!keepT[m.nodeId]; });
+        }
+
+        // Apply global filtering bar (Business Unit, Date Range, Risk Severity) keeping ancestor chain visible
+        var gf = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { businessUnit: 'ALL', dateFrom: '', dateTo: '', riskSeverity: 'ALL' };
+        var hasGlobal = (gf.businessUnit && gf.businessUnit !== 'ALL') || gf.dateFrom || gf.dateTo || (gf.riskSeverity && gf.riskSeverity !== 'ALL');
+        if (hasGlobal) {
+            var keepG = {};
+            var byIdG = {};
+            merged.forEach(function (m) { byIdG[m.nodeId] = m; });
+            merged.forEach(function (m) {
+                if (m.nodeType === 'PLAN') { keepG[m.nodeId] = true; return; }
+                var ok = true;
+                if (gf.businessUnit && gf.businessUnit !== 'ALL') {
+                    var target = String(gf.businessUnit).toLowerCase();
+                    var uId = String(m.ownerUnitId || (m.meta && m.meta.ownerUnitId) || '').toLowerCase();
+                    var uNm = String(m.ownerUnitName || '').toLowerCase();
+                    if (uId !== target && (!uNm || (uNm.indexOf(target) === -1 && target.indexOf(uNm) === -1))) ok = false;
+                }
+                if (ok && (gf.dateFrom || gf.dateTo)) {
+                    var sDate = m.startDate ? String(m.startDate).slice(0, 10) : '';
+                    var eDate = m.endDate ? String(m.endDate).slice(0, 10) : '';
+                    if (gf.dateFrom && eDate && eDate < gf.dateFrom) ok = false;
+                    if (gf.dateTo && sDate && sDate > gf.dateTo) ok = false;
+                }
+                if (ok && gf.riskSeverity && gf.riskSeverity !== 'ALL') {
+                    var st = String(m.status || '').toUpperCase();
+                    var derived = (st === 'REJECTED' || st === 'OFF_TRACK' || st === 'CRITICAL' || st === 'OVERDUE') ? 'CRITICAL'
+                        : (st === 'AT_RISK' || st === 'RETURNED' || st === 'HIGH') ? 'HIGH'
+                        : (st === 'DRAFT' || st === 'PENDING' || st === 'SUBMITTED' || st === 'IN_PROGRESS') ? 'MODERATE' : 'LOW';
+                    if (derived !== gf.riskSeverity) ok = false;
+                }
+                if (ok) {
+                    var cur = m;
+                    while (cur && !keepG[cur.nodeId]) {
+                        keepG[cur.nodeId] = true;
+                        cur = cur.parentId ? byIdG[cur.parentId] : null;
+                    }
+                }
+            });
+            merged = merged.filter(function (m) { return !!keepG[m.nodeId]; });
+        }
+
+        state.mergedTreeNodes = merged;
+        if (window.epms.activeFilterLabel) {
+            $('#stratFilterScopeText').text(window.epms.activeFilterLabel(gf));
+        }
+        $('#stratFilterMatchCount').text(merged.length + ' hierarchy node(s)');
+        if (treeInst) {
+            treeInst.option('dataSource', merged);
+            treeInst.refresh();
+        }
+    }
+
+    function applyGridFilters() {
+        var gf = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { businessUnit: 'ALL' };
+        var isUnitGuid = gf.businessUnit && gf.businessUnit !== 'ALL' && /^[0-9a-f-]{32,36}$/i.test(gf.businessUnit);
+        function combine(conds) {
+            if (!conds.length) return null;
+            if (conds.length === 1) return conds[0];
+            var expr = conds[0];
+            for (var i = 1; i < conds.length; i++) expr = [expr, 'and', conds[i]];
+            return expr;
+        }
+        if (objGrid) {
+            var objF = [];
+            if (state.cycleId) objF.push(['cycleId', '=', state.cycleId]);
+            if (state.perspectiveId) objF.push(['perspectiveId', '=', state.perspectiveId]);
+            if (isUnitGuid) objF.push(['ownerUnitId', '=', gf.businessUnit]);
+            var oe = combine(objF);
+            if (!oe) objGrid.clearFilter(); else objGrid.filter(oe);
+        }
+        if (kpiGrid) {
+            var kpiF = [];
+            if (state.perspectiveId) kpiF.push(['perspectiveId', '=', state.perspectiveId]);
+            var ke = combine(kpiF);
+            if (!ke) kpiGrid.clearFilter(); else kpiGrid.filter(ke);
+        }
+        if (linkGrid) {
+            var lnkF = [];
+            if (state.cycleId) lnkF.push(['cycleId', '=', state.cycleId]);
+            if (state.perspectiveId) lnkF.push(['perspectiveId', '=', state.perspectiveId]);
+            var le = combine(lnkF);
+            if (!le) linkGrid.clearFilter(); else linkGrid.filter(le);
+        }
+    }
+
+    function openStrategyReviewDrawer(node) {
+        if (!node) { window.epms.toast('Select a strategy node, objective, or KPI first.', 'warning'); return; }
+        window.epms.openReviewDrawer({
+            kicker: tierLabel(node.nodeType),
+            title: (node.code ? node.code + ' — ' : '') + (node.name || node.titleEn || node.nameEn || 'Strategy Item'),
+            subtitle: 'Perspective: ' + (state.perspMap[node.perspectiveId] || 'Enterprise'),
+            badgeHtml: window.epms.statusBadge(node.status || node.approvalStatus || 'DRAFT'),
+            score: node.weightPct != null ? Number(node.weightPct) : undefined,
+            deltaText: node.allocationSharePct != null ? ('Cascade Share: ' + Number(node.allocationSharePct).toFixed(1) + '%') : '',
+            fields: [
+                { label: 'Node Type', value: node.nodeType || 'OBJECTIVE' },
+                { label: 'Owner Unit', value: node.ownerUnitName || 'Enterprise' },
+                { label: 'Owner / Mode', value: node.ownerName || node.cascadeMode || '—' },
+                { label: 'Weight %', value: node.weightPct != null ? Number(node.weightPct).toFixed(1) + '%' : '—' },
+                { label: 'Allocated Target', value: node.allocatedTargetValue != null ? node.allocatedTargetValue : '—' },
+                { label: 'Approval Status', html: window.epms.statusBadge(node.status || node.approvalStatus || 'DRAFT') }
+            ],
+            varianceSummary: node.nodeType === 'CASCADED_OBJECTIVE'
+                ? 'Cascaded child objective aligned across tiers. Use Approve or Return below to govern alignment.'
+                : 'Review strategic alignment, weight balance, and approval history before publishing downstream.',
+            actions: (node.entityId && (node.nodeType === 'OBJECTIVE' || node.nodeType === 'CASCADED_OBJECTIVE')) ? [
+                {
+                    text: 'Approve Objective', icon: 'check', type: 'success',
+                    onClick: function (comment, close) {
+                        window.epms.postJson('/api/v1/objectives/' + node.entityId + '/transition', { action: 'APPROVE', comment: comment || undefined })
+                            .done(function () { window.epms.toast('Objective approved.'); close(); loadStrategyWorkspace(state.cycleId); })
+                            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                },
+                {
+                    text: 'Open Detail', icon: 'find',
+                    onClick: function () { location.href = '/Planning/ObjectiveDetail?id=' + node.entityId; }
+                }
+            ] : (node.entityId && node.nodeType === 'KPI') ? [
+                {
+                    text: 'Open KPI Detail', icon: 'find', type: 'default',
+                    onClick: function () { location.href = '/Planning/KpiDetail?id=' + node.entityId; }
+                }
+            ] : []
+        });
+    }
+
+    function exportStrategyBoardPack(format) {
+        var rows = (state.mergedTreeNodes || []).map(function (n) {
+            return {
+                Code: n.code || '',
+                Name: n.name || '',
+                Tier: tierLabel(n.nodeType),
+                Perspective: state.perspMap[n.perspectiveId] || 'Enterprise',
+                OwnerUnit: n.ownerUnitName || '',
+                WeightPct: n.weightPct != null ? Number(n.weightPct) : '',
+                CascadeSharePct: n.allocationSharePct != null ? Number(n.allocationSharePct) : '',
+                Status: n.status || ''
+            };
+        });
+        window.epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Strategy Planning & Cascading Board Pack',
+            subtitle: 'Filtered hierarchy across Enterprise -> Directorate -> Hub -> Team -> Individual',
+            filename: 'EPMS_Strategy_Board_Pack',
+            badgeSub: 'STRATEGY PACK',
+            summaryCards: [
+                { label: 'Hierarchy Nodes', value: String(rows.length) },
+                { label: 'Objectives', value: String(state.planNodes.filter(function (n) { return n.nodeType === 'OBJECTIVE'; }).length) },
+                { label: 'KPIs', value: String(state.planNodes.filter(function (n) { return n.nodeType === 'KPI'; }).length) },
+                { label: 'Cascade Links', value: String(state.cascadeLinks.length) }
+            ],
+            sections: [{
+                heading: '1. Filtered Strategy Hierarchy & Cascading Allocations',
+                columns: ['Code', 'Name', 'Tier', 'Perspective', 'OwnerUnit', 'WeightPct', 'Status'],
+                rows: rows
+            }],
+            csvRows: rows
+        });
+    }
+
+    function renderAnalytics() {
+        var totalW = 0;
+        var gaugeValues = (state.perspectives || []).map(function (p) {
+            var w = Number(p.weightPct || 0);
+            totalW += w;
+            return w;
+        });
+        if (weightGauge) {
+            weightGauge.option('values', gaugeValues.length ? gaugeValues : [0]);
+        }
+        var ok = Math.abs(totalW - 100) < 0.05;
+        $('#stratWeightSummary').html(
+            'Total Weight: <strong>' + totalW.toFixed(1) + '%</strong> · '
+            + (ok ? '<span class="badge green">Balanced 100%</span>' : '<span class="badge amber">Target: 100%</span>')
+        );
+
+        var stats = (state.perspectives || []).map(function (p) {
+            var pid = p.id;
+            var objCount = state.planNodes.filter(function (n) { return n.nodeType === 'OBJECTIVE' && n.meta && n.meta.perspectiveId === pid; }).length;
+            var kpiCount = state.planNodes.filter(function (n) { return n.nodeType === 'KPI' && n.meta && n.meta.perspectiveId === pid; }).length;
+            var linkCount = state.cascadeLinks.filter(function (l) { return l.perspectiveId === pid; }).length;
+            return {
+                perspective: String(p.label || p.code || 'Perspective').split(' ')[0],
+                fullLabel: p.label,
+                objectives: objCount,
+                kpis: kpiCount,
+                links: linkCount
+            };
+        });
+        if (perspChart) {
+            perspChart.option('dataSource', stats);
+        }
+
+        var totalObj = state.planNodes.filter(function (n) { return n.nodeType === 'OBJECTIVE'; }).length;
+        var totalKpi = state.planNodes.filter(function (n) { return n.nodeType === 'KPI'; }).length;
+        var totalInit = state.planNodes.filter(function (n) { return n.nodeType === 'INITIATIVE'; }).length;
+        var totalLinks = state.cascadeLinks.length;
+        $('#stratSummaryCounts').html(
+            '<strong>' + totalObj + '</strong> Objectives &middot; '
+            + '<strong>' + totalKpi + '</strong> KPIs &middot; '
+            + '<strong>' + totalLinks + '</strong> Cascade Links &middot; '
+            + '<strong>' + totalInit + '</strong> Initiatives'
+        );
+    }
+
+    function loadStrategyWorkspace(cid) {
+        if (!cid) return;
+        loadPanel.show();
+        $.when(
+            window.epms.lookupItems('perspectives', cid),
+            window.epms.lookupItems('objectives', cid),
+            $.getJSON('/api/v1/plan-designer/tree?cycleId=' + encodeURIComponent(cid)),
+            $.getJSON('/api/v1/cascading/tree?cycleId=' + encodeURIComponent(cid))
+        ).done(function (pRes, oRes, treeRes, cascRes) {
+            state.perspectives = pRes[0] || [];
+            state.perspMap = {};
+            state.perspectives.forEach(function (p) { state.perspMap[p.id] = p.label; });
+
+            state.objectives = oRes[0] || [];
+            state.objMap = {};
+            state.objectives.forEach(function (o) { state.objMap[o.id] = o; });
+
+            var tData = treeRes[0] || {};
+            state.planNodes = tData.nodes || [];
+            state.weightValidation = tData.weightValidation || { valid: true, issues: [] };
+
+            var cData = cascRes[0] || {};
+            state.cascadeLinks = cData.links || [];
+
+            if (perspEditor) {
+                var pItems = [{ id: null, label: 'All BSC Perspectives' }].concat(state.perspectives);
+                perspEditor.option({ dataSource: pItems, value: state.perspectiveId });
+            }
+
+            buildMergedHierarchy();
+            applyGridFilters();
+            renderAnalytics();
+            if (objGrid) objGrid.repaint();
+            if (kpiGrid) kpiGrid.repaint();
+            if (linkGrid) linkGrid.repaint();
+        }).fail(function (xhr) {
+            window.epms.toast(window.epms.apiError(xhr), 'error');
+        }).always(function () {
+            loadPanel.hide();
+        });
+    }
+
+    function openObjectiveModal(existing, presetPerspectiveId) {
+        var cid = existing ? existing.cycleId : state.cycleId;
+        if (!cid) { window.epms.toast('Select a planning cycle first.', 'warning'); return; }
+        $.when(
+            window.epms.lookupItems('perspectives', cid),
+            window.epms.lookupItems('units'),
+            window.epms.lookupItems('employees'),
+            window.epms.lookupItems('themes', cid)
+        ).done(function (pRes, uRes, eRes, tRes) {
+            var dupTimer = null;
+            var fields = [
+                { name: 'objectiveCode', label: 'Objective Code', required: true, maxLength: 32 },
+                { name: 'perspectiveId', label: 'BSC Perspective', type: 'select', required: true, items: (pRes[0] || []).map(function (x) { return { id: x.id, text: x.label }; }) },
+                { name: 'titleEn', label: 'Title (EN)', required: true, maxLength: 250, colSpan: 2 },
+                { name: 'titleAm', label: 'Title (AM)', maxLength: 250, colSpan: 2 },
+                { name: 'ownerUnitId', label: 'Owner Unit', type: 'select', required: true, items: (uRes[0] || []).map(function (x) { return { id: x.id, text: x.code + ' — ' + x.label }; }) },
+                { name: 'ownerEmployeeId', label: 'Owner Employee', type: 'select', items: (eRes[0] || []).map(function (x) { return { id: x.id, text: x.label }; }) },
+                { name: 'themeId', label: 'Strategic Theme', type: 'select', items: (tRes[0] || []).map(function (x) { return { id: x.id, text: x.label }; }) },
+                { name: 'weightPct', label: 'Weight %', type: 'number', required: true, min: 0, max: 100 },
+                { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 }
+            ];
+            function runDupCheck(fd, setWarning) {
+                clearTimeout(dupTimer);
+                if (!fd.perspectiveId || (!fd.objectiveCode && !fd.titleEn)) { setWarning('', false); return; }
+                dupTimer = setTimeout(function () {
+                    var qs = 'cycleId=' + encodeURIComponent(cid)
+                        + '&perspectiveId=' + encodeURIComponent(fd.perspectiveId)
+                        + '&code=' + encodeURIComponent(fd.objectiveCode || '')
+                        + '&title=' + encodeURIComponent(fd.titleEn || '')
+                        + (existing ? '&excludeId=' + encodeURIComponent(existing.objectiveId) : '');
+                    $.getJSON('/api/v1/objectives/check-duplicate?' + qs).done(function (res) {
+                        if (res && res.duplicate && res.matches && res.matches.length) {
+                            var m = res.matches[0];
+                            setWarning('Duplicate prevented: "' + m.code + ' — ' + m.title + '" already exists under this BSC Perspective.', true);
+                        } else {
+                            setWarning('', false);
+                        }
+                    });
+                }, 260);
+            }
+            window.epms.openCrud({
+                title: existing ? 'Edit Objective — ' + existing.objectiveCode : 'New Organizational Objective',
+                intro: 'Every organizational objective requires a canonical Balanced Scorecard Perspective. Duplicates within the same perspective are blocked.',
+                url: existing ? '/api/v1/objectives/' + existing.objectiveId : '/api/v1/objectives',
+                method: existing ? 'PUT' : 'POST',
+                data: existing ? Object.assign({}, existing) : { cycleId: cid, perspectiveId: presetPerspectiveId || state.perspectiveId || null, weightPct: 25 },
+                fields: fields,
+                onFieldChanged: function (ev, form, fd, setWarning) {
+                    if (ev.dataField === 'perspectiveId' || ev.dataField === 'objectiveCode' || ev.dataField === 'titleEn') runDupCheck(fd, setWarning);
+                },
+                onSaved: function () {
+                    loadStrategyWorkspace(cid);
+                    if (objGrid) objGrid.refresh();
+                }
+            });
+        });
+    }
+
+    function openKpiModal(presetObjectiveId, presetPerspectiveId) {
+        var cid = state.cycleId;
+        if (!cid) { window.epms.toast('Select a planning cycle first.', 'warning'); return; }
+        $.when(
+            window.epms.lookupItems('perspectives', cid),
+            window.epms.lookupItems('objectives', cid)
+        ).done(function (pRes, oRes) {
+            var allPersps = pRes[0] || [];
+            var allObjs = oRes[0] || [];
+            var initPersp = presetPerspectiveId || state.perspectiveId || (allPersps[0] ? allPersps[0].id : null);
+            if (!initPersp && presetObjectiveId) {
+                var mo = allObjs.find(function (o) { return o.id === presetObjectiveId; });
+                if (mo) initPersp = mo.perspectiveId;
+            }
+            function objsFor(pid) {
+                return (pid ? allObjs.filter(function (o) { return o.perspectiveId === pid; }) : allObjs)
+                    .map(function (o) { return { id: o.id, text: o.code + ' — ' + o.label }; });
+            }
+            var initPSel = allPersps.find(function (x) { return x.id === initPersp; });
+            var dupTimer = null;
+            window.epms.openCrud({
+                title: 'New KPI (Perspective-Validated)',
+                intro: 'Select the BSC Perspective first; only objectives under that perspective are listed, and duplicates are blocked.',
+                url: '/api/v1/kpis',
+                method: 'POST',
+                data: {
+                    perspectiveId: initPersp,
+                    objectiveId: presetObjectiveId || null,
+                    category: canonCat(initPSel && initPSel.code),
+                    kpiType: 'HIGHER_IS_BETTER',
+                    accumulationMethod: 'PERIOD_RATE',
+                    unitOfMeasure: '%',
+                    weightPct: 25,
+                    floorPct: 0,
+                    capPct: 120,
+                    annualTargetValue: 100,
+                    evidenceRequired: 'OPTIONAL'
+                },
+                fields: [
+                    { name: 'kpiCode', label: 'KPI Code', required: true, maxLength: 32 },
+                    { name: 'perspectiveId', label: 'BSC Perspective', type: 'select', required: true, items: allPersps.map(function (p) { return { id: p.id, text: p.code + ' — ' + p.label }; }) },
+                    { name: 'objectiveId', label: 'Parent Objective (Filtered)', type: 'select', required: true, items: objsFor(initPersp), colSpan: 2 },
+                    { name: 'nameEn', label: 'KPI Name (EN)', required: true, maxLength: 250, colSpan: 2 },
+                    { name: 'kpiType', label: 'Direction', type: 'select', required: true, items: ['HIGHER_IS_BETTER', 'LOWER_IS_BETTER', 'BAND_TOLERANCE', 'BINARY', 'MILESTONE'].map(function (t) { return { id: t, text: t }; }) },
+                    { name: 'accumulationMethod', label: 'Accumulation', type: 'select', required: true, items: ['CUMULATIVE_SUM', 'PERIOD_RATE', 'POINT_IN_TIME', 'LATEST_VALUE', 'WEIGHTED_AVERAGE'].map(function (a) { return { id: a, text: a }; }) },
+                    { name: 'unitOfMeasure', label: 'Unit', required: true, maxLength: 24 },
+                    { name: 'annualTargetValue', label: 'Annual Target', type: 'number', required: true },
+                    { name: 'weightPct', label: 'Weight %', type: 'number', required: true, min: 0, max: 100 },
+                    { name: 'capPct', label: 'Cap %', type: 'number', min: 100, max: 300 },
+                    { name: 'evidenceRequired', label: 'Evidence Policy', type: 'select', items: ['OPTIONAL', 'MANDATORY'].map(function (e) { return { id: e, text: e }; }) },
+                    { name: 'category', label: 'Category (Auto-Synced)', type: 'select', readOnly: true, items: ['FINANCIAL', 'CUSTOMER', 'PROCESS', 'LEARNING'].map(function (c) { return { id: c, text: c }; }) }
+                ],
+                onFieldChanged: function (ev, form, fd, setWarning) {
+                    if (ev.dataField === 'perspectiveId') {
+                        var editor = form.getEditor('objectiveId');
+                        if (editor) editor.option({ items: objsFor(fd.perspectiveId), value: null });
+                        fd.objectiveId = null;
+                        var pObj = allPersps.find(function (x) { return x.id === ev.value; });
+                        var cat = canonCat(pObj && pObj.code);
+                        fd.category = cat;
+                        var catEditor = form.getEditor('category');
+                        if (catEditor) catEditor.option('value', cat);
+                    }
+                    if (ev.dataField === 'perspectiveId' || ev.dataField === 'kpiCode' || ev.dataField === 'nameEn') {
+                        clearTimeout(dupTimer);
+                        if (!fd.perspectiveId || (!fd.kpiCode && !fd.nameEn)) { setWarning('', false); return; }
+                        dupTimer = setTimeout(function () {
+                            var qs = 'perspectiveId=' + encodeURIComponent(fd.perspectiveId)
+                                + '&objectiveId=' + encodeURIComponent(fd.objectiveId || '')
+                                + '&code=' + encodeURIComponent(fd.kpiCode || '')
+                                + '&name=' + encodeURIComponent(fd.nameEn || '');
+                            $.getJSON('/api/v1/kpis/check-duplicate?' + qs).done(function (res) {
+                                if (res && res.duplicate && res.matches && res.matches.length) {
+                                    var m = res.matches[0];
+                                    setWarning('Duplicate KPI warning: "' + m.code + ' — ' + m.name + '" already exists under this perspective.', true);
+                                } else {
+                                    setWarning('', false);
+                                }
+                            });
+                        }, 260);
+                    }
+                },
+                onSaved: function () {
+                    loadStrategyWorkspace(cid);
+                    if (kpiGrid) kpiGrid.refresh();
+                }
+            });
+        });
+    }
+
+    function openCascadePopup(presetParentObjId, presetPerspId) {
+        if (!state.cycleId) { window.epms.toast('Select a planning cycle first.', 'warning'); return; }
+        var formData = {
+            perspectiveId: presetPerspId || state.perspectiveId || (state.perspectives[0] ? state.perspectives[0].id : null),
+            parentObjectiveId: presetParentObjId || null,
+            childObjectiveId: null,
+            cascadeMode: 'SCORE_CONTRIBUTION',
+            contributionWeightPct: 100,
+            allocatedTargetValue: 100,
+            allocationSharePct: 100
+        };
+        if (presetParentObjId && state.objMap[presetParentObjId] && !presetPerspId) {
+            formData.perspectiveId = state.objMap[presetParentObjId].perspectiveId;
+        }
+        function objsByPersp(pid) {
+            return state.objectives
+                .filter(function (o) { return !pid || o.perspectiveId === pid; })
+                .map(function (o) { return { id: o.id, text: o.code + ' — ' + o.label }; });
+        }
+
+        if (cascadePopup) cascadePopup.dispose();
+        cascadePopup = $('#cascadePopup').dxPopup({
+            title: 'Cascade Objective / KPI to Lower Tier',
+            width: 580,
+            height: 'auto',
+            showCloseButton: true,
+            visible: true,
+            contentTemplate: function (contentEl) {
+                var formEl = $('<div>').appendTo(contentEl);
+                var formInst = formEl.dxForm({
+                    formData: formData,
+                    colCount: 2,
+                    labelLocation: 'top',
+                    items: [
+                        {
+                            dataField: 'perspectiveId',
+                            label: { text: 'BSC Perspective (Locked Across Cascade)' },
+                            editorType: 'dxSelectBox',
+                            colSpan: 2,
+                            isRequired: true,
+                            editorOptions: {
+                                dataSource: state.perspectives.map(function (p) { return { id: p.id, text: p.label }; }),
+                                displayExpr: 'text', valueExpr: 'id', searchEnabled: true
+                            }
+                        },
+                        {
+                            dataField: 'parentObjectiveId',
+                            label: { text: 'Parent Objective (Higher Tier)' },
+                            editorType: 'dxSelectBox',
+                            colSpan: 2,
+                            isRequired: true,
+                            editorOptions: {
+                                dataSource: objsByPersp(formData.perspectiveId),
+                                displayExpr: 'text', valueExpr: 'id', searchEnabled: true
+                            }
+                        },
+                        {
+                            dataField: 'childObjectiveId',
+                            label: { text: 'Child Objective (Lower Tier)' },
+                            editorType: 'dxSelectBox',
+                            colSpan: 2,
+                            isRequired: true,
+                            editorOptions: {
+                                dataSource: objsByPersp(formData.perspectiveId),
+                                displayExpr: 'text', valueExpr: 'id', searchEnabled: true
+                            }
+                        },
+                        {
+                            dataField: 'cascadeMode',
+                            label: { text: 'Cascade Mode' },
+                            editorType: 'dxSelectBox',
+                            editorOptions: { dataSource: ['SCORE_CONTRIBUTION', 'ALLOCATED_VOLUME', 'SHARED_JOINT'] }
+                        },
+                        {
+                            dataField: 'contributionWeightPct',
+                            label: { text: 'Contribution Weight %' },
+                            editorType: 'dxNumberBox',
+                            editorOptions: { min: 0, max: 100, showSpinButtons: true }
+                        },
+                        {
+                            dataField: 'allocatedTargetValue',
+                            label: { text: 'Allocated Target Value' },
+                            editorType: 'dxNumberBox',
+                            editorOptions: { showSpinButtons: true }
+                        },
+                        {
+                            dataField: 'allocationSharePct',
+                            label: { text: 'Allocation Share %' },
+                            editorType: 'dxNumberBox',
+                            editorOptions: { min: 0, max: 100, showSpinButtons: true }
+                        }
+                    ],
+                    onFieldDataChanged: function (ev) {
+                        if (ev.dataField === 'perspectiveId') {
+                            var list = objsByPersp(ev.value);
+                            formInst.getEditor('parentObjectiveId').option({ dataSource: list, value: null });
+                            formInst.getEditor('childObjectiveId').option({ dataSource: list, value: null });
+                        }
+                    }
+                }).dxForm('instance');
+
+                var footer = $('<div>').css({ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '14px' }).appendTo(contentEl);
+                $('<div>').dxButton({ text: 'Cancel', onClick: function () { cascadePopup.hide(); } }).appendTo(footer);
+                $('<div>').dxButton({
+                    text: 'Create Cascade Link',
+                    type: 'success',
+                    icon: 'link',
+                    onClick: function () {
+                        var v = formInst.validate();
+                        if (!v.isValid) return;
+                        if (formData.parentObjectiveId === formData.childObjectiveId) {
+                            window.epms.toast('Self-link blocked: Parent and Child objectives must differ.', 'error');
+                            return;
+                        }
+                        window.epms.postJson('/api/v1/cascading/allocate', {
+                            cycleId: state.cycleId,
+                            perspectiveId: formData.perspectiveId,
+                            parentObjectiveId: formData.parentObjectiveId,
+                            cascadeMode: formData.cascadeMode,
+                            children: [{
+                                childObjectiveId: formData.childObjectiveId,
+                                contributionWeightPct: Number(formData.contributionWeightPct || 0),
+                                allocatedTargetValue: Number(formData.allocatedTargetValue || 0),
+                                allocationSharePct: Number(formData.allocationSharePct || 0)
+                            }]
+                        }).done(function () {
+                            window.epms.toast('Cascade allocation created.', 'success');
+                            cascadePopup.hide();
+                            loadStrategyWorkspace(state.cycleId);
+                            if (linkGrid) linkGrid.refresh();
+                        }).fail(function (xhr) {
+                            window.epms.toast(window.epms.apiError(xhr), 'error');
+                        });
+                    }
+                }).appendTo(footer);
+            }
+        }).dxPopup('instance');
+    }
+
+    // ---- DevExtreme Top Toolbar ----
+    $('#stratTopToolbar').dxToolbar({
+        items: [
+            {
+                location: 'before',
+                widget: 'dxSelectBox',
+                options: {
+                    dataSource: [],
+                    displayExpr: 'label',
+                    valueExpr: 'id',
+                    searchEnabled: true,
+                    placeholder: 'Planning Cycle…',
+                    width: 225,
+                    onInitialized: function (e) { cycleEditor = e.component; },
+                    onValueChanged: function (e) {
+                        if (!e.value || e.value === state.cycleId) return;
+                        state.cycleId = e.value;
+                        state.perspectiveId = null;
+                        loadStrategyWorkspace(state.cycleId);
+                    }
+                }
+            },
+            {
+                location: 'before',
+                widget: 'dxSelectBox',
+                options: {
+                    dataSource: [{ id: null, label: 'All BSC Perspectives' }],
+                    displayExpr: 'label',
+                    valueExpr: 'id',
+                    searchEnabled: true,
+                    placeholder: 'BSC Perspective…',
+                    width: 220,
+                    onInitialized: function (e) { perspEditor = e.component; },
+                    onValueChanged: function (e) {
+                        state.perspectiveId = e.value || null;
+                        buildMergedHierarchy();
+                        applyGridFilters();
+                    }
+                }
+            },
+            {
+                location: 'before',
+                widget: 'dxSelectBox',
+                options: {
+                    dataSource: [
+                        { id: 'ALL', label: 'All Hierarchical Tiers' },
+                        { id: 'PERSPECTIVE', label: 'BSC Perspectives' },
+                        { id: 'OBJECTIVE', label: 'Objectives (All Tiers)' },
+                        { id: 'CASCADED_OBJECTIVE', label: 'Cascaded Child Objs' },
+                        { id: 'KPI', label: 'KPI Measures' },
+                        { id: 'INITIATIVE', label: 'Initiatives' }
+                    ],
+                    displayExpr: 'label',
+                    valueExpr: 'id',
+                    value: 'ALL',
+                    width: 190,
+                    onInitialized: function (e) { tierEditor = e.component; },
+                    onValueChanged: function (e) {
+                        state.tierFilter = e.value || 'ALL';
+                        buildMergedHierarchy();
+                    }
+                }
+            },
+            {
+                location: 'after',
+                widget: 'dxButton',
+                options: {
+                    text: 'New Objective',
+                    icon: 'add',
+                    type: 'success',
+                    onClick: function () { openObjectiveModal(null); }
+                }
+            },
+            {
+                location: 'after',
+                widget: 'dxButton',
+                options: {
+                    text: 'New KPI',
+                    icon: 'bulletedlist',
+                    type: 'default',
+                    onClick: function () { openKpiModal(null, null); }
+                }
+            },
+            {
+                location: 'after',
+                widget: 'dxButton',
+                options: {
+                    text: 'Cascade Target',
+                    icon: 'link',
+                    onClick: function () { openCascadePopup(null, null); }
+                }
+            },
+            {
+                location: 'after',
+                widget: 'dxButton',
+                options: {
+                    text: 'Review',
+                    icon: 'comment',
+                    hint: 'Open inline variance & approval side drawer',
+                    onClick: function () { openStrategyReviewDrawer(state.selectedTreeNode || state.selectedObj); }
+                }
+            },
+            {
+                location: 'after',
+                widget: 'dxDropDownButton',
+                options: {
+                    text: 'Board Pack',
+                    icon: 'exportpdf',
+                    items: [
+                        { id: 'pdf', text: 'Export Filtered Board Pack (PDF)', icon: 'exportpdf' },
+                        { id: 'csv', text: 'Export Filtered Board Pack (CSV)', icon: 'exportxlsx' }
+                    ],
+                    displayExpr: 'text',
+                    keyExpr: 'id',
+                    onItemClick: function (e) { exportStrategyBoardPack(e.itemData.id); }
+                }
+            },
+            {
+                location: 'after',
+                widget: 'dxButton',
+                options: {
+                    icon: 'refresh',
+                    hint: 'Refresh Hierarchy',
+                    onClick: function () { loadStrategyWorkspace(state.cycleId); }
+                }
+            }
+        ]
+    });
+
+    // ---- DevExtreme BarGauge + Chart ----
+    weightGauge = $('#stratWeightGauge').dxBarGauge({
+        startValue: 0,
+        endValue: 100,
+        values: [25, 25, 25, 25],
+        palette: ['#1e3a5f', '#0f766e', '#d97706', '#2563eb'],
+        label: { customizeText: function (arg) { return arg.valueText + '%'; } },
+        tooltip: { enabled: true, customizeTooltip: function (arg) { return { text: 'Perspective Weight: ' + arg.valueText + '%' }; } }
+    }).dxBarGauge('instance');
+
+    perspChart = $('#stratPerspChart').dxChart({
+        dataSource: [],
+        commonSeriesSettings: { argumentField: 'perspective', type: 'bar' },
+        series: [
+            { valueField: 'objectives', name: 'Objectives', color: '#1e3a5f' },
+            { valueField: 'kpis', name: 'KPIs', color: '#0f766e' },
+            { valueField: 'links', name: 'Cascade Links', color: '#d97706' }
+        ],
+        legend: { verticalAlignment: 'top', horizontalAlignment: 'right', itemTextPosition: 'right' },
+        tooltip: { enabled: true },
+        valueAxis: { allowDecimals: false }
+    }).dxChart('instance');
+
+    // ---- Context Menu on Hierarchical TreeList ----
+    var ctxMenu = $('#treeContextMenu').dxContextMenu({
+        target: '#stratHierarchyTree',
+        items: [
+            { text: 'Review Variance & Approvals', icon: 'comment', action: 'review' },
+            { text: 'New Objective Under Perspective', icon: 'add', action: 'newObj' },
+            { text: 'Add KPI Under Objective', icon: 'bulletedlist', action: 'newKpi' },
+            { text: 'Cascade to Lower Tier', icon: 'link', action: 'cascade' },
+            { text: 'Open Full Detail Page', icon: 'find', action: 'detail' }
+        ],
+        onItemClick: function (e) {
+            var n = state.selectedTreeNode;
+            if (!n) return;
+            if (e.itemData.action === 'review') {
+                openStrategyReviewDrawer(n);
+            } else if (e.itemData.action === 'newObj') {
+                openObjectiveModal(null, n.perspectiveId || (n.nodeType === 'PERSPECTIVE' ? n.entityId : null));
+            } else if (e.itemData.action === 'newKpi') {
+                openKpiModal(
+                    (n.nodeType === 'OBJECTIVE' || n.nodeType === 'CASCADED_OBJECTIVE') ? n.entityId : null,
+                    n.perspectiveId
+                );
+            } else if (e.itemData.action === 'cascade') {
+                openCascadePopup(
+                    (n.nodeType === 'OBJECTIVE' || n.nodeType === 'CASCADED_OBJECTIVE') ? n.entityId : null,
+                    n.perspectiveId
+                );
+            } else if (e.itemData.action === 'detail') {
+                if ((n.nodeType === 'OBJECTIVE' || n.nodeType === 'CASCADED_OBJECTIVE') && n.entityId) {
+                    location.href = '/Planning/ObjectiveDetail?id=' + n.entityId;
+                } else if (n.nodeType === 'KPI' && n.entityId) {
+                    location.href = '/Planning/KpiDetail?id=' + n.entityId;
+                } else if (n.nodeType === 'PERSPECTIVE') {
+                    location.href = '/Planning/Perspectives';
+                }
+            }
+        }
+    }).dxContextMenu('instance');
+
+    // ---- Tab 1: All-Tier DevExpress dxTreeList ----
+    function initHierarchyTreeTab(el) {
+        $('<div id="stratHierarchyTree"></div>').appendTo(el);
+        treeInst = $('#stratHierarchyTree').dxTreeList({
+            dataSource: state.mergedTreeNodes,
+            keyExpr: 'nodeId',
+            parentIdExpr: 'parentId',
+            rootValue: null,
+            showBorders: true,
+            showRowLines: true,
+            rowAlternationEnabled: true,
+            columnAutoWidth: true,
+            wordWrapEnabled: true,
+            autoExpandAll: true,
+            selection: { mode: 'single' },
+            searchPanel: { visible: true, width: 260, placeholder: 'Search objectives, KPIs, units…' },
+            headerFilter: { visible: true },
+            filterRow: { visible: true },
+            columnChooser: { enabled: true },
+            toolbar: {
+                items: [
+                    { name: 'searchPanel', location: 'before' },
+                    {
+                        location: 'after',
+                        widget: 'dxButton',
+                        options: {
+                            text: 'Expand All',
+                            icon: 'chevrondown',
+                            onClick: function () { treeInst.forEachNode(function (n) { treeInst.expandRow(n.key); }); }
+                        }
+                    },
+                    {
+                        location: 'after',
+                        widget: 'dxButton',
+                        options: {
+                            text: 'Collapse All',
+                            icon: 'chevronright',
+                            onClick: function () { treeInst.forEachNode(function (n) { if (n.level > 0) treeInst.collapseRow(n.key); }); }
+                        }
+                    },
+                    { name: 'columnChooserButton', location: 'after' }
+                ]
+            },
+            height: 520,
+            columns: [
+                {
+                    dataField: 'name',
+                    caption: 'Strategic Hierarchy (Plan → Perspective → Org Obj → Cascaded → KPI)',
+                    minWidth: 320,
+                    cellTemplate: function (c, info) {
+                        var d = info.data;
+                        var badge = '<span class="badge ' + nodeBadgeColor(d.nodeType) + '" style="margin-right:6px;font-size:10px">' + tierLabel(d.nodeType) + '</span>';
+                        c.html(badge + '<strong>' + (d.code ? d.code + ' — ' : '') + '</strong>' + $('<div>').text(d.name || '').html());
+                    }
+                },
+                { dataField: 'ownerUnitName', caption: 'Organizational Unit', width: 175 },
+                { dataField: 'ownerName', caption: 'Owner / Mode', width: 155 },
+                {
+                    dataField: 'weightPct',
+                    caption: 'Weight %',
+                    width: 95,
+                    alignment: 'right',
+                    dataType: 'number',
+                    format: '#,##0.##'
+                },
+                {
+                    dataField: 'allocationSharePct',
+                    caption: 'Cascade Share %',
+                    width: 115,
+                    alignment: 'right',
+                    dataType: 'number',
+                    format: '#,##0.##'
+                },
+                {
+                    dataField: 'status',
+                    caption: 'Status',
+                    width: 115,
+                    cellTemplate: function (c, info) { c.html(window.epms.statusBadge(info.value || 'DRAFT')); }
+                }
+            ],
+            onSelectionChanged: function (e) {
+                state.selectedTreeNode = (e.selectedRowsData || [])[0] || null;
+            },
+            onContextMenuPreparing: function (e) {
+                if (e.row && e.row.data) {
+                    state.selectedTreeNode = e.row.data;
+                }
+            },
+            onRowDblClick: function (e) {
+                if (!e.data || !e.data.entityId) return;
+                if (e.data.nodeType === 'OBJECTIVE' || e.data.nodeType === 'CASCADED_OBJECTIVE') {
+                    location.href = '/Planning/ObjectiveDetail?id=' + e.data.entityId;
+                } else if (e.data.nodeType === 'KPI') {
+                    location.href = '/Planning/KpiDetail?id=' + e.data.entityId;
+                }
+            }
+        }).dxTreeList('instance');
+    }
+
+    // ---- Tab 2: Organizational Objectives dxDataGrid ----
+    function initObjectivesTab(el) {
+        $('<div id="tbStratObj" style="margin-bottom:8px"></div><div id="stratObjGrid"></div>').appendTo(el);
+        objGrid = window.epms.grid('#stratObjGrid', {
+            url: '/api/data/objectives',
+            keyField: 'objectiveId',
+            exportFileName: 'Organizational_Objectives',
+            columns: [
+                { dataField: 'objectiveCode', caption: 'Code', width: 125 },
+                { dataField: 'perspectiveId', caption: 'BSC Perspective', width: 200, calculateDisplayValue: function (r) { return state.perspMap[r.perspectiveId] || '—'; }, cellTemplate: function (c, info) { c.html(window.epms.statusBadge(info.text || '—')); } },
+                { dataField: 'titleEn', caption: 'Organizational Objective', minWidth: 250 },
+                { dataField: 'weightPct', caption: 'Weight %', width: 95, alignment: 'right' },
+                { dataField: 'approvalStatus', caption: 'Status', width: 115, cellTemplate: function (c, info) { c.html(window.epms.statusBadge(info.value)); } },
+                { dataField: 'isInheritedConfig', caption: 'Cloned', width: 80, dataType: 'boolean' },
+                { dataField: 'versionNo', caption: 'Ver', width: 60, alignment: 'right' }
+            ],
+            onSelectionChanged: function (e) { state.selectedObj = (e.selectedRowsData || [])[0] || null; },
+            onRowDblClick: function (e) { if (e.data) location.href = '/Planning/ObjectiveDetail?id=' + e.data.objectiveId; }
+        });
+        $('#tbStratObj').dxToolbar({
+            items: [
+                { location: 'before', widget: 'dxButton', options: { text: 'New Objective', icon: 'add', type: 'success', onClick: function () { openObjectiveModal(null); } } },
+                { location: 'before', widget: 'dxButton', options: { text: 'Edit', icon: 'edit', onClick: function () { if (!state.selectedObj) { window.epms.toast('Select an objective row first.', 'warning'); return; } openObjectiveModal(state.selectedObj); } } },
+                { location: 'before', widget: 'dxButton', options: { text: 'Cascade Child', icon: 'link', onClick: function () { if (!state.selectedObj) { window.epms.toast('Select a parent objective first.', 'warning'); return; } openCascadePopup(state.selectedObj.objectiveId, state.selectedObj.perspectiveId); } } },
+                { location: 'before', widget: 'dxButton', options: { text: 'KPIs & Detail', icon: 'bulletedlist', onClick: function () { if (!state.selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; } location.href = '/Planning/ObjectiveDetail?id=' + state.selectedObj.objectiveId; } } },
+                { location: 'after', widget: 'dxButton', options: { text: 'Approve', icon: 'check', onClick: function () {
+                    if (!state.selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; }
+                    window.epms.postJson('/api/v1/objectives/' + state.selectedObj.objectiveId + '/transition', { action: 'APPROVE' })
+                        .done(function () { window.epms.toast('Objective approved.', 'success'); loadStrategyWorkspace(state.cycleId); objGrid.refresh(); })
+                        .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                } } }
+            ]
+        });
+        applyGridFilters();
+    }
+
+    // ---- Tab 3: KPI Catalogue dxDataGrid ----
+    function initKpisTab(el) {
+        $('<div id="tbStratKpi" style="margin-bottom:8px"></div><div id="stratKpiGrid"></div>').appendTo(el);
+        kpiGrid = window.epms.grid('#stratKpiGrid', {
+            url: '/api/data/kpis',
+            keyField: 'kpiId',
+            exportFileName: 'Strategy_KPI_Catalogue',
+            filterRow: true,
+            columns: [
+                { dataField: 'kpiCode', caption: 'Code', width: 120 },
+                { dataField: 'perspectiveId', caption: 'BSC Perspective', width: 195, calculateDisplayValue: function (r) { return state.perspMap[r.perspectiveId] || r.category || '—'; }, cellTemplate: function (c, info) { c.html(window.epms.statusBadge(info.text || '—')); } },
+                { dataField: 'nameEn', caption: 'KPI Name (EN)', minWidth: 230 },
+                { dataField: 'kpiType', caption: 'Direction', width: 145 },
+                { dataField: 'annualTargetValue', caption: 'Annual Target', width: 115, alignment: 'right' },
+                { dataField: 'unitOfMeasure', caption: 'Unit', width: 70 },
+                { dataField: 'weightPct', caption: 'Weight %', width: 90, alignment: 'right' },
+                { dataField: 'status', caption: 'Status', width: 105, cellTemplate: function (c, info) { c.html(window.epms.statusBadge(info.value)); } }
+            ],
+            onSelectionChanged: function (e) { state.selectedKpi = (e.selectedRowsData || [])[0] || null; },
+            onRowDblClick: function (e) { if (e.data) location.href = '/Planning/KpiDetail?id=' + e.data.kpiId; }
+        });
+        $('#tbStratKpi').dxToolbar({
+            items: [
+                { location: 'before', widget: 'dxButton', options: { text: 'New KPI', icon: 'add', type: 'success', onClick: function () { openKpiModal(null, null); } } },
+                { location: 'before', widget: 'dxButton', options: { text: 'Open KPI Detail', icon: 'find', onClick: function () { if (!state.selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; } location.href = '/Planning/KpiDetail?id=' + state.selectedKpi.kpiId; } } },
+                { location: 'after', widget: 'dxButton', options: { text: 'Full KPI Catalogue', icon: 'bulletedlist', onClick: function () { location.href = '/Planning/KpiCatalogue'; } } }
+            ]
+        });
+        applyGridFilters();
+    }
+
+    // ---- Tab 4: KPI Cascading Links dxDataGrid ----
+    function initCascadingTab(el) {
+        $('<div id="tbStratLink" style="margin-bottom:8px"></div><div id="stratLinkGrid"></div>').appendTo(el);
+        linkGrid = window.epms.grid('#stratLinkGrid', {
+            url: '/api/data/links',
+            keyField: 'linkId',
+            exportFileName: 'KPI_Cascading_Links',
+            columns: [
+                { dataField: 'perspectiveId', caption: 'BSC Perspective', width: 185, calculateDisplayValue: function (r) { return state.perspMap[r.perspectiveId] || '—'; }, cellTemplate: function (c, info) { c.html(window.epms.statusBadge(info.text || '—')); } },
+                { dataField: 'cascadeMode', caption: 'Mode', width: 155, cellTemplate: function (c, info) { c.html(window.epms.statusBadge(info.value)); } },
+                { dataField: 'parentObjectiveId', caption: 'Parent Objective', minWidth: 205, calculateDisplayValue: function (r) { return objLabel(r.parentObjectiveId); } },
+                { dataField: 'childObjectiveId', caption: 'Child Objective', minWidth: 205, calculateDisplayValue: function (r) { return objLabel(r.childObjectiveId); } },
+                { dataField: 'contributionWeightPct', caption: 'Weight %', width: 95, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                { dataField: 'allocatedTargetValue', caption: 'Allocated Target', width: 125, alignment: 'right', dataType: 'number', format: '#,##0.##' },
+                { dataField: 'allocationSharePct', caption: 'Share %', width: 90, alignment: 'right', dataType: 'number', format: '#,##0.00' },
+                { dataField: 'approvalStatus', caption: 'Status', width: 115, cellTemplate: function (c, info) { c.html(window.epms.statusBadge(info.value)); } }
+            ],
+            onSelectionChanged: function (e) { state.selectedLink = (e.selectedRowsData || [])[0] || null; }
+        });
+        $('#tbStratLink').dxToolbar({
+            items: [
+                { location: 'before', widget: 'dxButton', options: { text: 'Allocate Cascade', icon: 'link', type: 'success', onClick: function () { openCascadePopup(null, null); } } },
+                { location: 'before', widget: 'dxButton', options: { text: 'Submit Link', icon: 'arrowright', onClick: function () {
+                    if (!state.selectedLink) { window.epms.toast('Select a cascade link row first.', 'warning'); return; }
+                    window.epms.postJson('/api/v1/cascading/links/' + state.selectedLink.linkId + '/transition', { action: 'SUBMIT' })
+                        .done(function () { window.epms.toast('Link submitted for approval.', 'success'); loadStrategyWorkspace(state.cycleId); linkGrid.refresh(); })
+                        .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                } } },
+                { location: 'before', widget: 'dxButton', options: { text: 'Approve Link', icon: 'check', type: 'default', onClick: function () {
+                    if (!state.selectedLink) { window.epms.toast('Select a cascade link row first.', 'warning'); return; }
+                    window.epms.confirmAction('Approve Cascade Link', 'Confirm alignment and approve this cascade allocation?', function () {
+                        window.epms.postJson('/api/v1/cascading/links/' + state.selectedLink.linkId + '/transition', { action: 'APPROVE' })
+                            .done(function () { window.epms.toast('Link approved.', 'success'); loadStrategyWorkspace(state.cycleId); linkGrid.refresh(); })
+                            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    });
+                } } },
+                { location: 'after', widget: 'dxButton', options: { text: 'Full Cascading Workbench', icon: 'hierarchy', onClick: function () { location.href = '/Cascading/Workbench'; } } },
+                { location: 'after', widget: 'dxButton', options: { text: 'Completeness Gate', icon: 'percent', onClick: function () { location.href = '/Cascading/Completeness'; } } }
+            ]
+        });
+        applyGridFilters();
+    }
+
+    // ---- Initialize Main DevExpress dxTabPanel ----
+    $('#strategyTabPanel').dxTabPanel({
+        deferRendering: false,
+        animationEnabled: true,
+        swipeEnabled: false,
+        items: [
+            { title: 'All-Tier Strategy Hierarchy (Tree)', icon: 'hierarchy', template: initHierarchyTreeTab },
+            { title: 'Organizational Objectives', icon: 'folder', template: initObjectivesTab },
+            { title: 'KPI Catalogue & Measures', icon: 'bulletedlist', template: initKpisTab },
+            { title: 'KPI Cascading Links', icon: 'link', template: initCascadingTab }
+        ]
+    });
+
+    // ---- React to Global Filtering Bar Changes ----
+    if (window.epms.onGlobalFilterChange) {
+        window.epms.onGlobalFilterChange(function () {
+            buildMergedHierarchy();
+            applyGridFilters();
+            renderAnalytics();
+        });
+    }
+
+    // ---- Load Initial Planning Cycles ----
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        state.cycles = cycles || [];
+        var first = state.cycles.length ? state.cycles[0].id : null;
+        state.cycleId = first;
+        if (cycleEditor) {
+            cycleEditor.option({ dataSource: state.cycles, value: first });
+        }
+        if (first) {
+            loadStrategyWorkspace(first);
+        }
+    });
+})();
+</script>
+}

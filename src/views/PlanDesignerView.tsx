@@ -73,7 +73,7 @@ export interface DesignerNode {
   order: number;
   ownerUnit: string;
   ownerPerson: string;
-  status: 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'ACTIVE' | 'CLOSED' | 'ON_TRACK' | 'AT_RISK';
+  status: 'DRAFT' | 'SUBMITTED' | 'UNDER_REVIEW' | 'APPROVED' | 'ACTIVE' | 'CLOSED' | 'ON_TRACK' | 'AT_RISK' | 'RETURNED' | 'REJECTED';
   startDate: string;
   endDate: string;
   inherited?: boolean;

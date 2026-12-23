@@ -1,0 +1,246 @@
+@{
+    ViewData["Title"] = "Enterprise Server Synchronization";
+    ViewData["PageTitle"] = "Integrations & Enterprise Sync";
+    ViewData["PageSub"] = "Monitor HR and ERP connector registries, review idempotent sync batch history, check transactional outbox health, and trigger governed synchronizations.";
+}
+
+<partial name="_PageHeader" />
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:16px">
+    <div class="epms-card" style="padding:14px">
+        <div style="font-size:11px;text-transform:uppercase;color:var(--epms-muted);font-weight:600">Connectors Enabled</div>
+        <div id="syncEnabledCount" style="font-size:24px;font-weight:700;margin-top:4px">-</div>
+    </div>
+    <div class="epms-card" style="padding:14px">
+        <div style="font-size:11px;text-transform:uppercase;color:var(--epms-muted);font-weight:600">Outbox Health</div>
+        <div id="syncOutboxHealth" style="font-size:20px;font-weight:700;margin-top:6px">-</div>
+    </div>
+    <div class="epms-card" style="padding:14px">
+        <div style="font-size:11px;text-transform:uppercase;color:var(--epms-muted);font-weight:600">Pending Outbox Events</div>
+        <div id="syncOutboxPending" style="font-size:24px;font-weight:700;margin-top:4px">-</div>
+    </div>
+    <div class="epms-card" style="padding:14px">
+        <div style="font-size:11px;text-transform:uppercase;color:var(--epms-muted);font-weight:600">Failed Outbox Events</div>
+        <div id="syncOutboxFailed" style="font-size:24px;font-weight:700;margin-top:4px">-</div>
+    </div>
+</div>
+
+<div class="epms-card" style="margin-bottom:16px">
+    <div class="epms-card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+            <h3>Connector Registry</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">Enable or disable external HR/ERP connectors and trigger manual idempotent sync batches</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+            <div id="btnRefreshSync"></div>
+            <div id="btnOpenSyncModal"></div>
+        </div>
+    </div>
+    <div id="connectorsGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+            <h3>Recent Sync Batch Reports</h3>
+            <span style="font-size:12px;color:var(--epms-muted)">Audit-logged record counts and rejection reports for HR master-data and ERP actuals runs</span>
+        </div>
+    </div>
+    <div id="batchesGrid"></div>
+</div>
+
+<div id="manualSyncPopup"></div>
+
+@section Scripts {
+<script>
+(function () {
+    let connectors = [];
+    let selectedConnectorId = null;
+
+    function notify(msg, type) {
+        if (window.DevExpress && DevExpress.ui && DevExpress.ui.notify) {
+            DevExpress.ui.notify(msg, type || "info", 3500);
+        }
+    }
+
+    async function loadStatus() {
+        try {
+            const resp = await fetch("/api/v1/enterprise-sync/status", { credentials: "same-origin" });
+            if (!resp.ok) {
+                const errText = resp.status === 403 ? "Insufficient permission (IntegrationsManage policy required)." : ("HTTP " + resp.status);
+                notify("Unable to load sync status: " + errText, "error");
+                return;
+            }
+            const data = await resp.json();
+            connectors = data.connectors || [];
+            document.getElementById("syncEnabledCount").textContent = data.enabledConnectors + " / " + data.totalConnectors;
+            const outbox = data.outbox || {};
+            const healthEl = document.getElementById("syncOutboxHealth");
+            healthEl.textContent = outbox.health || "UNKNOWN";
+            healthEl.style.color = outbox.health === "HEALTHY" ? "#0f766e" : (outbox.health === "DEGRADED" ? "#b91c1c" : "#b45309");
+            document.getElementById("syncOutboxPending").textContent = String(outbox.pending ?? 0);
+            document.getElementById("syncOutboxFailed").textContent = String(outbox.failed ?? 0);
+
+            $("#connectorsGrid").dxDataGrid("instance").option("dataSource", connectors);
+            $("#batchesGrid").dxDataGrid("instance").option("dataSource", data.recentBatches || []);
+        } catch (e) {
+            notify("Sync status request failed: " + e.message, "error");
+        }
+    }
+
+    async function toggleConnector(row) {
+        const resp = await fetch("/api/v1/enterprise-sync/connectors/" + row.integrationId + "/toggle", {
+            method: "POST",
+            credentials: "same-origin"
+        });
+        if (!resp.ok) {
+            notify("Failed to toggle connector.", "error");
+            return;
+        }
+        notify(row.systemCode + " updated.", "success");
+        await loadStatus();
+    }
+
+    async function triggerSync(integrationId, channel, rawJson) {
+        let records = [];
+        if (rawJson && rawJson.trim()) {
+            try {
+                const parsed = JSON.parse(rawJson);
+                records = Array.isArray(parsed) ? parsed : [parsed];
+            } catch (err) {
+                notify("Invalid JSON payload: " + err.message, "error");
+                return;
+            }
+        }
+        const resp = await fetch("/api/v1/enterprise-sync/trigger", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ integrationId: integrationId || null, channel: channel || "HR", records })
+        });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            notify(body.error || "Sync trigger failed.", "error");
+            return;
+        }
+        notify("Batch completed: " + (body.accepted ?? 0) + " accepted, " + (body.rejected ?? 0) + " rejected.", "success");
+        popup.hide();
+        await loadStatus();
+    }
+
+    $("#btnRefreshSync").dxButton({
+        text: "Refresh",
+        icon: "refresh",
+        onClick: loadStatus
+    });
+
+    $("#btnOpenSyncModal").dxButton({
+        text: "Trigger Manual Sync",
+        icon: "runner",
+        type: "default",
+        onClick: function () {
+            selectedConnectorId = connectors.find(c => c.isEnabled)?.integrationId || null;
+            popup.show();
+        }
+    });
+
+    $("#connectorsGrid").dxDataGrid({
+        dataSource: [],
+        keyExpr: "integrationId",
+        showBorders: true,
+        rowAlternationEnabled: true,
+        columnAutoWidth: true,
+        noDataText: "No external connectors registered yet.",
+        columns: [
+            { dataField: "systemCode", caption: "Code", width: 130 },
+            { dataField: "displayName", caption: "Display Name", minWidth: 200 },
+            { dataField: "baseUrl", caption: "Endpoint URL", minWidth: 200 },
+            {
+                dataField: "isEnabled",
+                caption: "Status",
+                width: 110,
+                cellTemplate: function (el, info) {
+                    const on = !!info.value;
+                    $("<span>")
+                        .addClass("badge " + (on ? "green" : "grey"))
+                        .text(on ? "ENABLED" : "DISABLED")
+                        .appendTo(el);
+                }
+            },
+            { dataField: "lastSyncAtUtc", caption: "Last Sync (UTC)", dataType: "datetime", width: 170 },
+            { dataField: "lastSyncStatus", caption: "Last Result", width: 165 },
+            {
+                caption: "Actions",
+                width: 190,
+                cellTemplate: function (el, info) {
+                    const wrap = $("<div>").css({ display: "flex", gap: "6px" }).appendTo(el);
+                    $("<button>").text(info.data.isEnabled ? "Disable" : "Enable")
+                        .addClass("btn btn-sm")
+                        .on("click", function () { toggleConnector(info.data); })
+                        .appendTo(wrap);
+                    $("<button>").text("Sync")
+                        .addClass("btn btn-sm")
+                        .prop("disabled", !info.data.isEnabled)
+                        .on("click", function () {
+                            selectedConnectorId = info.data.integrationId;
+                            popup.show();
+                        })
+                        .appendTo(wrap);
+                }
+            }
+        ]
+    });
+
+    $("#batchesGrid").dxDataGrid({
+        dataSource: [],
+        keyExpr: "batchId",
+        showBorders: true,
+        rowAlternationEnabled: true,
+        columnAutoWidth: true,
+        paging: { pageSize: 10 },
+        noDataText: "No sync batches executed yet.",
+        columns: [
+            { dataField: "startedAtUtc", caption: "Started (UTC)", dataType: "datetime", width: 170 },
+            { dataField: "completedAtUtc", caption: "Completed (UTC)", dataType: "datetime", width: 170 },
+            { dataField: "status", caption: "Status", width: 150 },
+            { dataField: "recordsReceived", caption: "Received", width: 95 },
+            { dataField: "recordsAccepted", caption: "Accepted", width: 95 },
+            { dataField: "recordsRejected", caption: "Rejected", width: 95 },
+            { dataField: "errorReportJson", caption: "Error Summary", minWidth: 220 }
+        ]
+    });
+
+    const popup = $("#manualSyncPopup").dxPopup({
+        title: "Trigger Manual Enterprise Sync",
+        width: 520,
+        height: "auto",
+        showCloseButton: true,
+        contentTemplate: function (contentEl) {
+            const box = $("<div>").css({ display: "flex", flexDirection: "column", gap: "10px", padding: "4px" }).appendTo(contentEl);
+            const connSelect = $("<select>").attr("id", "syncConnSelect").css({ padding: "7px", border: "1px solid #cbd5e1", borderRadius: "6px" });
+            connSelect.append($("<option>").val("").text("No specific connector (ad-hoc batch)"));
+            connectors.forEach(c => connSelect.append($("<option>").val(c.integrationId).text(c.systemCode + " — " + c.displayName + (c.isEnabled ? "" : " (disabled)"))));
+            connSelect.val(selectedConnectorId || "");
+
+            const chanSelect = $("<select>").attr("id", "syncChannelSelect").css({ padding: "7px", border: "1px solid #cbd5e1", borderRadius: "6px" });
+            chanSelect.append($("<option>").val("HR").text("HR Master-Data Sync"));
+            chanSelect.append($("<option>").val("ERP").text("ERP Actuals Sync"));
+
+            const payloadInput = $("<textarea>").attr("rows", 5).attr("placeholder", "Optional JSON array of records (leave blank for dry-run / empty check)").css({ padding: "7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontFamily: "monospace", fontSize: "12px" });
+
+            box.append($("<label>").text("Connector").css({ fontSize: "12px", fontWeight: 600 })).append(connSelect);
+            box.append($("<label>").text("Sync Channel").css({ fontSize: "12px", fontWeight: 600 })).append(chanSelect);
+            box.append($("<label>").text("Records JSON (Optional)").css({ fontSize: "12px", fontWeight: 600 })).append(payloadInput);
+
+            const footer = $("<div>").css({ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "6px" }).appendTo(box);
+            $("<button>").text("Cancel").addClass("btn btn-sm").on("click", function () { popup.hide(); }).appendTo(footer);
+            $("<button>").text("Run Sync Now").addClass("btn btn-sm").css({ background: "#1e3a5f", color: "#fff" }).on("click", function () {
+                triggerSync(connSelect.val(), chanSelect.val(), payloadInput.val());
+            }).appendTo(footer);
+        }
+    }).dxPopup("instance");
+
+    loadStatus();
+})();
+</script>
+}

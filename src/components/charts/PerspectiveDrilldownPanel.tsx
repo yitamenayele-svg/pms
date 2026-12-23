@@ -1,13 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Building2,
   ChevronRight,
   Lock,
+  Mail,
   ShieldCheck,
   Target,
   User,
   Users,
 } from 'lucide-react';
+import { ModalDialog } from '../ui/WorkspacePrimitives';
 import type { PerspectivePerformance, UserRole } from '../../types/epms';
 import {
   INITIAL_EMPLOYEES,
@@ -23,6 +26,11 @@ import {
   filterByPerspective,
   type CanonicalPerspectiveCode,
 } from '../../utils/perspectiveValidation';
+import {
+  matchesBusinessUnit,
+  unitMatchesGlobalRiskFilter,
+  useGlobalFilters,
+} from '../../context/GlobalFilterContext';
 
 interface RoleScopeInfo {
   label: string;
@@ -89,6 +97,8 @@ export function PerspectiveDrilldownPanel({
   kpis,
   selectedPerspective,
   onSelectPerspective,
+  initialUnitName,
+  onBackToExecutive,
 }: {
   role: UserRole;
   perspectives: PerspectivePerformance[];
@@ -96,12 +106,25 @@ export function PerspectiveDrilldownPanel({
   kpis: KpiCatalogueRecord[];
   selectedPerspective: CanonicalPerspectiveCode;
   onSelectPerspective: (p: CanonicalPerspectiveCode) => void;
+  initialUnitName?: string;
+  onBackToExecutive?: () => void;
 }) {
   const scope = useMemo(() => resolveRoleScope(role), [role]);
+  const { filters: globalFilters } = useGlobalFilters();
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+  const [selectedEmployee, setSelectedEmployee] = useState<(EmployeeRecord & { perspectiveScore: number }) | null>(null);
+
+  useEffect(() => {
+    if (!initialUnitName) return;
+    const target = initialUnitName.toLowerCase();
+    const match = ORG_UNITS.find(
+      (u) => u.name.toLowerCase().includes(target) || target.includes(u.name.toLowerCase()) || u.code.toLowerCase() === target
+    );
+    if (match) setSelectedUnitId(match.id);
+  }, [initialUnitName]);
 
   const visibleUnits = useMemo(() => {
-    const base: Array<OrgUnitRecord & { perspectiveScore: number; kpiCount: number }> =
+    let base: Array<OrgUnitRecord & { perspectiveScore: number; kpiCount: number }> =
       ORG_UNITS.map((u) => {
         const score = Math.min(
           100,
@@ -112,13 +135,16 @@ export function PerspectiveDrilldownPanel({
       }).sort((a, b) => b.perspectiveScore - a.perspectiveScore);
 
     if (scope.mode === 'HUB' && scope.scopedUnitName) {
-      return base.filter((u) => u.name === scope.scopedUnitName);
+      base = base.filter((u) => u.name === scope.scopedUnitName);
+    } else if (scope.mode === 'SELF' && scope.scopedUnitName) {
+      base = base.filter((u) => u.name === scope.scopedUnitName);
     }
-    if (scope.mode === 'SELF' && scope.scopedUnitName) {
-      return base.filter((u) => u.name === scope.scopedUnitName);
-    }
-    return base;
-  }, [kpis, scope.mode, scope.scopedUnitName, selectedPerspective]);
+    return base.filter(
+      (u) =>
+        matchesBusinessUnit(globalFilters, u.name, u.code) &&
+        unitMatchesGlobalRiskFilter(globalFilters, u.name, u.perspectiveScore)
+    );
+  }, [globalFilters, kpis, scope.mode, scope.scopedUnitName, selectedPerspective]);
 
   const activeUnit = useMemo(() => {
     if (selectedUnitId) {
@@ -164,14 +190,26 @@ export function PerspectiveDrilldownPanel({
           </p>
         </div>
 
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0e151e] text-[11.5px] font-semibold text-slate-700 dark:text-slate-200">
-          {scope.mode === 'ENTERPRISE' ? (
-            <ShieldCheck className="w-3.5 h-3.5 text-[#16a34a]" />
-          ) : (
-            <Lock className="w-3.5 h-3.5 text-amber-600" />
+        <div className="flex items-center gap-2 flex-wrap">
+          {onBackToExecutive && (
+            <button
+              type="button"
+              onClick={onBackToExecutive}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0e151e] hover:bg-slate-50 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Executive Dashboard</span>
+            </button>
           )}
-          <span>{scope.label}</span>
-        </span>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0e151e] text-[11.5px] font-semibold text-slate-700 dark:text-slate-200">
+            {scope.mode === 'ENTERPRISE' ? (
+              <ShieldCheck className="w-3.5 h-3.5 text-[#16a34a]" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-amber-600" />
+            )}
+            <span>{scope.label}</span>
+          </span>
+        </div>
       </div>
 
       {/* Breadcrumb Bar */}
@@ -306,9 +344,11 @@ export function PerspectiveDrilldownPanel({
                   ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800'
                   : 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800';
               return (
-                <div
+                <button
                   key={emp.id}
-                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#0e151e] p-3 text-xs space-y-1.5"
+                  type="button"
+                  onClick={() => setSelectedEmployee(emp)}
+                  className="w-full text-left rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#0e151e] hover:border-[#16a34a] transition-colors p-3 text-xs space-y-1.5 cursor-pointer"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
@@ -330,9 +370,9 @@ export function PerspectiveDrilldownPanel({
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/70 dark:border-slate-800">
                     <span className="truncate">{emp.unitName}</span>
-                    <span className="font-mono shrink-0">{emp.employeeCode}</span>
+                    <span className="font-mono shrink-0">{emp.employeeCode} · View →</span>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -341,6 +381,81 @@ export function PerspectiveDrilldownPanel({
           </p>
         </div>
       </div>
+
+      <ModalDialog
+        open={!!selectedEmployee}
+        title={selectedEmployee ? `${selectedEmployee.fullName} — Employee Scorecard` : 'Employee Scorecard'}
+        subtitle={selectedEmployee ? `${selectedEmployee.positionTitle} · ${selectedEmployee.unitName}` : undefined}
+        onClose={() => setSelectedEmployee(null)}
+        maxWidth="max-w-xl"
+      >
+        {selectedEmployee && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50 dark:bg-[#0e151e]">
+                <div className="text-[10.5px] uppercase text-slate-500 font-semibold">Code</div>
+                <div className="font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5">{selectedEmployee.employeeCode}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50 dark:bg-[#0e151e]">
+                <div className="text-[10.5px] uppercase text-slate-500 font-semibold">Grade</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">{selectedEmployee.grade}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50 dark:bg-[#0e151e]">
+                <div className="text-[10.5px] uppercase text-slate-500 font-semibold">Overall</div>
+                <div className="font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5">{selectedEmployee.scorePct.toFixed(1)}%</div>
+              </div>
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 p-2.5 bg-emerald-50/70 dark:bg-emerald-950/30">
+                <div className="text-[10.5px] uppercase text-emerald-700 dark:text-emerald-400 font-semibold">Perspective</div>
+                <div className="font-mono font-bold text-emerald-800 dark:text-emerald-300 mt-0.5">{selectedEmployee.perspectiveScore.toFixed(1)}%</div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Mail className="w-3.5 h-3.5 text-slate-400" />
+                {selectedEmployee.email}
+              </span>
+              <span>·</span>
+              <span>Status: <strong>{selectedEmployee.status}</strong></span>
+              <span>·</span>
+              <span>Perspective: <strong>{perspectiveLabel}</strong></span>
+            </div>
+
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                Aligned KPIs ({perspectiveLabel})
+              </div>
+              <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                {filterByPerspective(kpis, selectedPerspective).slice(0, 6).map((kpi) => {
+                  const pct = Math.min(100, Math.max(45, Number((selectedEmployee.perspectiveScore + deterministicOffset(`${selectedEmployee.employeeCode}:${kpi.code}`)).toFixed(1))));
+                  return (
+                    <div
+                      key={kpi.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 bg-white dark:bg-[#0e151e]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">{kpi.name}</div>
+                        <div className="text-[10.5px] text-slate-500 font-mono">{kpi.code} · {kpi.unitMeasure}</div>
+                      </div>
+                      <span className="font-mono font-bold text-slate-900 dark:text-slate-100 shrink-0 tabular-nums">{pct.toFixed(1)}%</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setSelectedEmployee(null)}
+                className="px-3.5 py-1.5 rounded-lg bg-[#1e3a5f] text-white font-semibold hover:bg-[#162d4b] cursor-pointer"
+              >
+                Close Scorecard
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
     </section>
   );
 }

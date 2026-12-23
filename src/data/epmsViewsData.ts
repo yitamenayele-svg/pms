@@ -12,7 +12,7 @@ export interface KpiCatalogueRecord {
   actual: number;
   scorePct: number;
   frequency: 'QUARTERLY' | 'MONTHLY' | 'ANNUAL';
-  status: 'ACTIVE' | 'AT_RISK' | 'ON_TRACK';
+  status: 'ACTIVE' | 'AT_RISK' | 'ON_TRACK' | 'DRAFT' | 'SUBMITTED' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'RETURNED';
 }
 
 export interface StrategicObjectiveRecord {
@@ -24,7 +24,7 @@ export interface StrategicObjectiveRecord {
   weightPct: number;
   kpisCount: number;
   scorePct: number;
-  status: 'ON_TRACK' | 'AT_RISK' | 'ACTIVE';
+  status: 'ON_TRACK' | 'AT_RISK' | 'ACTIVE' | 'DRAFT' | 'SUBMITTED' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'RETURNED';
 }
 
 export interface CascadeLinkRecord {
@@ -35,7 +35,9 @@ export interface CascadeLinkRecord {
   cascadeMode: 'SHARED' | 'DIRECT_SPLIT' | 'CONTRIBUTION';
   sharedWeightPct: number;
   completenessPct: number;
-  approvalStatus: 'APPROVED' | 'PENDING' | 'RETURNED';
+  targetValue?: number | null;
+  notes?: string;
+  approvalStatus: 'DRAFT' | 'SUBMITTED' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'RETURNED' | 'PENDING';
 }
 
 export interface OperationalTaskRecord {
@@ -293,7 +295,7 @@ export interface KpiHistoricalLog {
   target: number;
   actual: number;
   scorePct: number;
-  status: 'ON_TRACK' | 'AT_RISK' | 'ACTIVE';
+  status: 'ON_TRACK' | 'AT_RISK' | 'ACTIVE' | 'DRAFT' | 'SUBMITTED' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'RETURNED';
   loggedBy: string;
   loggedAt: string;
 }

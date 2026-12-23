@@ -15,6 +15,14 @@
 <partial name="_PageHeader" />
 <partial name="_KpiRow" />
 
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="mineFilterScopeText">Loading…</span></span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <div id="btnMineCsv"></div>
+        <div id="btnMinePdf"></div>
+    </div>
+</div>
+
 <div class="epms-grid-2">
     <div class="epms-card">
         <div class="epms-card-header"><h3>My Achievement Gauge</h3></div>
@@ -48,7 +56,60 @@
 @section Scripts {
 <script>
 (function () {
+    var latestCheckIns = [];
+    var latestMine = null;
+    var tasksGrid = null;
+    var snapGrid = null;
+
+    function applyGlobalFiltersToMine() {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { dateFrom: '', dateTo: '', riskSeverity: 'ALL' };
+        if (window.epms.activeFilterLabel) $('#mineFilterScopeText').text(window.epms.activeFilterLabel(f));
+
+        var filteredChecks = window.epms.applyGlobalFilterToArray ? window.epms.applyGlobalFilterToArray(latestCheckIns, { dateField: 'createdAtUtc' }) : latestCheckIns;
+        $('#kCheckIns').text(filteredChecks.length);
+        $('#checkInsGrid').dxDataGrid({
+            dataSource: filteredChecks, keyExpr: 'checkInId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 5 },
+            columns: [
+                { dataField: 'createdAtUtc', caption: 'Date', dataType: 'date', width: 105, sortOrder: 'desc' },
+                { dataField: 'accomplishments', caption: 'Accomplishments' },
+                { dataField: 'energyScore', caption: 'Energy', width: 80, alignment: 'right' }
+            ],
+            onRowClick: function (ev) {
+                if (!ev.data) return;
+                window.epms.openReviewDrawer({
+                    kicker: 'Personal 1:1 Check-In',
+                    title: 'Check-In · ' + (ev.data.createdAtUtc ? String(ev.data.createdAtUtc).slice(0, 10) : ''),
+                    fields: [
+                        { label: 'Energy Score', value: (ev.data.energyScore || '—') + ' / 5' },
+                        { label: 'Accomplishments', value: ev.data.accomplishments }
+                    ],
+                    actions: [{ text: 'Open Check-Ins', icon: 'comment', type: 'default', onClick: function () { location.href = '/Growth/CheckIns'; } }]
+                });
+            }
+        });
+
+        if (tasksGrid) {
+            var tc = [];
+            if (f.dateFrom) tc.push(['dueDateUtc', '>=', f.dateFrom]);
+            if (f.dateTo) tc.push(['dueDateUtc', '<=', f.dateTo]);
+            if (f.riskSeverity === 'CRITICAL') tc.push(['priority', '=', 'CRITICAL']);
+            else if (f.riskSeverity === 'HIGH') tc.push(['priority', '=', 'HIGH']);
+            if (!tc.length) tasksGrid.clearFilter();
+            else if (tc.length === 1) tasksGrid.filter(tc[0]);
+            else tasksGrid.filter(tc.reduce(function (a, b) { return [a, 'and', b]; }));
+        }
+        if (snapGrid) {
+            var sc = [];
+            if (f.dateFrom) sc.push(['finalizedAtUtc', '>=', f.dateFrom]);
+            if (f.dateTo) sc.push(['finalizedAtUtc', '<=', f.dateTo]);
+            if (!sc.length) snapGrid.clearFilter();
+            else if (sc.length === 1) snapGrid.filter(sc[0]);
+            else snapGrid.filter(sc.reduce(function (a, b) { return [a, 'and', b]; }));
+        }
+    }
+
     $.getJSON('/api/v1/dashboards/mine').done(function (d) {
+        latestMine = d;
         $('#kScore').text(d.latestScore != null ? d.latestScore.toFixed(2) + '%' : '—');
         $('#kRating').text(d.latestRating ? 'Rating ' + d.latestRating + ' of 5' : 'No finalized snapshot yet');
         $('#kTasks').text(d.openTasks || 0);
@@ -61,29 +122,34 @@
     }).fail(function () { window.epms.toast('Personal dashboard summary unavailable.', 'error'); });
 
     $.getJSON('/api/v1/checkins/mine?page=1&pageSize=10').done(function (rows) {
-        var list = Array.isArray(rows) ? rows : [];
-        $('#kCheckIns').text(list.length);
-        $('#checkInsGrid').dxDataGrid({
-            dataSource: list, keyExpr: 'checkInId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 5 },
-            columns: [
-                { dataField: 'createdAtUtc', caption: 'Date', dataType: 'date', width: 105, sortOrder: 'desc' },
-                { dataField: 'accomplishments', caption: 'Accomplishments' },
-                { dataField: 'energyScore', caption: 'Energy', width: 80, alignment: 'right' }
-            ]
-        });
+        latestCheckIns = Array.isArray(rows) ? rows : [];
+        applyGlobalFiltersToMine();
     });
 
-    window.epms.grid('#tasksGrid', {
+    tasksGrid = window.epms.grid('#tasksGrid', {
         url: '/api/data/tasks', keyField: 'taskId', exportFileName: 'My_Tasks', pageSize: 8,
         columns: [
             { dataField: 'title', caption: 'Deliverable' },
             { dataField: 'priority', caption: 'Priority', width: 95, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
             { dataField: 'status', caption: 'Status', width: 110, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
             { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 110 }
-        ]
+        ],
+        onRowClick: function (ev) {
+            if (!ev.data) return;
+            window.epms.openReviewDrawer({
+                kicker: 'My Deliverable',
+                title: ev.data.title || 'Task',
+                badgeHtml: window.epms.statusBadge(ev.data.status || 'OPEN'),
+                fields: [
+                    { label: 'Priority', html: window.epms.statusBadge(ev.data.priority || 'MEDIUM') },
+                    { label: 'Due Date', value: ev.data.dueDateUtc ? String(ev.data.dueDateUtc).slice(0, 10) : '—' }
+                ],
+                actions: [{ text: 'Open Tasks Board', icon: 'tasklist', type: 'default', onClick: function () { location.href = '/Execution/Tasks'; } }]
+            });
+        }
     });
 
-    window.epms.grid('#grid', {
+    snapGrid = window.epms.grid('#grid', {
         url: '/api/data/snapshots', keyField: 'snapshotId', exportFileName: 'My_Scorecards', pageSize: 8,
         columns: [
             { dataField: 'snapshotVersion', caption: 'Ver', width: 65, alignment: 'right' },
@@ -91,8 +157,50 @@
             { dataField: 'finalRating', caption: 'Rating', width: 80, alignment: 'right' },
             { dataField: 'completenessPct', caption: 'Complete %', width: 105, alignment: 'right' },
             { dataField: 'finalizedAtUtc', caption: 'Finalized', dataType: 'date', width: 110, sortOrder: 'desc' }
-        ]
+        ],
+        onRowClick: function (ev) {
+            if (!ev.data) return;
+            window.epms.openReviewDrawer({
+                kicker: 'Personal Scorecard Snapshot',
+                title: 'Snapshot v' + (ev.data.snapshotVersion || 1),
+                score: ev.data.finalScore,
+                fields: [
+                    { label: 'Rating', value: (ev.data.finalRating || '—') + ' / 5' },
+                    { label: 'Completeness', value: (ev.data.completenessPct || 0) + '%' },
+                    { label: 'Finalized', value: ev.data.finalizedAtUtc ? String(ev.data.finalizedAtUtc).slice(0, 10) : '—' }
+                ],
+                actions: [{ text: 'Contract PDF', icon: 'card', type: 'default', onClick: function () { location.href = '/Scoring/EmployeeScorecard'; } }]
+            });
+        }
     });
+
+    function exportMinePack(format) {
+        var rows = latestCheckIns.map(function (c) {
+            return { Date: c.createdAtUtc ? String(c.createdAtUtc).slice(0, 10) : '', Accomplishments: c.accomplishments || '', Energy: c.energyScore || '' };
+        });
+        window.epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Personal Performance Summary',
+            subtitle: 'Latest Score: ' + $('#kScore').text() + ' | Open Tasks: ' + $('#kTasks').text(),
+            filename: 'EPMS_My_Performance_Pack',
+            badgeSub: 'MY SCORECARD',
+            summaryCards: [
+                { label: 'Latest Score', value: $('#kScore').text() },
+                { label: 'Open Tasks', value: $('#kTasks').text() },
+                { label: 'Check-Ins', value: String(rows.length) }
+            ],
+            sections: [{ heading: '1. Recent 1:1 Check-Ins', columns: ['Date', 'Accomplishments', 'Energy'], rows: rows }],
+            csvRows: rows
+        });
+    }
+
+    $('#btnMineCsv').dxButton({ text: 'Export CSV', icon: 'exportxlsx', stylingMode: 'outlined', onClick: function () { exportMinePack('csv'); } });
+    $('#btnMinePdf').dxButton({ text: 'Export PDF', icon: 'exportpdf', type: 'success', onClick: function () { exportMinePack('pdf'); } });
+
+    if (window.epms.onGlobalFilterChange) {
+        window.epms.onGlobalFilterChange(applyGlobalFiltersToMine);
+    }
+    applyGlobalFiltersToMine();
 
     window.epms.bindButtons([
         { id: 'qaActuals', text: 'Enter Actuals', icon: 'edit', href: '/Execution/Actuals', type: 'default' },

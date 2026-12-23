@@ -2,6 +2,7 @@
     ViewData["Title"] = "Strategic Objectives";
     ViewData["PageTitle"] = "Strategic Objectives";
     ViewData["PageSub"] = "Define strategic objectives aligned to Balanced Scorecard perspectives, strategic themes, and organizational units.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Saved Drafts", "/Cascading/Drafts"), ("Strategy Planning", "/Planning/Strategy"), ("Cascading Workbench", "/Cascading/Workbench") };
 }
 
 <partial name="_PageHeader" />
@@ -152,10 +153,34 @@
             if (!selectedObj) { window.epms.toast('Select an objective row first.', 'warning'); return; }
             location.href = '/Planning/ObjectiveDetail?id=' + selectedObj.objectiveId;
         } },
-        { text: 'Approve', icon: 'check', onClick: function () {
-            if (!selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; }
+        { text: 'Submit', icon: 'arrowright', onClick: function () {
+            if (!selectedObj) { window.epms.toast('Select a draft objective first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/objectives/' + selectedObj.objectiveId + '/transition', { action: 'SUBMIT' })
+                .done(function () { window.epms.toast('Objective submitted for review.'); reloadGrid(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Start Review', icon: 'find', onClick: function () {
+            if (!selectedObj) { window.epms.toast('Select a submitted objective first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/objectives/' + selectedObj.objectiveId + '/transition', { action: 'REVIEW' })
+                .done(function () { window.epms.toast('Objective moved to UNDER_REVIEW.'); reloadGrid(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Approve', icon: 'check', type: 'success', onClick: function () {
+            if (!selectedObj) { window.epms.toast('Select a submitted objective first.', 'warning'); return; }
             window.epms.postJson('/api/v1/objectives/' + selectedObj.objectiveId + '/transition', { action: 'APPROVE' })
                 .done(function () { window.epms.toast('Objective approved.'); reloadGrid(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Return', icon: 'undo', onClick: function () {
+            if (!selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/objectives/' + selectedObj.objectiveId + '/transition', { action: 'RETURN' })
+                .done(function () { window.epms.toast('Objective returned for revision.'); reloadGrid(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Reject', icon: 'close', type: 'danger', onClick: function () {
+            if (!selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/objectives/' + selectedObj.objectiveId + '/transition', { action: 'REJECT' })
+                .done(function () { window.epms.toast('Objective rejected.'); reloadGrid(); })
                 .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
         } },
         { text: 'Delete Selected', icon: 'trash', type: 'danger', onClick: function () {

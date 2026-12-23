@@ -13,6 +13,11 @@
     <div class="kpi-card green"><div class="label">Max Snapshot Version</div><div class="value epms-tabular" id="kResMaxVer">—</div></div>
 </div>
 
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="resScopeText">Loading…</span></span>
+    <span class="badge blue">Immutable Snapshot Lineage</span>
+</div>
+
 <div class="epms-card">
     <div class="epms-card-header">
         <h3>Snapshot Lineage &amp; Restatement Actions</h3>
@@ -50,6 +55,22 @@
             { dataField: 'finalizedBy', caption: 'Actor', width: 150 },
             { dataField: 'finalizedAtUtc', caption: 'Timestamp', dataType: 'datetime', width: 165, sortOrder: 'desc' }
         ],
+        onRowClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openReviewDrawer({
+                kicker: 'Snapshot Lineage · v' + (r.snapshotVersion || 1),
+                title: (r.subjectType || 'SNAPSHOT') + ' · Rating ' + (r.finalRating || '—'),
+                score: r.finalScore,
+                fields: [
+                    { label: 'Version', value: 'v' + (r.snapshotVersion || 1) },
+                    { label: 'Finalized By', value: r.finalizedBy || '—' },
+                    { label: 'Parent Snapshot', value: r.parentSnapshotId || 'Root v1' },
+                    { label: 'Timestamp', value: r.finalizedAtUtc ? String(r.finalizedAtUtc).slice(0, 10) : '—' }
+                ],
+                varianceSummary: r.finalizationReason || 'Sealed immutable snapshot record.'
+            });
+        },
         onRowDblClick: function (e) {
             if (!e.data) return;
             var r = e.data;
@@ -63,6 +84,19 @@
             ]);
         }
     });
+
+    function applyRestateFilter() {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { dateFrom: '', dateTo: '' };
+        if (window.epms.activeFilterLabel) $('#resScopeText').text(window.epms.activeFilterLabel(f));
+        var c = [];
+        if (f.dateFrom) c.push(['finalizedAtUtc', '>=', f.dateFrom]);
+        if (f.dateTo) c.push(['finalizedAtUtc', '<=', f.dateTo]);
+        if (!c.length) grid.clearFilter();
+        else if (c.length === 1) grid.filter(c[0]);
+        else grid.filter([c[0], 'and', c[1]]);
+    }
+    if (window.epms.onGlobalFilterChange) window.epms.onGlobalFilterChange(applyRestateFilter);
+    applyRestateFilter();
 
     $('#btnRestate').dxButton({
         text: 'Restate Selected Snapshot', icon: 'refresh', type: 'default',

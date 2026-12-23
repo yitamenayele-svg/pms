@@ -64,7 +64,8 @@ public sealed class DataController : ControllerBase
         ["cascadelineage"] = "CascadeLineage", ["validationrules"] = "ValidationRule", ["dataloadbatches"] = "DataLoadBatch",
         ["validationresults"] = "ValidationResult", ["initiativeprogress"] = "InitiativeProgress",
         ["peergroups"] = "PeerGroup", ["benchmarks"] = "Benchmark", ["userorgaccess"] = "UserOrgAccess",
-        ["alertrules"] = "AlertRule", ["translations"] = "Translation"
+        ["alertrules"] = "AlertRule", ["translations"] = "Translation",
+        ["cascadesessions"] = "CascadeSession", ["cascadeallocations"] = "CascadeAllocation", ["periodtargets"] = "KpiPeriodTarget"
     };
 
     [HttpGet("{entity}")]

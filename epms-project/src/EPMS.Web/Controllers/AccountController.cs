@@ -50,7 +50,7 @@ public sealed class AccountController : Controller
         if (result.Succeeded)
         {
             if (!string.IsNullOrEmpty(returnUrl) && Url.IsLocalUrl(returnUrl)) return Redirect(returnUrl);
-            return RedirectToAction("Mine", "Dashboard");
+            return RedirectToAction("Strategy", "Planning");
         }
         if (result.RequiresTwoFactor)
         {
@@ -91,7 +91,7 @@ public sealed class AccountController : Controller
         if (result.Succeeded)
         {
             if (!string.IsNullOrEmpty(returnUrl) && Url.IsLocalUrl(returnUrl)) return Redirect(returnUrl);
-            return RedirectToAction("Mine", "Dashboard");
+            return RedirectToAction("Strategy", "Planning");
         }
         ViewData["Error"] = "Invalid authenticator code. Please try again.";
         ViewData["ReturnUrl"] = returnUrl;
@@ -297,7 +297,7 @@ public sealed class AccountController : Controller
     [HttpGet("/Account/SetLanguage")]
     public IActionResult SetLanguage(string culture, string? returnUrl = null)
     {
-        culture = culture switch { "am-ET" => "am-ET", "ar-EG" => "ar-EG", _ => "en-US" };
+        culture = culture switch { "am-ET" => "am-ET", _ => "en-US" };
         Response.Cookies.Append(
             CookieRequestCultureProvider.DefaultCookieName,
             CookieRequestCultureProvider.MakeCookieValue(new RequestCulture(culture)),
@@ -306,7 +306,7 @@ public sealed class AccountController : Controller
         string? referer = Request.Headers.Referer.ToString();
         if (!string.IsNullOrEmpty(referer) && Uri.TryCreate(referer, UriKind.Absolute, out var uri) && uri.Host == Request.Host.Host)
             return Redirect(uri.PathAndQuery);
-        return RedirectToAction("Mine", "Dashboard");
+        return RedirectToAction("Strategy", "Planning");
     }
 
     [HttpPost("/Account/Logout")]

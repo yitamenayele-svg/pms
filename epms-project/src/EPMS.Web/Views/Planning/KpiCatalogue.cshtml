@@ -44,8 +44,61 @@
             { dataField: 'status', caption: 'Status', width: 100, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } }
         ],
         onSelectionChanged: function (e) { selectedKpi = (e.selectedRowsData || [])[0] || null; },
+        onRowClick: function (e) { if (e.data) openKpiReviewDrawer(e.data); },
         onRowDblClick: function (e) { if (e.data) location.href = '/Planning/KpiDetail?id=' + e.data.kpiId; }
     });
+
+    function openKpiReviewDrawer(r) {
+        if (!r) return;
+        window.epms.openReviewDrawer({
+            kicker: 'KPI Contract Variance & Audit Trail',
+            title: (r.kpiCode || 'KPI') + ' — ' + (r.nameEn || 'Indicator'),
+            subtitle: (perspMap[r.perspectiveId] || r.category || 'Balanced Scorecard') + ' · ' + (r.kpiType || 'HIGHER_IS_BETTER'),
+            score: r.latestAchievementPct != null ? r.latestAchievementPct : null,
+            badgeHtml: window.epms.statusBadge(r.status || 'ACTIVE'),
+            auditEntityId: r.kpiId,
+            varianceMetrics: {
+                baseline: r.baselineValue != null ? r.baselineValue : null,
+                target: r.annualTargetValue != null ? r.annualTargetValue : null,
+                actual: r.latestActualValue != null ? r.latestActualValue : null,
+                unit: r.unitOfMeasure || '',
+                scorePct: r.latestAchievementPct != null ? r.latestAchievementPct : null,
+                direction: r.kpiType || 'HIGHER_IS_BETTER'
+            },
+            fields: [
+                { label: 'BSC Perspective', value: perspMap[r.perspectiveId] || r.category || '—' },
+                { label: 'Accumulation Method', value: r.accumulationMethod || '—' },
+                { label: 'Weight %', value: r.weightPct != null ? (r.weightPct + '%') : '—' },
+                { label: 'Floor / Cap %', value: (r.floorPct != null ? r.floorPct : 0) + '% / ' + (r.capPct != null ? r.capPct : 120) + '%' },
+                { label: 'Evidence Policy', value: r.evidenceRequired || 'OPTIONAL' },
+                { label: 'Leading Indicator', value: r.isLeadingIndicator ? 'Yes' : 'No' }
+            ],
+            varianceSummary: 'Review baseline-to-target alignment, polarity direction, and cryptographic audit history for this KPI contract.',
+            actions: [
+                {
+                    text: 'Open Formula Config',
+                    icon: 'preferences',
+                    type: 'default',
+                    onClick: function () { location.href = '/Planning/KpiDetail?id=' + r.kpiId; }
+                },
+                {
+                    text: 'Edit KPI',
+                    icon: 'edit',
+                    onClick: function (comment, close) { close(); openModal(r); }
+                },
+                {
+                    text: 'Log Review Note',
+                    icon: 'check',
+                    type: 'success',
+                    requireComment: true,
+                    onClick: function (comment, close) {
+                        window.epms.toast('Recorded variance review note for ' + (r.kpiCode || 'KPI') + ': ' + comment);
+                        close();
+                    }
+                }
+            ]
+        });
+    }
 
     window.epms.lookupItems('perspectives').done(function (ps) {
         perspList = ps || [];
@@ -150,6 +203,10 @@
 
     window.epms.toolbar('#tbCatalogue', [
         { text: 'New KPI', icon: 'add', type: 'success', onClick: function () { openModal(null); } },
+        { text: 'Review / Audit', icon: 'find', type: 'default', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }
+            openKpiReviewDrawer(selectedKpi);
+        } },
         { text: 'Edit Selected', icon: 'edit', onClick: function () {
             if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }
             openModal(selectedKpi);

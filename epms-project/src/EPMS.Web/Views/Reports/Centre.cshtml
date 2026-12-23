@@ -15,6 +15,14 @@
     <div class="kpi-card amber"><div class="label">XtraReport Engine</div><div class="value">DevExpress 26.1</div></div>
 </div>
 
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="rptFilterScopeText">Loading…</span></span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <div id="btnRptBoardCsv"></div>
+        <div id="btnRptBoardPdf"></div>
+    </div>
+</div>
+
 <div class="epms-card">
     <div id="reportsHubTabs"></div>
 </div>
@@ -215,6 +223,64 @@
             }
         }
     ], { selectedIndex: initialIndex });
+
+    function exportFilteredCentreBoardPack(format) {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { businessUnit: 'ALL', riskSeverity: 'ALL' };
+        $.when($.getJSON('/api/v1/dashboards/executive/summary'), $.getJSON('/api/v1/risks')).done(function (sRes, rRes) {
+            var summary = sRes[0] || {};
+            var allRisks = Array.isArray(rRes[0]) ? rRes[0] : [];
+            var units = (summary.departmentPerformance || []).filter(function (u) {
+                if (f.businessUnit && f.businessUnit !== 'ALL') {
+                    var t = String(f.businessUnit).toLowerCase();
+                    var n = String(u.department || '').toLowerCase();
+                    var id = String(u.unitId || u.unitCode || '').toLowerCase();
+                    if (id !== t && n.indexOf(t) === -1 && t.indexOf(n) === -1) return false;
+                }
+                if (f.riskSeverity && f.riskSeverity !== 'ALL') {
+                    var sc = Number(u.avgScore || 0);
+                    var b = sc < 78 ? 'CRITICAL' : sc < 84 ? 'HIGH' : sc < 90 ? 'MODERATE' : 'LOW';
+                    if (b !== f.riskSeverity) return false;
+                }
+                return true;
+            });
+            var risks = window.epms.applyGlobalFilterToArray ? window.epms.applyGlobalFilterToArray(allRisks, { unitField: 'ownerUnitName', dateField: 'reviewDateUtc', severityField: 'severityBand' }) : allRisks;
+            window.epms.exportBoardPack({
+                format: format,
+                title: 'EPMS Enterprise Board Pack Report',
+                subtitle: 'Executive summary, unit standings & strategic risk register',
+                filename: 'EPMS_Reports_Centre_Board_Pack',
+                badgeSub: 'BOARD PACK',
+                summaryCards: [
+                    { label: 'Overall Score', value: Number(summary.overallScore || 0).toFixed(2) + '%' },
+                    { label: 'Filtered Units', value: String(units.length) },
+                    { label: 'Filtered Risks', value: String(risks.length) }
+                ],
+                sections: [
+                    {
+                        heading: '1. Filtered Unit Scorecards',
+                        columns: ['Code', 'Unit', 'ScorePct', 'CompletenessPct'],
+                        rows: units.map(function (u) { return [u.unitCode, u.department, Number(u.avgScore || 0).toFixed(1) + '%', u.completenessPct + '%']; })
+                    },
+                    {
+                        heading: '2. Filtered Strategic Risks',
+                        columns: ['Code', 'Category', 'OwnerUnit', 'Exposure', 'Severity', 'Status'],
+                        rows: risks.map(function (r) { return [r.riskCode, r.category, r.ownerUnitName, r.exposureScore, r.severityBand || '', r.status]; })
+                    }
+                ]
+            });
+        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    function updateRptScopeText() {
+        if (window.epms.activeFilterLabel) {
+            $('#rptFilterScopeText').text(window.epms.activeFilterLabel());
+        }
+    }
+
+    $('#btnRptBoardCsv').dxButton({ text: 'Board Pack CSV', icon: 'exportxlsx', stylingMode: 'outlined', onClick: function () { exportFilteredCentreBoardPack('csv'); } });
+    $('#btnRptBoardPdf').dxButton({ text: 'Board Pack PDF', icon: 'exportpdf', type: 'success', onClick: function () { exportFilteredCentreBoardPack('pdf'); } });
+    if (window.epms.onGlobalFilterChange) window.epms.onGlobalFilterChange(updateRptScopeText);
+    updateRptScopeText();
 
     refreshExportStats();
 })();

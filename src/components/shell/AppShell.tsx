@@ -38,6 +38,7 @@ import type {
 } from '../../types/epms';
 import { LucideIcon } from '../ui/LucideIcon';
 import { ModalDialog, StatusText } from '../ui/WorkspacePrimitives';
+import { GlobalFilterBar } from './GlobalFilterBar';
 
 interface SearchResult {
   id: string;
@@ -282,11 +283,10 @@ export function AppShell({
     }));
   }
 
-  const localeLabel = locale === 'en' ? 'EN English' : locale === 'am' ? 'ET አማርኛ' : 'AR العربية';
+  const localeLabel = locale === 'am' ? 'ET አማርኛ' : 'EN English';
 
   return (
     <div
-      dir={locale === 'ar' ? 'rtl' : 'ltr'}
       className="min-h-screen flex bg-[#f8fafc] dark:bg-[#0b1117] text-slate-900 dark:text-slate-100 transition-colors"
     >
       {/* Mobile Sidebar Backdrop */}
@@ -611,7 +611,7 @@ export function AppShell({
 
             {langOpen && (
               <div className="absolute right-0 top-10 w-36 bg-white dark:bg-[#131b24] border border-[#eaeef2] dark:border-[#243240] rounded-xl shadow-lg z-50 p-1">
-                {(['en', 'am', 'ar'] as LocaleCode[]).map((code) => (
+                {(['en', 'am'] as LocaleCode[]).map((code) => (
                   <button
                     key={code}
                     type="button"
@@ -625,7 +625,7 @@ export function AppShell({
                         : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }`}
                   >
-                    {code === 'en' ? 'EN · English' : code === 'am' ? 'ET · አማርኛ' : 'AR · العربية'}
+                    {code === 'en' ? 'EN · English' : 'ET · አማርኛ'}
                   </button>
                 ))}
               </div>
@@ -835,6 +835,9 @@ export function AppShell({
             )}
           </div>
         </header>
+
+        {/* Advanced Global Scorecard Filtering Bar */}
+        <GlobalFilterBar />
 
         {/* Main Viewport */}
         <main className="flex-1 w-full max-w-[1600px] mx-auto px-4 sm:px-7 py-5">

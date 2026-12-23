@@ -250,6 +250,7 @@
             { location: 'after', widget: 'dxButton', options: { text: 'Print', icon: 'print', onClick: function () { window.print(); } } },
             { location: 'after', widget: 'dxButton', options: { _cmd: 'save', text: 'Save', icon: 'save', type: 'default', disabled: !editable, onClick: function () { saveActiveDetailsForm(); } } },
             { location: 'after', widget: 'dxButton', options: { _cmd: 'saveAs', text: 'Save As', icon: 'save', disabled: !state.canEdit, onClick: function () { openSaveAsModal(); } } },
+            { location: 'after', widget: 'dxButton', options: { text: 'Review', icon: 'comment', hint: 'Open inline review drawer for selected node', onClick: function () { openNodeReviewDrawer(state.selectedNode); } } },
             {
                 location: 'after',
                 widget: 'dxDropDownButton',
@@ -257,13 +258,21 @@
                     text: 'Export',
                     icon: 'exportselected',
                     items: [
+                        { id: 'board-pdf', text: 'Filtered Board Pack (PDF)', icon: 'exportpdf' },
+                        { id: 'board-csv', text: 'Filtered Board Pack (CSV)', icon: 'exportxlsx' },
                         { id: 'csv', text: 'Export Excel / CSV (.csv)', icon: 'exportxlsx' },
                         { id: 'pdf', text: 'Export PDF / Print View', icon: 'exportpdf' },
                         { id: 'json', text: 'Export Plan Blueprint (.json)', icon: 'doc' }
                     ],
                     displayExpr: 'text',
                     keyExpr: 'id',
-                    onItemClick: function (e) { exportPlan(e.itemData.id); }
+                    onItemClick: function (e) {
+                        if (e.itemData.id === 'board-pdf' || e.itemData.id === 'board-csv') {
+                            exportDesignerBoardPack(e.itemData.id === 'board-csv' ? 'csv' : 'pdf');
+                        } else {
+                            exportPlan(e.itemData.id);
+                        }
+                    }
                 }
             }
         ];
@@ -275,8 +284,115 @@
         }
     }
 
+    function getFilteredNodes() {
+        var list = state.nodes || [];
+        var gf = epms.getGlobalFilters ? epms.getGlobalFilters() : { businessUnit: 'ALL', dateFrom: '', dateTo: '', riskSeverity: 'ALL' };
+        var hasGlobal = (gf.businessUnit && gf.businessUnit !== 'ALL') || gf.dateFrom || gf.dateTo || (gf.riskSeverity && gf.riskSeverity !== 'ALL');
+        var badge = $('#statusGlobalFilterBadge');
+        if (badge.length) {
+            if (hasGlobal && epms.activeFilterLabel) {
+                badge.attr('class', 'badge green').text(epms.activeFilterLabel(gf));
+            } else {
+                badge.attr('class', 'badge blue').text('All Scopes');
+            }
+        }
+        if (!hasGlobal) return list;
+
+        var byId = {};
+        list.forEach(function (n) { byId[n.nodeId] = n; });
+        var keep = {};
+        list.forEach(function (n) {
+            if (n.nodeType === 'PLAN') { keep[n.nodeId] = true; return; }
+            var ok = true;
+            if (gf.businessUnit && gf.businessUnit !== 'ALL') {
+                var target = String(gf.businessUnit).toLowerCase();
+                var uId = String(n.ownerUnitId || (n.meta && n.meta.ownerUnitId) || '').toLowerCase();
+                var uNm = String(n.ownerUnitName || '').toLowerCase();
+                if (uId !== target && (!uNm || (uNm.indexOf(target) === -1 && target.indexOf(uNm) === -1))) ok = false;
+            }
+            if (ok && (gf.dateFrom || gf.dateTo)) {
+                var sD = n.startDate ? String(n.startDate).slice(0, 10) : '';
+                var eD = n.endDate ? String(n.endDate).slice(0, 10) : '';
+                if (gf.dateFrom && eD && eD < gf.dateFrom) ok = false;
+                if (gf.dateTo && sD && sD > gf.dateTo) ok = false;
+            }
+            if (ok && gf.riskSeverity && gf.riskSeverity !== 'ALL') {
+                var st = String(n.status || '').toUpperCase();
+                var band = (st === 'REJECTED' || st === 'OFF_TRACK' || st === 'CRITICAL') ? 'CRITICAL'
+                    : (st === 'AT_RISK' || st === 'RETURNED' || st === 'HIGH') ? 'HIGH'
+                    : (st === 'DRAFT' || st === 'PENDING' || st === 'IN_PROGRESS') ? 'MODERATE' : 'LOW';
+                if (band !== gf.riskSeverity) ok = false;
+            }
+            if (ok) {
+                var cur = n;
+                while (cur && !keep[cur.nodeId]) {
+                    keep[cur.nodeId] = true;
+                    cur = cur.parentId ? byId[cur.parentId] : null;
+                }
+            }
+        });
+        return list.filter(function (n) { return !!keep[n.nodeId]; });
+    }
+
+    function openNodeReviewDrawer(node) {
+        if (!node) { epms.toast('Select a plan element first.', 'warning'); return; }
+        epms.openReviewDrawer({
+            kicker: 'Plan Designer · ' + node.nodeType,
+            title: (node.code ? node.code + ' — ' : '') + (node.name || 'Element'),
+            subtitle: 'Timeline: ' + (node.startDate ? String(node.startDate).slice(0, 10) : '—') + ' → ' + (node.endDate ? String(node.endDate).slice(0, 10) : '—'),
+            badgeHtml: epms.statusBadge(node.status || state.activeStatus || 'DRAFT'),
+            fields: [
+                { label: 'Code', value: node.code },
+                { label: 'Type', value: node.nodeType },
+                { label: 'Weight %', value: node.weightPct != null ? Number(node.weightPct).toFixed(1) + '%' : '—' },
+                { label: 'Owner Unit', value: node.ownerUnitName || 'Enterprise' },
+                { label: 'Start Date', value: node.startDate ? String(node.startDate).slice(0, 10) : '—' },
+                { label: 'End Date', value: node.endDate ? String(node.endDate).slice(0, 10) : '—' }
+            ],
+            varianceSummary: node.description || 'Review hierarchy weight balance, timeline boundaries, and approval status.',
+            actions: node.entityId && node.nodeType === 'OBJECTIVE' ? [
+                { text: 'Open Objective', icon: 'find', type: 'default', onClick: function () { location.href = '/Planning/ObjectiveDetail?id=' + node.entityId; } }
+            ] : node.entityId && node.nodeType === 'KPI' ? [
+                { text: 'Open KPI', icon: 'find', type: 'default', onClick: function () { location.href = '/Planning/KpiDetail?id=' + node.entityId; } }
+            ] : []
+        });
+    }
+
+    function exportDesignerBoardPack(format) {
+        var rows = getFilteredNodes().map(function (n) {
+            return {
+                Code: n.code || '',
+                Name: n.name || '',
+                Type: n.nodeType || '',
+                OwnerUnit: n.ownerUnitName || 'Enterprise',
+                WeightPct: n.weightPct != null ? Number(n.weightPct) : '',
+                StartDate: n.startDate ? String(n.startDate).slice(0, 10) : '',
+                EndDate: n.endDate ? String(n.endDate).slice(0, 10) : '',
+                Status: n.status || ''
+            };
+        });
+        epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Strategic Plan Designer Board Pack',
+            subtitle: 'Plan status: ' + state.activeStatus + ' | Filtered hierarchy elements: ' + rows.length,
+            filename: 'EPMS_Plan_Designer_Board_Pack',
+            badgeSub: 'PLAN PACK',
+            summaryCards: [
+                { label: 'Filtered Nodes', value: String(rows.length) },
+                { label: 'Plan Status', value: state.activeStatus },
+                { label: 'Weights Valid', value: state.weightValidation && state.weightValidation.valid ? 'YES' : 'CHECK' }
+            ],
+            sections: [{
+                heading: '1. Strategic Plan Hierarchy Elements',
+                columns: ['Code', 'Name', 'Type', 'OwnerUnit', 'WeightPct', 'StartDate', 'EndDate', 'Status'],
+                rows: rows
+            }],
+            csvRows: rows
+        });
+    }
+
     function renderTreeList() {
-        var ds = state.nodes.map(function (n) { return Object.assign({}, n); });
+        var ds = getFilteredNodes().map(function (n) { return Object.assign({}, n); });
         if (!treeInstance) {
             treeInstance = $('#planTreeList').dxTreeList({
                 dataSource: ds,
@@ -883,10 +999,13 @@
         });
 
         // Native DevExtreme dxGantt when devexpress-gantt module is loaded; synced HTML5 timeline fallback otherwise
+        var allowedIds = {};
+        getFilteredNodes().forEach(function (n) { allowedIds[n.nodeId] = true; });
+        var filteredTasks = (state.ganttTasks || []).filter(function (t) { return !!allowedIds[t.id]; });
         if (typeof $.fn.dxGantt === 'function') {
             var scaleMap = { year: 'years', quarter: 'quarters', month: 'months', day: 'days' };
             ganttInstance = $('<div>').appendTo(host).dxGantt({
-                tasks: { dataSource: state.ganttTasks },
+                tasks: { dataSource: filteredTasks },
                 scaleType: scaleMap[state.ganttScale] || 'quarters',
                 height: 360,
                 taskListWidth: 420,
@@ -1483,6 +1602,13 @@
             executeUndoRedo(true);
         }
     });
+
+    if (epms.onGlobalFilterChange) {
+        epms.onGlobalFilterChange(function () {
+            renderTreeList();
+            if (state.ganttVisible) renderGantt();
+        });
+    }
 
     $(function () {
         loadLookups().always(function () {

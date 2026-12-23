@@ -13,6 +13,14 @@
     <div class="kpi-card blue"><div class="label">Latest Seq #</div><div class="value epms-tabular" id="kAudSeq">—</div></div>
 </div>
 
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="trailScopeText">Loading…</span></span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <div id="btnTrailCsv"></div>
+        <div id="btnTrailPdf"></div>
+    </div>
+</div>
+
 <div class="epms-card">
     <div class="epms-card-header">
         <h3>Audit Ledger Entries</h3>
@@ -41,6 +49,22 @@
             { dataField: 'entrySha256', caption: 'Entry SHA-256', width: 210 },
             { dataField: 'createdAtUtc', caption: 'Timestamp', dataType: 'datetime', width: 165 }
         ],
+        onRowClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openReviewDrawer({
+                kicker: 'Hash-Chained Audit Event #' + (r.eventSeq || ''),
+                title: (r.entityType || 'Entity') + ' · ' + (r.eventType || ''),
+                badgeHtml: window.epms.statusBadge(r.eventType),
+                fields: [
+                    { label: 'Entity ID', value: r.entityId },
+                    { label: 'Actor', value: r.actorUserId || '—' },
+                    { label: 'Score Delta', value: r.scoreDelta },
+                    { label: 'Timestamp', value: r.createdAtUtc ? new Date(r.createdAtUtc).toLocaleString() : '—' }
+                ],
+                varianceSummary: 'Entry SHA-256: ' + (r.entrySha256 || '—') + ' | Prev: ' + (r.prevEntrySha256 || 'GENESIS')
+            });
+        },
         onRowDblClick: function (e) {
             if (!e.data) return;
             var r = e.data;
@@ -56,6 +80,36 @@
             ], 760);
         }
     });
+
+    function applyTrailGlobalFilter() {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { dateFrom: '', dateTo: '' };
+        if (window.epms.activeFilterLabel) $('#trailScopeText').text(window.epms.activeFilterLabel(f));
+        var c = [];
+        if (f.dateFrom) c.push(['createdAtUtc', '>=', f.dateFrom]);
+        if (f.dateTo) c.push(['createdAtUtc', '<=', f.dateTo]);
+        if (!c.length) grid.clearFilter();
+        else if (c.length === 1) grid.filter(c[0]);
+        else grid.filter([c[0], 'and', c[1]]);
+    }
+    function exportTrailPack(format) {
+        var rows = grid.getVisibleRows().filter(function (r) { return r.rowType === 'data'; }).map(function (r) {
+            var d = r.data;
+            return { Seq: d.eventSeq, Entity: d.entityType, Event: d.eventType, Actor: d.actorUserId, ScoreDelta: d.scoreDelta, Timestamp: d.createdAtUtc ? String(d.createdAtUtc).slice(0, 19) : '' };
+        });
+        window.epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Score Audit Trail Compliance Pack',
+            filename: 'EPMS_Audit_Trail_Pack',
+            badgeSub: 'AUDIT PACK',
+            summaryCards: [{ label: 'Visible Events', value: String(rows.length) }, { label: 'Chain Status', value: $('#kAudChain').text() }],
+            sections: [{ heading: '1. Filtered Audit Ledger Events', columns: ['Seq', 'Entity', 'Event', 'Actor', 'ScoreDelta', 'Timestamp'], rows: rows }],
+            csvRows: rows
+        });
+    }
+    $('#btnTrailCsv').dxButton({ text: 'Export CSV', icon: 'exportxlsx', stylingMode: 'outlined', onClick: function () { exportTrailPack('csv'); } });
+    $('#btnTrailPdf').dxButton({ text: 'Export PDF', icon: 'exportpdf', type: 'success', onClick: function () { exportTrailPack('pdf'); } });
+    if (window.epms.onGlobalFilterChange) window.epms.onGlobalFilterChange(applyTrailGlobalFilter);
+    applyTrailGlobalFilter();
 
     $('#btnChain').dxButton({
         text: 'Verify Hash Chain Integrity', icon: 'shield', type: 'success',

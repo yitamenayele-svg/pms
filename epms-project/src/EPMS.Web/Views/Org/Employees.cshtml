@@ -86,7 +86,7 @@
                 { name: 'gradeCode', label: 'Grade Code', maxLength: 20 },
                 { name: 'employmentStatus', label: 'Status', type: 'select', items: ['ACTIVE', 'ON_LEAVE', 'INACTIVE'].map(function (s) { return { id: s, text: s }; }) },
                 { name: 'preferredCalendar', label: 'Calendar', type: 'select', items: [{ id: 'GC', text: 'Gregorian (GC)' }, { id: 'ET', text: 'Ethiopian (ET)' }] },
-                { name: 'preferredLanguage', label: 'Language', type: 'select', items: [{ id: 'en', text: 'English' }, { id: 'am', text: 'Amharic' }, { id: 'ar', text: 'Arabic' }] }
+                { name: 'preferredLanguage', label: 'Language', type: 'select', items: [{ id: 'en', text: 'English' }, { id: 'am', text: 'Amharic' }] }
             ],
             onSaved: loadLookupsAndStats
         });

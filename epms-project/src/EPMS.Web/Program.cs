@@ -89,9 +89,9 @@ builder.Services.AddRateLimiter(options =>
     options.AddFixedWindowLimiter("api", o => { o.PermitLimit = 300; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 20; });
 });
 
-// v2.0 Phase 2: localization (en-US default, am-ET, ar-EG; UI language cookie set by /Account/SetLanguage).
+// v2.0 Phase 2: localization (en-US default, am-ET; UI language cookie set by /Account/SetLanguage).
 builder.Services.AddLocalization();
-var supportedCultures = new[] { "en-US", "am-ET", "ar-EG" }
+var supportedCultures = new[] { "en-US", "am-ET" }
     .Select(c => new CultureInfo(c)).ToList();
 var localizationOptions = new RequestLocalizationOptions()
     .SetDefaultCulture("en-US")
@@ -244,7 +244,7 @@ app.Use(async (context, next) =>
 });
 
 app.MapControllerRoute(name: "areas", pattern: "{area:exists}/{controller=Home}/{action=Index}/{id?}");
-app.MapControllerRoute(name: "default", pattern: "{controller=Dashboard}/{action=Mine}/{id?}");
+app.MapControllerRoute(name: "default", pattern: "{controller=Planning}/{action=Strategy}/{id?}");
 app.MapHub<EpmsHub>("/hubs/epms");
 
 // v2.0 Phase 3: readiness/liveness probes.

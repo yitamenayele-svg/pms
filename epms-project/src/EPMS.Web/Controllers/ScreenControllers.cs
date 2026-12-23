@@ -20,6 +20,8 @@ public sealed class OrgController : Controller
 [Authorize]
 public sealed class PlanningController : Controller
 {
+    public IActionResult Index() => RedirectToAction(nameof(Strategy));
+    public IActionResult Strategy() => View();         // Unified Strategy Planning & KPI Cascading workspace (default route)
     public IActionResult Designer() => View();         // SCR-15A Strategic Plan Designer
     public IActionResult Cycles() => View();           // SCR-15
     public IActionResult Perspectives() => View();     // SCR-16
@@ -34,6 +36,7 @@ public sealed class PlanningController : Controller
 public sealed class CascadingController : Controller
 {
     public IActionResult Workbench() => View();        // SCR-21 7-level dxTreeList
+    public IActionResult Drafts() => View();           // Dedicated Saved Drafts & Submission Queue
     public IActionResult Completeness() => View();     // SCR-22/23 Unified Completeness & Reconciliation Gate
     public IActionResult Reconciliation() => Redirect("/Cascading/Completeness?tab=reconciliation");
 }

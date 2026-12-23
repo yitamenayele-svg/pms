@@ -13,18 +13,32 @@ import { PlanDesignerView } from './views/PlanDesignerView';
 import { ExecutionScoringView } from './views/ExecutionScoringView';
 import { RolesPermissionsView } from './views/RolesPermissionsView';
 import { TalentGovernanceAdminView } from './views/TalentGovernanceAdminView';
+import { SavedDraftsView } from './views/SavedDraftsView';
+import { GlobalFilterProvider } from './context/GlobalFilterContext';
+import type { CanonicalPerspectiveCode } from './utils/perspectiveValidation';
+
+interface DrillContext {
+  perspective?: CanonicalPerspectiveCode;
+  unitName?: string;
+}
 
 function resolveView(
   activeViewId: string,
   onNavigate: (id: string) => void,
   role: UserRole,
-  onPushNotifications: (items: EpmsNotification[]) => void
+  onPushNotifications: (items: EpmsNotification[]) => void,
+  drillContext: DrillContext | null,
+  onDrillToPerspective: (perspective: CanonicalPerspectiveCode) => void,
+  onDrillToUnit: (unitName: string) => void,
+  onBackToExecutive: () => void
 ) {
   if (activeViewId === 'dashboard-executive') {
     return (
       <ExecutiveDashboard
         onNavigate={onNavigate}
         onPushNotifications={onPushNotifications}
+        onDrillToPerspective={onDrillToPerspective}
+        onDrillToUnit={onDrillToUnit}
       />
     );
   }
@@ -37,12 +51,29 @@ function resolveView(
   if (activeViewId === 'admin-roles') {
     return <RolesPermissionsView />;
   }
+  if (activeViewId === 'cascading-drafts') {
+    return (
+      <SavedDraftsView
+        role={role}
+        onPushNotifications={onPushNotifications}
+      />
+    );
+  }
   if (
     activeViewId.startsWith('planning-') ||
     activeViewId.startsWith('cascading-') ||
     activeViewId === 'growth-strategy-map'
   ) {
-    return <StrategyPlanningView viewId={activeViewId} role={role} />;
+    return (
+      <StrategyPlanningView
+        viewId={activeViewId}
+        role={role}
+        initialPerspective={drillContext?.perspective}
+        initialUnitName={drillContext?.unitName}
+        onBackToExecutive={drillContext ? onBackToExecutive : undefined}
+        onNavigate={onNavigate}
+      />
+    );
   }
   if (
     activeViewId.startsWith('execution-') ||
@@ -60,6 +91,7 @@ export default function App() {
   const [activeViewId, setActiveViewId] = useState<string>('dashboard-executive');
   const [role, setRole] = useState<UserRole>('DirectorGeneral');
   const [locale, setLocale] = useState<LocaleCode>('en');
+  const [drillContext, setDrillContext] = useState<DrillContext | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem('epms.theme') === 'dark';
@@ -99,21 +131,54 @@ export default function App() {
     });
   }
 
+  function handleSelectView(id: string) {
+    if (id !== 'planning-perspectives') {
+      setDrillContext(null);
+    }
+    setActiveViewId(id);
+  }
+
+  function handleDrillToPerspective(perspective: CanonicalPerspectiveCode) {
+    setDrillContext({ perspective });
+    setActiveViewId('planning-perspectives');
+  }
+
+  function handleDrillToUnit(unitName: string) {
+    setDrillContext({ perspective: 'FINANCIAL', unitName });
+    setActiveViewId('planning-perspectives');
+  }
+
+  function handleBackToExecutive() {
+    setDrillContext(null);
+    setActiveViewId('dashboard-executive');
+  }
+
   return (
-    <AppShell
-      activeViewId={activeViewId}
-      onSelectView={setActiveViewId}
-      role={role}
-      onChangeRole={setRole}
-      locale={locale}
-      onChangeLocale={setLocale}
-      darkMode={darkMode}
-      onToggleDarkMode={() => setDarkMode((d) => !d)}
-      notifications={notifications}
-      onMarkNotificationRead={handleMarkRead}
-      onMarkAllRead={handleMarkAllRead}
-    >
-      {resolveView(activeViewId, setActiveViewId, role, handlePushNotifications)}
-    </AppShell>
+    <GlobalFilterProvider>
+      <AppShell
+        activeViewId={activeViewId}
+        onSelectView={handleSelectView}
+        role={role}
+        onChangeRole={setRole}
+        locale={locale}
+        onChangeLocale={setLocale}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
+        notifications={notifications}
+        onMarkNotificationRead={handleMarkRead}
+        onMarkAllRead={handleMarkAllRead}
+      >
+        {resolveView(
+          activeViewId,
+          handleSelectView,
+          role,
+          handlePushNotifications,
+          drillContext,
+          handleDrillToPerspective,
+          handleDrillToUnit,
+          handleBackToExecutive
+        )}
+      </AppShell>
+    </GlobalFilterProvider>
   );
 }

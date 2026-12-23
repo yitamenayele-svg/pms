@@ -584,11 +584,26 @@ public sealed class ApiOrgPlanningController : ControllerBase
         var o = await _db.StrategicObjectives.FirstOrDefaultAsync(x => x.ObjectiveId == objectiveId);
         if (o is null) return NotFound();
         string act = (req.Action ?? "").ToUpperInvariant();
-        if (act is not ("SUBMIT" or "APPROVE" or "RETURN" or "REJECT"))
-            return BadRequest(new { error = $"Unknown objective transition '{req.Action}'." });
+        var allowed = act switch
+        {
+            "SUBMIT" => new[] { "DRAFT", "RETURNED" },
+            "REVIEW" => new[] { "SUBMITTED" },
+            "APPROVE" => new[] { "SUBMITTED", "UNDER_REVIEW" },
+            "RETURN" => new[] { "SUBMITTED", "UNDER_REVIEW" },
+            "REJECT" => new[] { "SUBMITTED", "UNDER_REVIEW" },
+            _ => Array.Empty<string>()
+        };
+        if (allowed.Length == 0)
+            return BadRequest(new { error = $"Unknown objective transition '{req.Action}'. Use SUBMIT, REVIEW, APPROVE, RETURN or REJECT." });
+        if (!allowed.Contains(o.ApprovalStatus))
+            return Conflict(new { error = "ERR_INVALID_TRANSITION", details = $"Cannot {act} an objective in status {o.ApprovalStatus}. Drafts must be submitted before review or approval." });
+        if (act == "SUBMIT" && (string.IsNullOrWhiteSpace(o.ObjectiveCode) || string.IsNullOrWhiteSpace(o.TitleEn) || o.PerspectiveId == Guid.Empty || o.WeightPct <= 0))
+            return BadRequest(new { error = "ERR_SUBMIT_VALIDATION", details = "Objective Code, Title, BSC Perspective, and Weight % (> 0) are required to submit." });
+        string prev = o.ApprovalStatus;
         o.ApprovalStatus = act switch
         {
             "SUBMIT" => "SUBMITTED",
+            "REVIEW" => "UNDER_REVIEW",
             "APPROVE" => "APPROVED",
             "RETURN" => "RETURNED",
             "REJECT" => "REJECTED",
@@ -596,7 +611,7 @@ public sealed class ApiOrgPlanningController : ControllerBase
         };
         if (act == "APPROVE") { o.ApprovedBy = _user.UserId; o.ApprovedAtUtc = DateTimeOffset.UtcNow; }
         await _db.SaveChangesAsync();
-        await _audit.AppendAsync("StrategicObjective", o.ObjectiveId, $"OBJECTIVE_{act}", _user.UserId, null, o.ApprovalStatus, null);
+        await _audit.AppendAsync("StrategicObjective", o.ObjectiveId, $"OBJECTIVE_{act}", _user.UserId, prev, o.ApprovalStatus, null);
         return Ok(o);
     }
 
@@ -682,6 +697,7 @@ public sealed class ApiOrgPlanningController : ControllerBase
         public decimal CapPct { get; set; } = 120; public decimal? ToleranceInner { get; set; } public decimal? ToleranceOuter { get; set; }
         public decimal? ZeroTargetPenaltyScale { get; set; } public string EvidenceRequired { get; set; } = "OPTIONAL"; public string? MinVerificationLevel { get; set; }
         public string? Category { get; set; } public bool IsLeadingIndicator { get; set; } public Guid? OwnerUnitId { get; set; } public Guid? OwnerEmployeeId { get; set; }
+        public bool SaveAsDraft { get; set; }
     }
 
     [HttpPost("kpis")]
@@ -723,12 +739,15 @@ public sealed class ApiOrgPlanningController : ControllerBase
             });
         }
 
-        var errors = EPMS.Application.Scoring.KpiValidator.Validate(new EPMS.Application.Scoring.KpiValidator.KpiConfig(
-            req.KpiType, req.AnnualTargetValue, req.BaselineValue, req.IsBaselineRelative, req.WeightPct, req.FloorPct, req.CapPct,
-            req.ToleranceInner, req.ToleranceOuter, req.ZeroTargetPenaltyScale, null, true, !string.IsNullOrWhiteSpace(req.AccumulationMethod),
-            req.EvidenceRequired == "MANDATORY", !string.IsNullOrWhiteSpace(req.MinVerificationLevel),
-            req.MeasurementFrequency, req.TargetStartDateUtc, req.TargetCompletionDateUtc, req.MeasurementStartDateUtc, req.MeasurementEndDateUtc));
-        if (errors.Count > 0) return BadRequest(new { error = "ERR_KPI_CONFIG_INVALID", details = errors });
+        if (!req.SaveAsDraft)
+        {
+            var errors = EPMS.Application.Scoring.KpiValidator.Validate(new EPMS.Application.Scoring.KpiValidator.KpiConfig(
+                req.KpiType, req.AnnualTargetValue, req.BaselineValue, req.IsBaselineRelative, req.WeightPct, req.FloorPct, req.CapPct,
+                req.ToleranceInner, req.ToleranceOuter, req.ZeroTargetPenaltyScale, null, true, !string.IsNullOrWhiteSpace(req.AccumulationMethod),
+                req.EvidenceRequired == "MANDATORY", !string.IsNullOrWhiteSpace(req.MinVerificationLevel),
+                req.MeasurementFrequency, req.TargetStartDateUtc, req.TargetCompletionDateUtc, req.MeasurementStartDateUtc, req.MeasurementEndDateUtc));
+            if (errors.Count > 0) return BadRequest(new { error = "ERR_KPI_CONFIG_INVALID", details = errors });
+        }
 
         var kpi = new KPI
         {
@@ -737,15 +756,53 @@ public sealed class ApiOrgPlanningController : ControllerBase
             BaselineValue = req.BaselineValue, AnnualTargetValue = req.AnnualTargetValue, IsBaselineRelative = req.IsBaselineRelative,
             WeightPct = req.WeightPct, FloorPct = req.FloorPct, CapPct = req.CapPct, ToleranceInner = req.ToleranceInner,
             ToleranceOuter = req.ToleranceOuter, ZeroTargetPenaltyScale = req.ZeroTargetPenaltyScale,
-            EvidenceRequired = req.EvidenceRequired, MinVerificationLevel = req.MinVerificationLevel ?? string.Empty, Status = "ACTIVE", CreatedAtUtc = DateTimeOffset.UtcNow,
+            EvidenceRequired = req.EvidenceRequired, MinVerificationLevel = req.MinVerificationLevel ?? string.Empty, Status = req.SaveAsDraft ? "DRAFT" : "ACTIVE", CreatedAtUtc = DateTimeOffset.UtcNow,
             MeasurementFrequency = req.MeasurementFrequency, TargetStartDateUtc = req.TargetStartDateUtc, TargetCompletionDateUtc = req.TargetCompletionDateUtc,
             MeasurementStartDateUtc = req.MeasurementStartDateUtc, MeasurementEndDateUtc = req.MeasurementEndDateUtc,
             Category = CanonicalCategoryForPerspective(persp?.PerspectiveCode ?? req.Category), IsLeadingIndicator = req.IsLeadingIndicator, OwnerUnitId = req.OwnerUnitId, OwnerEmployeeId = req.OwnerEmployeeId
         };
         _db.KPIs.Add(kpi);
         await _db.SaveChangesAsync();
-        await _audit.AppendAsync("KPI", kpi.KpiId, "CREATED", _user.UserId, null, kpi.KpiCode, null);
+        await _audit.AppendAsync("KPI", kpi.KpiId, req.SaveAsDraft ? "DRAFT_SAVED" : "CREATED", _user.UserId, null, kpi.KpiCode, null);
         return Created($"/api/v1/kpis/{kpi.KpiId}", kpi);
+    }
+
+    [HttpPost("kpis/{kpiId:guid}/transition")]
+    [Authorize(Policy = EpmsPolicies.PlanningConfigure)]
+    public async Task<IActionResult> TransitionKpi(Guid kpiId, CycleTransitionRequest req)
+    {
+        var k = await _db.KPIs.FirstOrDefaultAsync(x => x.KpiId == kpiId);
+        if (k is null) return NotFound();
+        string act = (req.Action ?? "").ToUpperInvariant();
+        var allowed = act switch
+        {
+            "SUBMIT" => new[] { "DRAFT", "RETURNED" },
+            "REVIEW" => new[] { "SUBMITTED" },
+            "APPROVE" => new[] { "SUBMITTED", "UNDER_REVIEW" },
+            "RETURN" => new[] { "SUBMITTED", "UNDER_REVIEW" },
+            "REJECT" => new[] { "SUBMITTED", "UNDER_REVIEW" },
+            _ => Array.Empty<string>()
+        };
+        if (allowed.Length == 0)
+            return BadRequest(new { error = $"Unknown KPI transition '{req.Action}'. Use SUBMIT, REVIEW, APPROVE, RETURN or REJECT." });
+        if (!allowed.Contains(k.Status))
+            return Conflict(new { error = "ERR_INVALID_TRANSITION", details = $"Cannot {act} a KPI in status {k.Status}. Drafts must be submitted first." });
+        if (act == "SUBMIT" && (string.IsNullOrWhiteSpace(k.KpiCode) || string.IsNullOrWhiteSpace(k.NameEn) || k.PerspectiveId is null || k.WeightPct <= 0 || k.AnnualTargetValue is null))
+            return BadRequest(new { error = "ERR_SUBMIT_VALIDATION", details = "KPI Code, Name, BSC Perspective, Weight % (> 0), and Annual Target are required to submit." });
+        string prev = k.Status;
+        k.Status = act switch
+        {
+            "SUBMIT" => "SUBMITTED",
+            "REVIEW" => "UNDER_REVIEW",
+            "APPROVE" => "APPROVED",
+            "RETURN" => "RETURNED",
+            "REJECT" => "REJECTED",
+            _ => k.Status
+        };
+        k.ModifiedAtUtc = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync();
+        await _audit.AppendAsync("KPI", k.KpiId, $"KPI_{act}", _user.UserId, prev, k.Status, null);
+        return Ok(k);
     }
 
     [HttpPut("kpis/{kpiId:guid}")]

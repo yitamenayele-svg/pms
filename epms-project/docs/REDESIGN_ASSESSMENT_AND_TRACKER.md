@@ -4,7 +4,7 @@
 - **Backend**: ASP.NET Core 11 MVC (`EPMS.Web`), Clean/Layered Solution (`EPMS.Domain`, `EPMS.Application`, `EPMS.Infrastructure`, `EPMS.Web`, `EPMS.Tests`).
 - **ORM / Database**: Entity Framework Core (`EpmsDbContext`) with SQL Server, immutable SHA-256 hash-chained `ScoreAuditTrail`, `ScorecardSnapshot` + `SnapshotKpiLine`, Quartz background jobs (`JOB-01..09`), and SignalR hub (`/hubs/epms`).
 - **UI Stack**: Razor MVC Views (`.cshtml`) + DevExpress 26.1.6 (`DevExtreme.AspNet.Core`, `DevExtreme.AspNet.Data`, `DevExpress.AspNetCore.Reporting`) with vendored client assets (`dx.common.css`, `dx.light.css`, `dx.dark.css`, `jquery.min.js`, `dx.all.js`).
-- **Multi-Language & RTL**: `en-US`, `am-ET` (Ethiopic), `ar-EG` (RTL) via `UiStrings`.
+- **Multi-Language**: `en-US`, `am-ET` (Ethiopic) via `UiStrings`.
 
 ## 2. Critical Defects & Gaps Identified in Source Audit
 1. **CSS Token & Class Mismatches**:

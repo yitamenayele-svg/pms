@@ -7,6 +7,14 @@
 
 <partial name="_PageHeader" />
 
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="expFilterScopeText">Loading…</span></span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <div id="btnExpCsv"></div>
+        <div id="btnExpPdf"></div>
+    </div>
+</div>
+
 <div class="epms-card"><div id="explorerTabs"></div></div>
 
 @section Scripts {
@@ -47,8 +55,23 @@
                     { dataField: 'completenessPct', caption: 'Complete %', width: 115, alignment: 'right', dataType: 'number', format: '#,##0.0' },
                     { dataField: 'finalizedBy', caption: 'Finalized By', width: 150 },
                     { dataField: 'finalizedAtUtc', caption: 'Finalized At', dataType: 'datetime', width: 165, sortOrder: 'desc' }
-                ]
+                ],
+                onRowClick: function (ev) {
+                    if (!ev.data) return;
+                    window.epms.openReviewDrawer({
+                        kicker: 'Analytics Snapshot Review',
+                        title: (ev.data.subjectType || 'UNIT') + ' · v' + (ev.data.snapshotVersion || 1),
+                        score: ev.data.finalScore,
+                        fields: [
+                            { label: 'Rating', value: (ev.data.finalRating || '—') + ' / 5' },
+                            { label: 'Completeness', value: (ev.data.completenessPct || 0) + '%' },
+                            { label: 'Finalized By', value: ev.data.finalizedBy || '—' },
+                            { label: 'Finalized At', value: ev.data.finalizedAtUtc ? String(ev.data.finalizedAtUtc).slice(0, 10) : '—' }
+                        ]
+                    });
+                }
             });
+            applyExplorerGlobalFilter();
         } },
         { title: 'Filter Builder Explorer', icon: 'filter', render: function (el) {
             var tb = $('<div class="epms-toolbar">').appendTo(el);
@@ -152,6 +175,42 @@
             showBorders: true, showRowLines: true, rowAlternationEnabled: true, height: 520
         });
     }
+
+    function applyExplorerGlobalFilter() {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { dateFrom: '', dateTo: '' };
+        if (window.epms.activeFilterLabel) $('#expFilterScopeText').text(window.epms.activeFilterLabel(f));
+        var inst = $('#grid').data('dxDataGrid');
+        if (inst) {
+            var c = [];
+            if (f.dateFrom) c.push(['finalizedAtUtc', '>=', f.dateFrom]);
+            if (f.dateTo) c.push(['finalizedAtUtc', '<=', f.dateTo]);
+            if (!c.length) inst.clearFilter();
+            else if (c.length === 1) inst.filter(c[0]);
+            else inst.filter([c[0], 'and', c[1]]);
+        }
+    }
+
+    function exportExplorerPack(format) {
+        var inst = $('#grid').data('dxDataGrid');
+        var rows = inst ? inst.getVisibleRows().filter(function (r) { return r.rowType === 'data'; }).map(function (r) {
+            var d = r.data;
+            return { Subject: d.subjectType, Ver: d.snapshotVersion, FinalScore: d.finalScore, Rating: d.finalRating, CompletenessPct: d.completenessPct, FinalizedAt: d.finalizedAtUtc ? String(d.finalizedAtUtc).slice(0, 10) : '' };
+        }) : [];
+        window.epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Analytics Explorer Board Pack',
+            filename: 'EPMS_Analytics_Explorer_Pack',
+            badgeSub: 'ANALYTICS',
+            summaryCards: [{ label: 'Visible Snapshots', value: String(rows.length) }],
+            sections: [{ heading: '1. Filtered Scorecard Snapshots', columns: ['Subject', 'Ver', 'FinalScore', 'Rating', 'CompletenessPct', 'FinalizedAt'], rows: rows }],
+            csvRows: rows
+        });
+    }
+
+    $('#btnExpCsv').dxButton({ text: 'Export CSV', icon: 'exportxlsx', stylingMode: 'outlined', onClick: function () { exportExplorerPack('csv'); } });
+    $('#btnExpPdf').dxButton({ text: 'Export PDF', icon: 'exportpdf', type: 'success', onClick: function () { exportExplorerPack('pdf'); } });
+    if (window.epms.onGlobalFilterChange) window.epms.onGlobalFilterChange(applyExplorerGlobalFilter);
+    applyExplorerGlobalFilter();
 })();
 </script>
 }

@@ -36,7 +36,7 @@ export interface CascadedGoalNode {
   linkedCompanyMeasure: string;
   supportRationale: string;
   parentIds: string[];
-  approvalStatus: 'APPROVED' | 'SUBMITTED' | 'DRAFT';
+  approvalStatus: 'DRAFT' | 'SUBMITTED' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'RETURNED';
 }
 
 export const HIERARCHY_TIERS: HierarchyTierMeta[] = [

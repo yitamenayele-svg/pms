@@ -4,12 +4,18 @@ import {
   ArrowRight,
   Check,
   Edit3,
+  Eye,
+  FileEdit,
   GitBranch,
   Plus,
   RotateCcw,
   Search,
+  Send,
   Trash2,
+  XCircle,
 } from 'lucide-react';
+import { USER_PROFILE } from '../../data/epmsData';
+import { upsertDraft } from '../../utils/draftStore';
 import {
   BSC_PERSPECTIVES,
   HIERARCHY_TIERS,
@@ -267,9 +273,70 @@ export function GoalAlignmentCascadeBoard({ onNotify }: GoalAlignmentCascadeBoar
     }
   }
 
+  function saveGoalAsDraft() {
+    const code = form.code.trim() || `GOAL-DRF-${nodes.length + 1}`;
+    const title = form.title.trim() || 'Untitled Cascaded Goal Draft';
+    const refId = goalModal?.mode === 'edit' && goalModal.item ? goalModal.item.id : `goal-drf-${Date.now()}`;
+    const draftNode: CascadedGoalNode = {
+      id: refId,
+      code,
+      tier: form.tier,
+      perspective: form.perspective,
+      title,
+      targetExample: form.targetExample.trim(),
+      actualExample: form.actualExample.trim() || 'Pending',
+      scorePct: Number(form.scorePct) || 0,
+      weightPct: Number(form.weightPct) || 0,
+      ownerUnit: form.ownerUnit.trim(),
+      ownerPerson: form.ownerPerson.trim(),
+      linkedCompanyMeasure: form.linkedCompanyMeasure.trim(),
+      supportRationale: form.supportRationale.trim(),
+      parentIds: form.parentIds,
+      approvalStatus: 'DRAFT',
+    };
+    setNodes((prev) =>
+      prev.some((n) => n.id === refId) ? prev.map((n) => (n.id === refId ? draftNode : n)) : [...prev, draftNode]
+    );
+    setSelectedId(draftNode.id);
+    upsertDraft({
+      id: `drf-${refId}`,
+      code,
+      title,
+      kind: 'GOAL_NODE',
+      status: 'DRAFT',
+      perspective: normalizePerspective(form.perspective) ?? '',
+      parentPlan: 'FY2025-26-BSC',
+      objectiveCode: code,
+      childUnit: form.ownerUnit.trim(),
+      ownerUnit: form.ownerUnit.trim() || USER_PROFILE.unit,
+      createdBy: USER_PROFILE.fullName,
+      createdByRole: 'DirectorGeneral',
+      weightPct: Number(form.weightPct) > 0 ? Number(form.weightPct) : null,
+      targetValue: null,
+      targetLabel: form.targetExample.trim(),
+      notes: form.supportRationale.trim() || 'Saved as draft on 6-Tier Goal Alignment board.',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      sourceRefId: refId,
+    });
+    setGoalModal(null);
+    pushToast(`Saved goal "${code}" as Draft. Submit when all required fields are complete.`);
+  }
+
   function submitGoalForm(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.code.trim() || !form.title.trim()) return;
+    if (!form.code.trim() || !form.title.trim()) {
+      pushToast('Goal Code and Objective Statement are required before submission. Use "Save as Draft" to save partial progress.', 'error');
+      return;
+    }
+    if (!form.targetExample.trim()) {
+      pushToast('Target is required before submitting. Save as Draft if target is pending.', 'error');
+      return;
+    }
+    if (Number(form.weightPct) <= 0 || Number(form.weightPct) > 100) {
+      pushToast('Weight % must be between 1 and 100 to submit.', 'error');
+      return;
+    }
     const selectedParent = form.parentIds[0] ? nodeMap.get(form.parentIds[0]) : undefined;
     const pv = validateCascadePerspectiveMatch(
       selectedParent?.perspective,
@@ -288,9 +355,10 @@ export function GoalAlignmentCascadeBoard({ onNotify }: GoalAlignmentCascadeBoar
       return;
     }
     if (goalModal?.mode === 'edit' && goalModal.item) {
+      const updatedId = goalModal.item.id;
       setNodes((prev) =>
         prev.map((n) =>
-          n.id === goalModal.item!.id
+          n.id === updatedId
             ? {
                 ...n,
                 ...form,
@@ -298,11 +366,12 @@ export function GoalAlignmentCascadeBoard({ onNotify }: GoalAlignmentCascadeBoar
                 title: form.title.trim(),
                 scorePct: Number(form.scorePct),
                 weightPct: Number(form.weightPct),
+                approvalStatus: 'SUBMITTED',
               }
             : n
         )
       );
-      pushToast(`Updated cascaded objective ${form.code.trim()} (${pv.canonicalLabel}).`);
+      pushToast(`Submitted goal ${form.code.trim()} (${pv.canonicalLabel}) for review.`);
     } else {
       const created: CascadedGoalNode = {
         id: `goal-${Date.now()}`,
@@ -310,7 +379,7 @@ export function GoalAlignmentCascadeBoard({ onNotify }: GoalAlignmentCascadeBoar
         tier: form.tier,
         perspective: form.perspective,
         title: form.title.trim(),
-        targetExample: form.targetExample.trim() || '90%',
+        targetExample: form.targetExample.trim(),
         actualExample: form.actualExample.trim() || 'In Progress',
         scorePct: Number(form.scorePct),
         weightPct: Number(form.weightPct),
@@ -319,14 +388,14 @@ export function GoalAlignmentCascadeBoard({ onNotify }: GoalAlignmentCascadeBoar
         linkedCompanyMeasure: form.linkedCompanyMeasure.trim() || 'Enterprise BSC',
         supportRationale: form.supportRationale.trim() || 'Aligned to parent strategic objective.',
         parentIds: form.parentIds,
-        approvalStatus: form.approvalStatus,
+        approvalStatus: 'SUBMITTED',
       };
       setNodes((prev) => [...prev, created]);
       setSelectedId(created.id);
       pushToast(
         goalModal?.mode === 'cascade' && goalModal.item
-          ? `Cascaded ${created.code} from ${goalModal.item.code} under ${pv.canonicalLabel}.`
-          : `Added ${created.code} under ${pv.canonicalLabel}.`
+          ? `Cascaded & submitted ${created.code} from ${goalModal.item.code} under ${pv.canonicalLabel}.`
+          : `Submitted ${created.code} under ${pv.canonicalLabel} for review.`
       );
     }
     setGoalModal(null);
@@ -659,21 +728,85 @@ export function GoalAlignmentCascadeBoard({ onNotify }: GoalAlignmentCascadeBoar
           title={`${selectedNode.code} — ${selectedNode.title}`}
           subtitle={`${HIERARCHY_TIERS.find((t) => t.id === selectedNode.tier)?.label} · ${selectedNode.perspective} · Owner: ${selectedNode.ownerPerson}`}
           action={
-            <div className="flex items-center gap-2">
-              {selectedNode.approvalStatus !== 'APPROVED' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusText status={selectedNode.approvalStatus} />
+              {(selectedNode.approvalStatus === 'DRAFT' || selectedNode.approvalStatus === 'RETURNED') && (
                 <PrimaryButton
+                  onClick={() => {
+                    if (!selectedNode.title.trim() || !selectedNode.targetExample.trim() || selectedNode.weightPct <= 0) {
+                      openEditModal(selectedNode);
+                      pushToast('Complete Title, Target, and Weight % (> 0) before submitting.', 'warning');
+                      return;
+                    }
+                    setNodes((prev) =>
+                      prev.map((n) =>
+                        n.id === selectedNode.id ? { ...n, approvalStatus: 'SUBMITTED' } : n
+                      )
+                    );
+                    pushToast(`Submitted ${selectedNode.code} for review and approval.`);
+                  }}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Submit</span>
+                </PrimaryButton>
+              )}
+              {selectedNode.approvalStatus === 'SUBMITTED' && (
+                <SecondaryButton
                   onClick={() => {
                     setNodes((prev) =>
                       prev.map((n) =>
-                        n.id === selectedNode.id ? { ...n, approvalStatus: 'APPROVED' } : n
+                        n.id === selectedNode.id ? { ...n, approvalStatus: 'UNDER_REVIEW' } : n
                       )
                     );
-                    pushToast(`Approved alignment for ${selectedNode.code}.`);
+                    pushToast(`Moved ${selectedNode.code} to Under Review.`);
                   }}
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Approve</span>
-                </PrimaryButton>
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Start Review</span>
+                </SecondaryButton>
+              )}
+              {(selectedNode.approvalStatus === 'SUBMITTED' || selectedNode.approvalStatus === 'UNDER_REVIEW') && (
+                <>
+                  <PrimaryButton
+                    onClick={() => {
+                      setNodes((prev) =>
+                        prev.map((n) =>
+                          n.id === selectedNode.id ? { ...n, approvalStatus: 'APPROVED' } : n
+                        )
+                      );
+                      pushToast(`Approved alignment for ${selectedNode.code}.`);
+                    }}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Approve</span>
+                  </PrimaryButton>
+                  <SecondaryButton
+                    onClick={() => {
+                      setNodes((prev) =>
+                        prev.map((n) =>
+                          n.id === selectedNode.id ? { ...n, approvalStatus: 'RETURNED' } : n
+                        )
+                      );
+                      pushToast(`Returned ${selectedNode.code} for revision.`, 'warning');
+                    }}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Return</span>
+                  </SecondaryButton>
+                  <SecondaryButton
+                    onClick={() => {
+                      setNodes((prev) =>
+                        prev.map((n) =>
+                          n.id === selectedNode.id ? { ...n, approvalStatus: 'REJECTED' } : n
+                        )
+                      );
+                      pushToast(`Rejected ${selectedNode.code}.`, 'warning');
+                    }}
+                  >
+                    <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                    <span>Reject</span>
+                  </SecondaryButton>
+                </>
               )}
               {selectedNode.tier !== 'INDIVIDUAL' && (
                 <SecondaryButton onClick={() => openCascadeDownModal(selectedNode)}>
@@ -813,12 +946,11 @@ export function GoalAlignmentCascadeBoard({ onNotify }: GoalAlignmentCascadeBoar
       >
         <form onSubmit={submitGoalForm} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <FormField label="Goal Code" required>
+            <FormField label="Goal Code">
               <input
                 className={INPUT_CLS}
                 value={form.code}
                 onChange={(e) => setForm((f) => ({ ...f, code: e.target.value }))}
-                required
               />
             </FormField>
             <FormField label="Hierarchy Tier" required>
@@ -874,13 +1006,12 @@ export function GoalAlignmentCascadeBoard({ onNotify }: GoalAlignmentCascadeBoar
             reuseLabel="Reuse Existing"
           />
 
-          <FormField label="Objective / Goal Statement" required>
+          <FormField label="Objective / Goal Statement">
             <input
               className={INPUT_CLS}
               value={form.title}
               onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
               placeholder="e.g. Maintain core SD-WAN uptime >= 99.6%"
-              required
             />
           </FormField>
 
@@ -963,11 +1094,21 @@ export function GoalAlignmentCascadeBoard({ onNotify }: GoalAlignmentCascadeBoar
             />
           </FormField>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <SecondaryButton onClick={() => setGoalModal(null)}>Cancel</SecondaryButton>
-            <PrimaryButton type="submit" disabled={!normalizePerspective(form.perspective) || goalDuplicateCheck.hasExactDuplicate}>
-              {goalModal?.mode === 'cascade' ? 'Create Cascaded Goal' : 'Save Goal'}
-            </PrimaryButton>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Save incomplete goals as Draft. Strict validation runs on Submit.
+            </span>
+            <div className="flex items-center gap-2">
+              <SecondaryButton onClick={() => setGoalModal(null)}>Cancel</SecondaryButton>
+              <SecondaryButton onClick={saveGoalAsDraft}>
+                <FileEdit className="w-3.5 h-3.5" />
+                <span>Save as Draft</span>
+              </SecondaryButton>
+              <PrimaryButton type="submit" disabled={!normalizePerspective(form.perspective) || goalDuplicateCheck.hasExactDuplicate}>
+                <Send className="w-3.5 h-3.5" />
+                <span>{goalModal?.mode === 'cascade' ? 'Cascade & Submit' : 'Save & Submit'}</span>
+              </PrimaryButton>
+            </div>
           </div>
         </form>
       </ModalDialog>

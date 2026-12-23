@@ -1216,3 +1216,700 @@ window.epmsOffline = (function () {
         return _origPostJson(url, payload, method);
     };
 })();
+
+/* ---------- Global Filtering Bar (DevExtreme dxToolbar Parity) ---------- */
+(function () {
+    if (!window.epms) return;
+    var STORAGE_KEY = 'epms.globalFilters.v1';
+    var EVENT_NAME = 'epms:global-filter-changed';
+
+    var DEFAULTS = {
+        businessUnit: 'ALL',
+        datePreset: 'ALL',
+        dateFrom: '',
+        dateTo: '',
+        riskSeverity: 'ALL'
+    };
+
+    var DATE_PRESETS = [
+        { id: 'ALL', label: 'All Dates', from: '', to: '' },
+        { id: 'Q1_FY26', label: 'Q1 FY26', from: '2025-07-01', to: '2025-09-30' },
+        { id: 'Q2_FY26', label: 'Q2 FY26', from: '2025-10-01', to: '2025-12-31' },
+        { id: 'H1_FY26', label: 'H1 FY26', from: '2025-07-01', to: '2025-12-31' },
+        { id: 'FY26', label: 'Full FY26', from: '2025-07-01', to: '2026-06-30' },
+        { id: 'CUSTOM', label: 'Custom Range', from: null, to: null }
+    ];
+
+    var SEVERITY_ITEMS = [
+        { id: 'ALL', label: 'All Risk Severities' },
+        { id: 'CRITICAL', label: 'Critical' },
+        { id: 'HIGH', label: 'High' },
+        { id: 'MODERATE', label: 'Moderate' },
+        { id: 'LOW', label: 'Low' }
+    ];
+
+    function normalizeState(raw) {
+        var s = Object.assign({}, DEFAULTS, raw || {});
+        if (!s.businessUnit) s.businessUnit = 'ALL';
+        if (!s.datePreset) s.datePreset = 'ALL';
+        if (!s.riskSeverity) s.riskSeverity = 'ALL';
+        s.dateFrom = s.dateFrom ? String(s.dateFrom).slice(0, 10) : '';
+        s.dateTo = s.dateTo ? String(s.dateTo).slice(0, 10) : '';
+        return s;
+    }
+
+    function toIsoDate(val) {
+        if (!val) return '';
+        if (typeof val === 'string') return val.slice(0, 10);
+        if (val instanceof Date && !isNaN(val.getTime())) {
+            var y = val.getFullYear();
+            var m = String(val.getMonth() + 1).padStart(2, '0');
+            var d = String(val.getDate()).padStart(2, '0');
+            return y + '-' + m + '-' + d;
+        }
+        return '';
+    }
+
+    function getGlobalFilters() {
+        try {
+            var raw = localStorage.getItem(STORAGE_KEY);
+            return raw ? normalizeState(JSON.parse(raw)) : normalizeState(DEFAULTS);
+        } catch (e) {
+            return normalizeState(DEFAULTS);
+        }
+    }
+
+    function countActive(state) {
+        var s = state || getGlobalFilters();
+        var n = 0;
+        if (s.businessUnit && s.businessUnit !== 'ALL') n++;
+        if (s.dateFrom || s.dateTo || (s.datePreset && s.datePreset !== 'ALL')) n++;
+        if (s.riskSeverity && s.riskSeverity !== 'ALL') n++;
+        return n;
+    }
+
+    function setGlobalFilters(next) {
+        var merged = normalizeState(Object.assign({}, getGlobalFilters(), next || {}));
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch (e) { }
+        window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: merged }));
+        return merged;
+    }
+
+    function resetGlobalFilters() {
+        return setGlobalFilters(DEFAULTS);
+    }
+
+    function onGlobalFilterChange(cb) {
+        if (typeof cb !== 'function') return function () { };
+        var handler = function (ev) { cb(ev && ev.detail ? ev.detail : getGlobalFilters()); };
+        window.addEventListener(EVENT_NAME, handler);
+        return function () { window.removeEventListener(EVENT_NAME, handler); };
+    }
+
+    function matchesGlobalFilter(row, opts) {
+        if (!row) return true;
+        opts = opts || {};
+        var f = getGlobalFilters();
+        if (f.businessUnit && f.businessUnit !== 'ALL') {
+            var uVal = String(row[opts.unitField || 'unitName'] || row.unitId || row.department || row.ownerUnit || '').toLowerCase();
+            var target = String(f.businessUnit).toLowerCase();
+            if (uVal && uVal.indexOf(target) === -1 && target.indexOf(uVal) === -1) return false;
+        }
+        if (f.dateFrom || f.dateTo) {
+            var rawDate = row[opts.dateField || 'date'] || row.finalizedAt || row.dueDate || row.periodStart || '';
+            var d = rawDate ? String(rawDate).slice(0, 10) : '';
+            if (d) {
+                if (f.dateFrom && d < f.dateFrom) return false;
+                if (f.dateTo && d > f.dateTo) return false;
+            }
+        }
+        if (f.riskSeverity && f.riskSeverity !== 'ALL') {
+            var sev = String(row[opts.severityField || 'riskSeverity'] || row.severity || '').toUpperCase();
+            if (!sev && row.score != null && !isNaN(Number(row.score))) {
+                var sc = Number(row.score);
+                sev = sc < 78 ? 'CRITICAL' : sc < 84 ? 'HIGH' : sc < 90 ? 'MODERATE' : 'LOW';
+            }
+            if (sev && sev !== f.riskSeverity) return false;
+        }
+        return true;
+    }
+
+    function initGlobalFilterBar(selector) {
+        var $el = $(selector);
+        if (!$el.length || !$.fn.dxToolbar) return null;
+
+        var state = getGlobalFilters();
+        var suppress = false;
+        var unitBox = null;
+        var presetBox = null;
+        var fromBox = null;
+        var toBox = null;
+        var sevBox = null;
+        var badgeEl = null;
+
+        function updateBadge(s) {
+            if (!badgeEl) return;
+            var n = countActive(s);
+            if (n > 0) {
+                badgeEl.text(n + ' active').show();
+            } else {
+                badgeEl.hide();
+            }
+        }
+
+        var unitItems = [{ id: 'ALL', label: 'All Business Units' }];
+        var toolbar = $el.dxToolbar({
+            multiline: true,
+            items: [
+                {
+                    location: 'before',
+                    template: function () {
+                        var wrap = $('<div style="display:flex;align-items:center;gap:6px;padding-right:6px;font-size:12px;font-weight:600;color:var(--epms-muted,#475569);">');
+                        wrap.append($('<i class="dx-icon filter">'));
+                        wrap.append($('<span>').text('Filters'));
+                        badgeEl = $('<span class="badge green" style="display:none;font-size:10.5px;padding:2px 6px;">').appendTo(wrap);
+                        updateBadge(state);
+                        return wrap;
+                    }
+                },
+                {
+                    location: 'before',
+                    widget: 'dxSelectBox',
+                    options: {
+                        items: unitItems,
+                        displayExpr: 'label',
+                        valueExpr: 'id',
+                        value: state.businessUnit,
+                        searchEnabled: true,
+                        width: 210,
+                        placeholder: 'Business Unit',
+                        elementAttr: { 'aria-label': 'Filter by Business Unit' },
+                        onInitialized: function (e) { unitBox = e.component; },
+                        onValueChanged: function (e) {
+                            if (suppress) return;
+                            state = setGlobalFilters({ businessUnit: e.value || 'ALL' });
+                            updateBadge(state);
+                        }
+                    }
+                },
+                {
+                    location: 'before',
+                    widget: 'dxSelectBox',
+                    options: {
+                        items: DATE_PRESETS,
+                        displayExpr: 'label',
+                        valueExpr: 'id',
+                        value: state.datePreset,
+                        width: 140,
+                        placeholder: 'Date Range',
+                        elementAttr: { 'aria-label': 'Date Range Preset' },
+                        onInitialized: function (e) { presetBox = e.component; },
+                        onValueChanged: function (e) {
+                            if (suppress) return;
+                            var presetId = e.value || 'ALL';
+                            var match = DATE_PRESETS.filter(function (p) { return p.id === presetId; })[0];
+                            if (match && match.from !== null) {
+                                suppress = true;
+                                if (fromBox) fromBox.option('value', match.from || null);
+                                if (toBox) toBox.option('value', match.to || null);
+                                suppress = false;
+                                state = setGlobalFilters({ datePreset: presetId, dateFrom: match.from, dateTo: match.to });
+                            } else {
+                                state = setGlobalFilters({ datePreset: presetId });
+                            }
+                            updateBadge(state);
+                        }
+                    }
+                },
+                {
+                    location: 'before',
+                    widget: 'dxDateBox',
+                    options: {
+                        type: 'date',
+                        displayFormat: 'yyyy-MM-dd',
+                        useMaskBehavior: true,
+                        showClearButton: true,
+                        width: 132,
+                        placeholder: 'From',
+                        value: state.dateFrom || null,
+                        elementAttr: { 'aria-label': 'Date From' },
+                        onInitialized: function (e) { fromBox = e.component; },
+                        onValueChanged: function (e) {
+                            if (suppress) return;
+                            var iso = toIsoDate(e.value);
+                            suppress = true;
+                            if (presetBox) presetBox.option('value', 'CUSTOM');
+                            suppress = false;
+                            state = setGlobalFilters({ datePreset: 'CUSTOM', dateFrom: iso });
+                            updateBadge(state);
+                        }
+                    }
+                },
+                {
+                    location: 'before',
+                    widget: 'dxDateBox',
+                    options: {
+                        type: 'date',
+                        displayFormat: 'yyyy-MM-dd',
+                        useMaskBehavior: true,
+                        showClearButton: true,
+                        width: 132,
+                        placeholder: 'To',
+                        value: state.dateTo || null,
+                        elementAttr: { 'aria-label': 'Date To' },
+                        onInitialized: function (e) { toBox = e.component; },
+                        onValueChanged: function (e) {
+                            if (suppress) return;
+                            var iso = toIsoDate(e.value);
+                            suppress = true;
+                            if (presetBox) presetBox.option('value', 'CUSTOM');
+                            suppress = false;
+                            state = setGlobalFilters({ datePreset: 'CUSTOM', dateTo: iso });
+                            updateBadge(state);
+                        }
+                    }
+                },
+                {
+                    location: 'before',
+                    widget: 'dxSelectBox',
+                    options: {
+                        items: SEVERITY_ITEMS,
+                        displayExpr: 'label',
+                        valueExpr: 'id',
+                        value: state.riskSeverity,
+                        width: 165,
+                        placeholder: 'Risk Severity',
+                        elementAttr: { 'aria-label': 'Filter by Risk Severity' },
+                        onInitialized: function (e) { sevBox = e.component; },
+                        onValueChanged: function (e) {
+                            if (suppress) return;
+                            state = setGlobalFilters({ riskSeverity: e.value || 'ALL' });
+                            updateBadge(state);
+                        }
+                    }
+                },
+                {
+                    location: 'after',
+                    widget: 'dxButton',
+                    options: {
+                        text: 'Reset',
+                        icon: 'refresh',
+                        stylingMode: 'outlined',
+                        hint: 'Reset global filters',
+                        onClick: function () {
+                            suppress = true;
+                            if (unitBox) unitBox.option('value', 'ALL');
+                            if (presetBox) presetBox.option('value', 'ALL');
+                            if (fromBox) fromBox.option('value', null);
+                            if (toBox) toBox.option('value', null);
+                            if (sevBox) sevBox.option('value', 'ALL');
+                            suppress = false;
+                            state = resetGlobalFilters();
+                            updateBadge(state);
+                        }
+                    }
+                }
+            ]
+        }).dxToolbar('instance');
+
+        if (window.epms.lookupItems) {
+            window.epms.lookupItems('units').done(function (items) {
+                if (!Array.isArray(items) || !unitBox) return;
+                var list = [{ id: 'ALL', label: 'All Business Units' }];
+                items.forEach(function (i) {
+                    var label = (i.code ? i.code + ' · ' : '') + (i.label || i.nameEn || i.id);
+                    list.push({ id: i.id, label: label });
+                });
+                unitBox.option('items', list);
+                if (state.businessUnit) {
+                    suppress = true;
+                    unitBox.option('value', state.businessUnit);
+                    suppress = false;
+                }
+            }).fail(function () { });
+        }
+
+        return toolbar;
+    }
+
+    window.epms.getGlobalFilters = getGlobalFilters;
+    window.epms.setGlobalFilters = setGlobalFilters;
+    window.epms.resetGlobalFilters = resetGlobalFilters;
+    window.epms.onGlobalFilterChange = onGlobalFilterChange;
+    window.epms.matchesGlobalFilter = matchesGlobalFilter;
+    window.epms.countActiveGlobalFilters = countActive;
+    window.epms.initGlobalFilterBar = initGlobalFilterBar;
+
+    function activeFilterLabel(state) {
+        var f = state || getGlobalFilters();
+        var parts = [];
+        if (f.businessUnit && f.businessUnit !== 'ALL') parts.push('Unit: ' + f.businessUnit);
+        else parts.push('Unit: All');
+        if (f.dateFrom || f.dateTo) parts.push('Dates: ' + (f.dateFrom || 'Start') + ' to ' + (f.dateTo || 'Now'));
+        else if (f.datePreset && f.datePreset !== 'ALL') parts.push('Period: ' + f.datePreset);
+        else parts.push('Dates: All');
+        if (f.riskSeverity && f.riskSeverity !== 'ALL') parts.push('Risk: ' + f.riskSeverity);
+        else parts.push('Risk: All');
+        return parts.join(' | ');
+    }
+
+    function applyGlobalFilterToArray(rows, opts) {
+        var list = Array.isArray(rows) ? rows : [];
+        return list.filter(function (r) { return matchesGlobalFilter(r, opts); });
+    }
+
+    var _activeDrawerCleanup = null;
+
+    function closeReviewDrawer() {
+        if (typeof _activeDrawerCleanup === 'function') {
+            var fn = _activeDrawerCleanup;
+            _activeDrawerCleanup = null;
+            fn();
+        }
+    }
+
+    function openReviewDrawer(opts) {
+        opts = opts || {};
+        closeReviewDrawer();
+
+        var overlay = $('<div class="epms-drawer-overlay" role="presentation">').appendTo(document.body);
+        var drawer = $('<aside class="epms-side-drawer" role="dialog" aria-modal="true">').attr('aria-label', opts.title || 'Review Drawer').appendTo(overlay);
+
+        var head = $('<div class="epms-drawer-head">').appendTo(drawer);
+        var titleWrap = $('<div style="min-width:0">').appendTo(head);
+        $('<div class="epms-drawer-kicker">').text(opts.kicker || 'Variance & Approval Review').appendTo(titleWrap);
+        $('<h3 class="epms-drawer-title">').text(opts.title || 'Review Item').appendTo(titleWrap);
+        if (opts.subtitle) $('<div class="epms-drawer-sub">').text(opts.subtitle).appendTo(titleWrap);
+        var closeBtn = $('<button type="button" class="epms-drawer-close" aria-label="Close drawer"><i class="dx-icon close"></i></button>').appendTo(head);
+
+        var body = $('<div class="epms-drawer-body">').appendTo(drawer);
+
+        if (opts.badgeHtml || opts.score != null) {
+            var hero = $('<div class="epms-drawer-hero">').appendTo(body);
+            if (opts.score != null) {
+                $('<div>').html(ragBadge(opts.score)).appendTo(hero);
+            }
+            if (opts.badgeHtml) {
+                $('<div>').html(opts.badgeHtml).appendTo(hero);
+            }
+            if (opts.deltaText) {
+                $('<span class="epms-drawer-delta">').text(opts.deltaText).appendTo(hero);
+            }
+        }
+
+        if (opts.varianceMetrics && (opts.varianceMetrics.baseline != null || opts.varianceMetrics.target != null || opts.varianceMetrics.actual != null)) {
+            var vm = opts.varianceMetrics;
+            var unitTxt = vm.unit ? (' ' + vm.unit) : '';
+            var fmtNum = function (v) {
+                if (v == null || isNaN(Number(v))) return '—';
+                var n = Number(v);
+                return (Math.round(n * 100) / 100) + unitTxt;
+            };
+            var hasDiff = vm.actual != null && vm.target != null && !isNaN(Number(vm.actual)) && !isNaN(Number(vm.target));
+            var absVar = hasDiff ? (Number(vm.actual) - Number(vm.target)) : null;
+            var pctVar = (hasDiff && Number(vm.target) !== 0) ? (absVar / Math.abs(Number(vm.target)) * 100) : null;
+            var lowerBetter = String(vm.direction || '').toUpperCase() === 'LOWER_IS_BETTER';
+            var favorable = absVar == null ? null : (lowerBetter ? absVar <= 0 : absVar >= 0);
+
+            var vmSec = $('<div class="epms-drawer-section">').appendTo(body);
+            $('<h4>').text('Variance & Attainment Summary').appendTo(vmSec);
+            var strip = $('<div class="epms-variance-strip">').appendTo(vmSec);
+            var addCell = function (lbl, txt, cls) {
+                var c = $('<div class="epms-variance-cell">').appendTo(strip);
+                $('<div class="v-lbl">').text(lbl).appendTo(c);
+                $('<div class="v-val">').addClass(cls || '').text(txt).appendTo(c);
+            };
+            addCell('Baseline', fmtNum(vm.baseline));
+            addCell('Target', fmtNum(vm.target));
+            addCell('Actual', fmtNum(vm.actual));
+            addCell(
+                'Variance',
+                absVar == null ? '—' : ((absVar >= 0 ? '+' : '') + (Math.round(absVar * 10) / 10) + (pctVar != null ? (' (' + (pctVar >= 0 ? '+' : '') + pctVar.toFixed(1) + '%)') : '')),
+                favorable === true ? 'is-pos' : (favorable === false ? 'is-neg' : '')
+            );
+
+            var ratio = vm.scorePct != null
+                ? Number(vm.scorePct)
+                : (hasDiff && Number(vm.target) !== 0
+                    ? (lowerBetter ? (Number(vm.target) / Math.max(0.01, Number(vm.actual)) * 100) : (Number(vm.actual) / Number(vm.target) * 100))
+                    : null);
+            if (ratio != null && !isNaN(ratio)) {
+                var clamped = Math.max(0, Math.min(100, ratio));
+                var fillCls = ratio >= 85 ? '' : (ratio >= 70 ? 'is-amber' : 'is-red');
+                var track = $('<div class="epms-variance-bar-track">').appendTo(vmSec);
+                $('<div class="epms-variance-bar-fill">').addClass(fillCls).css('width', clamped.toFixed(1) + '%').appendTo(track);
+                var cap = $('<div class="epms-variance-caption">').appendTo(vmSec);
+                $('<span>').text('Polarity: ' + (lowerBetter ? 'Lower is Better' : 'Higher is Better')).appendTo(cap);
+                $('<span>').text(ratio.toFixed(1) + '% attainment').appendTo(cap);
+            }
+        }
+
+        if (Array.isArray(opts.fields) && opts.fields.length) {
+            var gridEl = $('<div class="epms-drawer-meta-grid">').appendTo(body);
+            opts.fields.forEach(function (fld) {
+                var cell = $('<div class="epms-drawer-meta-item">').appendTo(gridEl);
+                $('<div class="m-lbl">').text(fld.label || '').appendTo(cell);
+                var val = $('<div class="m-val">').appendTo(cell);
+                if (fld.html != null) val.html(fld.html);
+                else val.text(fld.value == null || fld.value === '' ? '—' : String(fld.value));
+            });
+        }
+
+        if (typeof opts.renderBody === 'function') {
+            var customBox = $('<div class="epms-drawer-section">').appendTo(body);
+            opts.renderBody(customBox);
+        }
+
+        if (opts.varianceSummary) {
+            var vSec = $('<div class="epms-drawer-section">').appendTo(body);
+            $('<h4>').text('Variance & Exception Context').appendTo(vSec);
+            $('<div class="epms-callout">').text(opts.varianceSummary).appendTo(vSec);
+        }
+
+        var trailSec = $('<div class="epms-drawer-section">').appendTo(body);
+        $('<h4>').text('Approval & Audit Trail').appendTo(trailSec);
+        var trailHost = $('<div class="epms-drawer-trail">').appendTo(trailSec);
+
+        function renderTrail(rows) {
+            trailHost.empty();
+            var list = Array.isArray(rows) ? rows.slice() : [];
+            list.sort(function (a, b) {
+                var ta = a.createdAtUtc ? new Date(a.createdAtUtc).getTime() : 0;
+                var tb = b.createdAtUtc ? new Date(b.createdAtUtc).getTime() : 0;
+                return tb - ta;
+            });
+            if (!list.length) {
+                $('<div class="epms-empty" style="padding:14px">').text('No workflow transitions or ledger audit entries recorded yet for this item.').appendTo(trailHost);
+                return;
+            }
+            list.forEach(function (t) {
+                var step = $('<div class="epms-approval-step">').appendTo(trailHost);
+                var top = $('<div class="as-top">').appendTo(step);
+                $('<span>').html(statusBadge(t.action || t.status || 'RECORDED')).appendTo(top);
+                $('<span class="as-time">').text(t.createdAtUtc ? new Date(t.createdAtUtc).toLocaleString() : (t.timestamp || '—')).appendTo(top);
+                $('<div class="as-meta">').text(
+                    (t.actorUserId || t.actor || 'System') +
+                    ((t.fromStep || t.toStep) ? (' · ' + (t.fromStep || 'START') + ' → ' + (t.toStep || 'NEXT')) : '')
+                ).appendTo(step);
+                if (t.comment || t.note) {
+                    $('<div class="as-comment">').text(t.comment || t.note).appendTo(step);
+                }
+                if (t.sha256) {
+                    $('<div class="epms-audit-hash">').text('SHA-256: ' + String(t.sha256).slice(0, 16) + '…').appendTo(step);
+                }
+            });
+        }
+
+        function normalizeAuditRows(res) {
+            var arr = (res && Array.isArray(res.data)) ? res.data : (Array.isArray(res) ? res : []);
+            return arr.map(function (r) {
+                var deltaTxt = r.scoreDelta != null ? ('Delta: ' + r.scoreDelta) : '';
+                var commentParts = [];
+                if (deltaTxt) commentParts.push(deltaTxt);
+                if (r.summary) commentParts.push(r.summary);
+                return {
+                    action: r.eventType || 'AUDIT_EVENT',
+                    actorUserId: r.actorUserId || 'System Ledger',
+                    fromStep: r.entityType || 'RECORD',
+                    toStep: r.eventSeq != null ? ('Seq #' + r.eventSeq) : 'SEALED',
+                    comment: commentParts.join(' · ') || 'Immutable ledger entry recorded.',
+                    sha256: r.entrySha256 || '',
+                    createdAtUtc: r.createdAtUtc || null
+                };
+            });
+        }
+
+        var wfPromise = opts.workflowInstanceId
+            ? $.getJSON('/api/v1/workflows/' + encodeURIComponent(opts.workflowInstanceId) + '/history')
+            : null;
+        var auditPromise = opts.auditEntityId
+            ? $.getJSON('/api/data/audit', {
+                skip: 0,
+                take: 25,
+                filter: JSON.stringify(['entityId', '=', String(opts.auditEntityId)]),
+                sort: JSON.stringify([{ selector: 'eventSeq', desc: true }])
+            })
+            : null;
+
+        if (wfPromise || auditPromise) {
+            trailHost.html('<div class="epms-muted" style="font-size:12px;padding:8px">Loading approval &amp; audit trail…</div>');
+            var combined = Array.isArray(opts.trailRows) ? opts.trailRows.slice() : [];
+            var pending = (wfPromise ? 1 : 0) + (auditPromise ? 1 : 0);
+            var finishOne = function () {
+                pending -= 1;
+                if (pending <= 0) renderTrail(combined);
+            };
+            if (wfPromise) {
+                wfPromise
+                    .done(function (rows) { if (Array.isArray(rows)) combined = combined.concat(rows); })
+                    .always(finishOne);
+            }
+            if (auditPromise) {
+                auditPromise
+                    .done(function (res) { combined = combined.concat(normalizeAuditRows(res)); })
+                    .always(finishOne);
+            }
+        } else {
+            renderTrail(opts.trailRows || []);
+        }
+
+        var commentEditor = null;
+        var rootCauseBox = null;
+        if (opts.showComment !== false && (opts.workflowInstanceId || Array.isArray(opts.actions) || opts.onApprove)) {
+            var noteSec = $('<div class="epms-drawer-section">').appendTo(body);
+            $('<h4>').text('Reviewer Commentary').appendTo(noteSec);
+            if (opts.showVarianceReview !== false) {
+                var rcWrap = $('<div style="margin-bottom:8px">').appendTo(noteSec);
+                rootCauseBox = $('<div>').appendTo(rcWrap).dxSelectBox({
+                    dataSource: [
+                        { id: 'ON_TARGET', text: 'On Target / Within Tolerance' },
+                        { id: 'DATA_DELAY', text: 'Reporting / Data Latency' },
+                        { id: 'SUPPLY_CHAIN', text: 'Supply Chain / Logistics Disruption' },
+                        { id: 'CAPACITY', text: 'Resource / Hub Capacity Constraint' },
+                        { id: 'POLICY_CHANGE', text: 'Policy / Regulatory Mandate Shift' },
+                        { id: 'TARGET_CALIBRATION', text: 'Target Calibration Needed' }
+                    ],
+                    valueExpr: 'id',
+                    displayExpr: 'text',
+                    placeholder: 'Primary Root Cause (optional)',
+                    showClearButton: true,
+                    width: '100%'
+                }).dxSelectBox('instance');
+            }
+            commentEditor = $('<div>').appendTo(noteSec).dxTextArea({
+                placeholder: 'Enter approval note, variance justification, or return feedback…',
+                height: 78,
+                autoResizeEnabled: true
+            }).dxTextArea('instance');
+        }
+
+        var foot = $('<div class="epms-drawer-foot">').appendTo(drawer);
+
+        function cleanup() {
+            $(document).off('keydown.epmsDrawer');
+            overlay.remove();
+        }
+        _activeDrawerCleanup = cleanup;
+
+        overlay.on('click', function (ev) { if (ev.target === overlay[0]) closeReviewDrawer(); });
+        closeBtn.on('click', closeReviewDrawer);
+        $(document).on('keydown.epmsDrawer', function (ev) { if (ev.key === 'Escape') closeReviewDrawer(); });
+
+        function getComment() {
+            var txt = commentEditor ? String(commentEditor.option('value') || '').trim() : '';
+            var rc = rootCauseBox ? rootCauseBox.option('value') : null;
+            if (rc && txt) return '[' + rc + '] ' + txt;
+            if (rc && !txt) return '[' + rc + ']';
+            return txt;
+        }
+
+        if (Array.isArray(opts.actions) && opts.actions.length) {
+            opts.actions.forEach(function (act) {
+                $('<div>').appendTo(foot).dxButton({
+                    text: act.text,
+                    icon: act.icon,
+                    type: act.type || 'normal',
+                    onClick: function () {
+                        var comment = getComment();
+                        if (act.requireComment && !comment) {
+                            toast('Please enter a comment before continuing.', 'warning');
+                            return;
+                        }
+                        if (typeof act.onClick === 'function') {
+                            act.onClick(comment, closeReviewDrawer);
+                        }
+                    }
+                });
+            });
+        } else if (opts.workflowInstanceId) {
+            $('<div>').appendTo(foot).dxButton({
+                text: 'Approve', icon: 'check', type: 'success',
+                onClick: function () {
+                    postJson('/api/v1/workflows/' + opts.workflowInstanceId + '/transition', { action: 'APPROVE', comment: getComment() || undefined })
+                        .done(function () {
+                            toast('Approved successfully.');
+                            if (opts.onChanged) opts.onChanged('APPROVE');
+                            closeReviewDrawer();
+                        }).fail(function (xhr) { toast(apiError(xhr), 'error'); });
+                }
+            });
+            $('<div>').appendTo(foot).dxButton({
+                text: 'Return', icon: 'undo',
+                onClick: function () {
+                    var c = getComment();
+                    if (!c) { toast('Enter a return reason in Reviewer Commentary.', 'warning'); return; }
+                    postJson('/api/v1/workflows/' + opts.workflowInstanceId + '/transition', { action: 'RETURN', comment: c })
+                        .done(function () {
+                            toast('Returned for revision.');
+                            if (opts.onChanged) opts.onChanged('RETURN');
+                            closeReviewDrawer();
+                        }).fail(function (xhr) { toast(apiError(xhr), 'error'); });
+                }
+            });
+            $('<div>').appendTo(foot).dxButton({
+                text: 'Reject', icon: 'close', type: 'danger',
+                onClick: function () {
+                    var c = getComment();
+                    if (!c) { toast('Enter a rejection reason in Reviewer Commentary.', 'warning'); return; }
+                    postJson('/api/v1/workflows/' + opts.workflowInstanceId + '/transition', { action: 'REJECT', comment: c })
+                        .done(function () {
+                            toast('Workflow item rejected.');
+                            if (opts.onChanged) opts.onChanged('REJECT');
+                            closeReviewDrawer();
+                        }).fail(function (xhr) { toast(apiError(xhr), 'error'); });
+                }
+            });
+        }
+
+        $('<div>').css('margin-left', 'auto').appendTo(foot).dxButton({
+            text: 'Close', icon: 'close', stylingMode: 'outlined', onClick: closeReviewDrawer
+        });
+
+        requestAnimationFrame(function () { overlay.addClass('is-open'); });
+        return { close: closeReviewDrawer, element: drawer };
+    }
+
+    function exportBoardPack(opts) {
+        opts = opts || {};
+        var fmt = String(opts.format || 'pdf').toLowerCase();
+        var f = getGlobalFilters();
+        var filterTxt = activeFilterLabel(f);
+        var stamp = new Date().toISOString().slice(0, 10);
+        var baseName = (opts.filename || 'EPMS_Board_Pack') + '_' + stamp;
+
+        if (fmt === 'csv') {
+            var rows = Array.isArray(opts.csvRows) ? opts.csvRows : [];
+            if (!rows.length && Array.isArray(opts.sections) && opts.sections.length) {
+                opts.sections.forEach(function (sec) {
+                    var cols = sec.columns || [];
+                    (sec.rows || []).forEach(function (r) {
+                        var rec = { Section: sec.heading || 'Data', ActiveFilter: filterTxt };
+                        cols.forEach(function (c, i) { rec[c] = Array.isArray(r) ? r[i] : r[c]; });
+                        rows.push(rec);
+                    });
+                });
+            } else {
+                rows = rows.map(function (r) { return Object.assign({ ActiveFilter: filterTxt }, r); });
+            }
+            if (!rows.length) { toast('No records match the active filter for CSV export.', 'warning'); return; }
+            exportRowsCsv(rows, baseName + '.csv');
+            return;
+        }
+
+        var cards = Array.isArray(opts.summaryCards) ? opts.summaryCards.slice(0, 5) : [];
+        cards.push({ label: 'Active Filter Scope', value: countActive(f) > 0 ? (countActive(f) + ' filter(s)') : 'Unfiltered' });
+        exportStructuredPdf(
+            opts.title || 'EPMS Filter-Aware Executive Board Pack',
+            (opts.subtitle ? opts.subtitle + ' | ' : '') + 'Filters: ' + filterTxt,
+            opts.sections || [],
+            baseName,
+            Object.assign({}, opts.pdfOptions || {}, { summaryCards: cards, badgeSub: opts.badgeSub || 'BOARD PACK' })
+        );
+    }
+
+    window.epms.activeFilterLabel = activeFilterLabel;
+    window.epms.applyGlobalFilterToArray = applyGlobalFilterToArray;
+    window.epms.openReviewDrawer = openReviewDrawer;
+    window.epms.closeReviewDrawer = closeReviewDrawer;
+    window.epms.exportBoardPack = exportBoardPack;
+})();

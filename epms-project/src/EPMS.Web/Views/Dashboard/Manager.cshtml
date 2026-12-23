@@ -15,6 +15,15 @@
 <partial name="_PageHeader" />
 <partial name="_KpiRow" />
 
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="mgrFilterScopeText">Loading…</span></span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span id="mgrFilterBadge" class="badge blue">All Data</span>
+        <div id="btnMgrCsv"></div>
+        <div id="btnMgrPdf"></div>
+    </div>
+</div>
+
 <div class="epms-grid-2">
     <div class="epms-card">
         <div class="epms-card-header"><h3>Department Score Comparison</h3></div>
@@ -38,42 +47,101 @@
 <script>
 (function () {
     var cycleId = null;
+    var latestSummary = null;
+    var latestCheckIns = [];
+    var tasksGrid = null;
 
-    function loadSummary() {
-        var q = cycleId ? '?cycleId=' + encodeURIComponent(cycleId) : '';
-        $.getJSON('/api/v1/dashboards/executive' + q).done(function (d) {
-            $('#kEmp').text(d.totalEmployees || 0);
-            $('#kUnits').text((d.topUnits || []).length);
-            if ((d.topUnits || []).length) {
-                $('#kTop').text(d.topUnits[0].finalScore.toFixed(2) + '%');
-            } else {
-                $('#kTop').text('—');
+    function getFilteredDepts() {
+        var list = (latestSummary && latestSummary.departmentPerformance) || [];
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { businessUnit: 'ALL', riskSeverity: 'ALL' };
+        return list.filter(function (u) {
+            if (f.businessUnit && f.businessUnit !== 'ALL') {
+                var t = String(f.businessUnit).toLowerCase();
+                var name = String(u.department || '').toLowerCase();
+                var id = String(u.unitId || u.unitCode || '').toLowerCase();
+                if (id !== t && name.indexOf(t) === -1 && t.indexOf(name) === -1) return false;
             }
-        });
-        $.getJSON('/api/v1/dashboards/executive/summary' + q).done(function (d) {
-            window.epms.chart('#deptChart', {
-                dataSource: (d.departmentPerformance || []).slice(0, 12), height: 270,
-                commonSeriesSettings: { argumentField: 'department', type: 'bar', color: '#16a34a' },
-                series: [{ valueField: 'avgScore', name: 'Unit Score %' }],
-                argumentAxis: { label: { rotationAngle: -20, overlappingBehavior: 'rotate' } },
-                valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
-                legend: { visible: false }
-            });
+            if (f.riskSeverity && f.riskSeverity !== 'ALL') {
+                var s = Number(u.avgScore || 0);
+                var band = s < 78 ? 'CRITICAL' : s < 84 ? 'HIGH' : s < 90 ? 'MODERATE' : 'LOW';
+                if (band !== f.riskSeverity) return false;
+            }
+            return true;
         });
     }
 
-    $.getJSON('/api/v1/checkins/team?pageSize=20').done(function (rows) {
-        var list = Array.isArray(rows) ? rows : [];
-        $('#kTeamChecks').text(list.length);
+    function applyGlobalFiltersToManager() {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { businessUnit: 'ALL', dateFrom: '', dateTo: '', riskSeverity: 'ALL' };
+        if (window.epms.activeFilterLabel) $('#mgrFilterScopeText').text(window.epms.activeFilterLabel(f));
+        var depts = getFilteredDepts();
+        $('#mgrFilterBadge').text(depts.length + ' unit(s)');
+        window.epms.chart('#deptChart', {
+            dataSource: depts.slice(0, 12), height: 270,
+            commonSeriesSettings: { argumentField: 'department', type: 'bar', color: '#16a34a' },
+            series: [{ valueField: 'avgScore', name: 'Unit Score %' }],
+            argumentAxis: { label: { rotationAngle: -20, overlappingBehavior: 'rotate' } },
+            valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
+            legend: { visible: false }
+        });
+        $('#kUnits').text(depts.length);
+        if (depts.length) $('#kTop').text(Number(depts[0].avgScore || 0).toFixed(2) + '%');
+
+        var filteredChecks = window.epms.applyGlobalFilterToArray ? window.epms.applyGlobalFilterToArray(latestCheckIns, { dateField: 'createdAtUtc' }) : latestCheckIns;
+        $('#kTeamChecks').text(filteredChecks.length);
         $('#teamCheckInsGrid').dxDataGrid({
-            dataSource: list, keyExpr: 'checkInId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
+            dataSource: filteredChecks, keyExpr: 'checkInId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 6 },
             columns: [
                 { dataField: 'employeeId', caption: 'Employee ID', width: 160 },
                 { dataField: 'accomplishments', caption: 'Accomplishments' },
                 { dataField: 'blockers', caption: 'Blockers' },
                 { dataField: 'energyScore', caption: 'Energy', width: 75, alignment: 'right' }
-            ]
+            ],
+            onRowClick: function (ev) {
+                if (!ev.data) return;
+                window.epms.openReviewDrawer({
+                    kicker: 'Manager 1:1 Check-In Review',
+                    title: 'Employee ' + (ev.data.employeeId || ''),
+                    subtitle: 'Energy Score: ' + (ev.data.energyScore || '—') + ' / 5',
+                    fields: [
+                        { label: 'Accomplishments', value: ev.data.accomplishments },
+                        { label: 'Blockers', value: ev.data.blockers || 'None reported' }
+                    ],
+                    varianceSummary: ev.data.blockers ? ('Reported blocker: ' + ev.data.blockers) : 'No blockers flagged in this check-in.',
+                    actions: [{ text: 'Open Check-Ins', icon: 'comment', type: 'default', onClick: function () { location.href = '/Growth/CheckIns'; } }]
+                });
+            }
         });
+
+        if (tasksGrid) {
+            var conds = [];
+            if (f.dateFrom) conds.push(['dueDateUtc', '>=', f.dateFrom]);
+            if (f.dateTo) conds.push(['dueDateUtc', '<=', f.dateTo]);
+            if (f.riskSeverity === 'CRITICAL') conds.push(['priority', '=', 'CRITICAL']);
+            else if (f.riskSeverity === 'HIGH') conds.push(['priority', '=', 'HIGH']);
+            if (!conds.length) tasksGrid.clearFilter();
+            else if (conds.length === 1) tasksGrid.filter(conds[0]);
+            else {
+                var expr = conds[0];
+                for (var i = 1; i < conds.length; i++) expr = [expr, 'and', conds[i]];
+                tasksGrid.filter(expr);
+            }
+        }
+    }
+
+    function loadSummary() {
+        var q = cycleId ? '?cycleId=' + encodeURIComponent(cycleId) : '';
+        $.getJSON('/api/v1/dashboards/executive' + q).done(function (d) {
+            $('#kEmp').text(d.totalEmployees || 0);
+        });
+        $.getJSON('/api/v1/dashboards/executive/summary' + q).done(function (d) {
+            latestSummary = d;
+            applyGlobalFiltersToManager();
+        });
+    }
+
+    $.getJSON('/api/v1/checkins/team?pageSize=20').done(function (rows) {
+        latestCheckIns = Array.isArray(rows) ? rows : [];
+        applyGlobalFiltersToManager();
     });
 
     window.epms.lookupItems('cycles').done(function (cycles) {
@@ -85,7 +153,7 @@
         loadSummary();
     });
 
-    window.epms.grid('#grid', {
+    tasksGrid = window.epms.grid('#grid', {
         url: '/api/data/tasks', keyField: 'taskId', exportFileName: 'Team_Tasks', filterRow: true,
         columns: [
             { dataField: 'title', caption: 'Deliverable' },
@@ -93,8 +161,48 @@
             { dataField: 'status', caption: 'Status', width: 120, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
             { dataField: 'dueDateUtc', caption: 'Due Date', dataType: 'date', width: 115 },
             { dataField: 'isUnplanned', caption: 'Ad-Hoc', dataType: 'boolean', width: 85 }
-        ]
+        ],
+        onRowClick: function (ev) {
+            if (!ev.data) return;
+            window.epms.openReviewDrawer({
+                kicker: 'Team Deliverable Review',
+                title: ev.data.title || 'Task',
+                badgeHtml: window.epms.statusBadge(ev.data.status || 'OPEN'),
+                fields: [
+                    { label: 'Priority', html: window.epms.statusBadge(ev.data.priority || 'MEDIUM') },
+                    { label: 'Due Date', value: ev.data.dueDateUtc ? String(ev.data.dueDateUtc).slice(0, 10) : '—' },
+                    { label: 'Ad-Hoc', value: ev.data.isUnplanned ? 'Yes' : 'No' },
+                    { label: 'Status', html: window.epms.statusBadge(ev.data.status || 'OPEN') }
+                ],
+                actions: [{ text: 'Manage Tasks', icon: 'tasklist', type: 'default', onClick: function () { location.href = '/Execution/Tasks'; } }]
+            });
+        }
     });
+
+    function exportMgrPack(format) {
+        var depts = getFilteredDepts().map(function (u) { return { Code: u.unitCode, Unit: u.department, ScorePct: Number(u.avgScore || 0).toFixed(1) + '%' }; });
+        window.epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Manager Operations Board Pack',
+            subtitle: 'Filtered department scores & team check-in oversight',
+            filename: 'EPMS_Manager_Board_Pack',
+            badgeSub: 'MANAGER PACK',
+            summaryCards: [
+                { label: 'Units Shown', value: String(depts.length) },
+                { label: 'Top Score', value: $('#kTop').text() },
+                { label: 'Team Check-Ins', value: $('#kTeamChecks').text() }
+            ],
+            sections: [{ heading: '1. Department Performance Comparison', columns: ['Code', 'Unit', 'ScorePct'], rows: depts }],
+            csvRows: depts
+        });
+    }
+
+    $('#btnMgrCsv').dxButton({ text: 'Board CSV', icon: 'exportxlsx', stylingMode: 'outlined', onClick: function () { exportMgrPack('csv'); } });
+    $('#btnMgrPdf').dxButton({ text: 'Board PDF', icon: 'exportpdf', type: 'success', onClick: function () { exportMgrPack('pdf'); } });
+
+    if (window.epms.onGlobalFilterChange) {
+        window.epms.onGlobalFilterChange(applyGlobalFiltersToManager);
+    }
 
     window.epms.bindButtons([
         { id: 'btnEvidence', text: 'Verify Evidence', icon: 'check', type: 'default', href: '/Execution/EvidenceQueue' },

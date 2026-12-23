@@ -6,6 +6,10 @@
 }
 
 <partial name="_PageHeader" />
+
+<div class="epms-filter-context-bar">
+    <span class="fc-lbl"><i class="dx-icon filter"></i> Active Global Scope: <span id="evFilterScopeText">Loading…</span></span>
+    <span class="badge blue">SHA-256 Custody Queue</span>
 </div>
 
 <div class="epms-card">
@@ -24,8 +28,49 @@
             { dataField: 'uploadedBy', caption: 'Uploaded By', width: 150 },
             { dataField: 'uploadedAtUtc', caption: 'Uploaded At', dataType: 'datetime', width: 165, sortOrder: 'desc' },
             { dataField: 'sha256Hash', caption: 'SHA-256 Digest', width: 180 }
-        ]
+        ],
+        onRowClick: function (ev) {
+            if (!ev.data) return;
+            var r = ev.data;
+            window.epms.openReviewDrawer({
+                kicker: 'Evidence Integrity Review',
+                title: r.originalFileName || 'Evidence File',
+                badgeHtml: window.epms.statusBadge(r.tamperStatus || 'PENDING'),
+                fields: [
+                    { label: 'MIME Type', value: r.mimeType },
+                    { label: 'Size (Bytes)', value: r.fileSizeBytes },
+                    { label: 'Uploaded By', value: r.uploadedBy },
+                    { label: 'Uploaded At', value: r.uploadedAtUtc ? new Date(r.uploadedAtUtc).toLocaleString() : '—' }
+                ],
+                varianceSummary: 'SHA-256 Digest: ' + (r.sha256Hash || '—'),
+                actions: [
+                    {
+                        text: 'Verify (Re-Hash)', icon: 'check', type: 'success',
+                        onClick: function (_, close) {
+                            window.epms.postJson('/api/v1/evidence/' + r.evidenceId + '/verify', {}).done(function (res) {
+                                window.epms.toast('Verification result: ' + res.tamperStatus, res.tamperStatus === 'VERIFIED' ? 'success' : 'error');
+                                grid.refresh(); close();
+                            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        }
+                    },
+                    { text: 'Download', icon: 'download', onClick: function () { location.href = '/api/v1/evidence/' + r.evidenceId + '/download'; } }
+                ]
+            });
+        }
     });
+
+    function applyEvidenceFilter() {
+        var f = window.epms.getGlobalFilters ? window.epms.getGlobalFilters() : { dateFrom: '', dateTo: '' };
+        if (window.epms.activeFilterLabel) $('#evFilterScopeText').text(window.epms.activeFilterLabel(f));
+        var c = [];
+        if (f.dateFrom) c.push(['uploadedAtUtc', '>=', f.dateFrom]);
+        if (f.dateTo) c.push(['uploadedAtUtc', '<=', f.dateTo]);
+        if (!c.length) grid.clearFilter();
+        else if (c.length === 1) grid.filter(c[0]);
+        else grid.filter([c[0], 'and', c[1]]);
+    }
+    if (window.epms.onGlobalFilterChange) window.epms.onGlobalFilterChange(applyEvidenceFilter);
+    applyEvidenceFilter();
 
     $('#btnVerify').dxButton({
         text: 'Verify Selected (Re-Hash)', icon: 'check', type: 'success',

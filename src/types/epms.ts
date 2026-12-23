@@ -7,7 +7,7 @@ export type UserRole =
   | 'HrOfficer'
   | 'SystemAdmin';
 
-export type LocaleCode = 'en' | 'am' | 'ar';
+export type LocaleCode = 'en' | 'am';
 
 export type NavGroupId =
   | 'dashboards'
@@ -27,7 +27,6 @@ export interface NavItemConfig {
   path: string;
   label: string;
   labelAm?: string;
-  labelAr?: string;
   iconName: string;
   groupId: NavGroupId;
   allowedRoles?: UserRole[];
@@ -38,7 +37,6 @@ export interface NavGroupConfig {
   id: NavGroupId;
   label: string;
   labelAm?: string;
-  labelAr?: string;
   iconName: string;
   allowedRoles?: UserRole[];
   items: NavItemConfig[];

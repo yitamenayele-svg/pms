@@ -9,6 +9,7 @@ import {
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
+import { UserGuideView } from './UserGuideView';
 import {
   FISCAL_PERIODS,
   INITIAL_NOTIFICATIONS,
@@ -2416,30 +2417,7 @@ export function TalentGovernanceAdminView({ viewId }: { viewId: string }) {
   }
 
   if (viewId === 'help-docs') {
-    return (
-      <div>
-        <ModuleHeader
-          title="Help, Methodology & Operator Runbooks"
-          subtitle="EPMS Balanced Scorecard scoring formulas, Ethiopian/Gregorian fiscal calendar rules, and keyboard shortcuts."
-        />
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Panel title="Balanced Scorecard Scoring Formulas">
-            <ul className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              <li><strong className="text-slate-900 dark:text-slate-100">Higher-Is-Better:</strong> Score = min(Cap, Actual / Target × 100), floored to 0% below Floor cutoff.</li>
-              <li><strong className="text-slate-900 dark:text-slate-100">Lower-Is-Better:</strong> Score = min(Cap, Target / max(Actual, ε) × 100).</li>
-              <li><strong className="text-slate-900 dark:text-slate-100">Dual-Track Composite:</strong> Default 70% weighted KPI attainment + 30% calibrated 360° behavioral competency.</li>
-            </ul>
-          </Panel>
-          <Panel title="Keyboard Shortcuts & Navigation">
-            <ul className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300">
-              <li><span className="font-mono font-semibold text-[#16a34a]">Ctrl / Cmd + K</span> — Global Search across views, risks, and snapshots</li>
-              <li><span className="font-mono font-semibold text-[#16a34a]">Esc</span> — Close active modal dialog or dropdown</li>
-              <li><span className="font-mono font-semibold text-[#16a34a]">Export CSV</span> — Available on every DataTable across all modules</li>
-            </ul>
-          </Panel>
-        </div>
-      </div>
-    );
+    return <UserGuideView />;
   }
 
   if (viewId === 'admin-settings') {

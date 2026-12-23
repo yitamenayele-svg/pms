@@ -29,5 +29,31 @@
     <div class="epms-callout">
         <b>Scoring Integrity:</b> Unreported KPIs remain explicitly marked <code>NOT_REPORTED</code> and are never silently zero-filled. Provisional scores, conservative floor scores, and completeness percentages are presented side-by-side to enforce finalization gates.
     </div>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;margin:12px 0">
+        <a href="/docs/EPMS_Complete_User_Guide.pdf" class="btn btn-sm" style="background:#1e3a5f;color:#fff;text-decoration:none;padding:7px 14px;border-radius:6px" target="_blank" rel="noopener">Download User Guide (PDF)</a>
+        <a href="/docs/EPMS_Complete_User_Guide.docx" class="btn btn-sm" style="background:#0f766e;color:#fff;text-decoration:none;padding:7px 14px;border-radius:6px" target="_blank" rel="noopener">Download User Guide (DOCX)</a>
+        <a href="/docs/EPMS_User_Guide_Complete.md" class="btn btn-sm" style="border:1px solid #cbd5e1;color:#0f172a;text-decoration:none;padding:7px 14px;border-radius:6px" target="_blank" rel="noopener">View Markdown Edition</a>
+    </div>
     <p style="margin-bottom:0;color:var(--epms-muted);font-size:13px"><b>Platform Stack:</b> ASP.NET Core 11 MVC &middot; DevExpress 26.1.6 (DevExtreme &amp; XtraReports) &middot; Entity Framework Core 11 &middot; SQL Server &middot; Quartz.NET Background Scheduler.</p>
 </div>
+
+<div class="epms-card" style="margin-top:16px">
+    <div class="epms-card-header"><h3>Quick Role &amp; Module Reference</h3></div>
+    <div class="epms-table-wrap">
+        <table class="epms-table">
+            <thead>
+                <tr><th>Role</th><th>Primary Scope</th><th>Key Modules</th></tr>
+            </thead>
+            <tbody>
+                <tr><td><b>SystemAdmin</b></td><td>Enterprise &amp; System</td><td>Integrations &amp; Sync (<code>/Admin/Integrations</code>), Audit Trail, Policy &amp; Role Governance</td></tr>
+                <tr><td><b>DirectorGeneral</b></td><td>Enterprise</td><td>Executive Dashboard, BSC Perspectives, Calibration, Period Finalization</td></tr>
+                <tr><td><b>PlanningDirector</b></td><td>Enterprise</td><td>Strategic Plan Designer, Objectives, KPI Catalogue, Cascading Workbench</td></tr>
+                <tr><td><b>BranchManager</b></td><td>Hub / Directorate</td><td>Branch Dashboard, Hub Scorecard, Cascading, Evidence Approval</td></tr>
+                <tr><td><b>Manager</b></td><td>Division / Team</td><td>Manager Dashboard, Tasks, Actuals Review, Team Evaluations</td></tr>
+                <tr><td><b>HrOfficer</b></td><td>HR &amp; Talent</td><td>Competency 360, Improvement Plans (PIP), HR Sync</td></tr>
+                <tr><td><b>Auditor</b></td><td>Read-Only Oversight</td><td>Internal Auditor Dashboard, Score Audit Trail, Evidence Integrity</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+

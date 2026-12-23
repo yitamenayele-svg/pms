@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { Check, CheckCircle2, CopyPlus, Lock, Plus, RotateCcw, TrendingUp, Unlock } from 'lucide-react';
-import { EXECUTIVE_DATASETS, FISCAL_PERIODS, PLANNING_CYCLES } from '../data/epmsData';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Check, CheckCircle2, CopyPlus, Eye, FileEdit, Lock, Plus, RotateCcw, Send, TrendingUp, Unlock, XCircle } from 'lucide-react';
+import { EXECUTIVE_DATASETS, FISCAL_PERIODS, PLANNING_CYCLES, USER_PROFILE } from '../data/epmsData';
 import {
   CASCADE_LINKS,
   KPI_CATALOGUE,
@@ -9,6 +9,7 @@ import {
   type KpiCatalogueRecord,
   type StrategicObjectiveRecord,
 } from '../data/epmsViewsData';
+import { canUserApproveDraft, upsertDraft } from '../utils/draftStore';
 import type { FiscalPeriod, PerspectivePerformance, PlanningCycle, UserRole } from '../types/epms';
 import { KpiMetricStrip, ModuleHeader } from '../components/ui/ModuleWorkspace';
 import {
@@ -33,6 +34,7 @@ import { PerspectiveTrendRechart } from '../components/charts/PerspectiveTrendRe
 import { PerspectiveKpiTrendChart } from '../components/charts/PerspectiveKpiTrendChart';
 import { PerspectiveDrilldownPanel } from '../components/charts/PerspectiveDrilldownPanel';
 import { DuplicateWarningBanner } from '../components/ui/DuplicateWarningBanner';
+import { KpiApprovalDrawer, type KpiApprovalItem } from '../components/ui/KpiApprovalDrawer';
 import {
   CANONICAL_PERSPECTIVES,
   PERSPECTIVE_LABEL_MAP,
@@ -48,9 +50,17 @@ import {
 export function StrategyPlanningView({
   viewId,
   role = 'DirectorGeneral',
+  initialPerspective,
+  initialUnitName,
+  onBackToExecutive,
+  onNavigate,
 }: {
   viewId: string;
   role?: UserRole;
+  initialPerspective?: CanonicalPerspectiveCode;
+  initialUnitName?: string;
+  onBackToExecutive?: () => void;
+  onNavigate?: (viewId: string) => void;
 }) {
   const [perspectives, setPerspectives] = useState<PerspectivePerformance[]>(
     EXECUTIVE_DATASETS['cyc-2026:ALL'].perspectives
@@ -62,8 +72,16 @@ export function StrategyPlanningView({
   const [periods, setPeriods] = useState<FiscalPeriod[]>(FISCAL_PERIODS);
 
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'warning' | 'error' } | null>(null);
-  const [selectedTrendPerspective, setSelectedTrendPerspective] = useState<'ALL' | CanonicalPerspectiveCode>('ALL');
+  const [selectedTrendPerspective, setSelectedTrendPerspective] = useState<'ALL' | CanonicalPerspectiveCode>(
+    initialPerspective ?? 'ALL'
+  );
+  useEffect(() => {
+    if (initialPerspective) {
+      setSelectedTrendPerspective(initialPerspective);
+    }
+  }, [initialPerspective]);
   const [selectedObjective, setSelectedObjective] = useState<StrategicObjectiveRecord | null>(null);
+  const [reviewKpi, setReviewKpi] = useState<KpiCatalogueRecord | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
   const [cascadeTab, setCascadeTab] = useState<'alignment' | 'links'>('alignment');
 
@@ -108,6 +126,8 @@ export function StrategyPlanningView({
     cascadeMode: 'SHARED' as CascadeLinkRecord['cascadeMode'],
     sharedWeightPct: 15,
     completenessPct: 100,
+    targetValue: '' as string,
+    notes: '',
   });
 
   // Cycle Modal (Create / Edit / Clone)
@@ -128,10 +148,17 @@ export function StrategyPlanningView({
     [perspectives]
   );
 
-  const cascadeWeightSum = useMemo(
-    () => cascadeLinks.reduce((s, c) => s + Number(c.sharedWeightPct || 0), 0),
+  const committedCascadeLinks = useMemo(
+    () => cascadeLinks.filter((c) => c.approvalStatus !== 'DRAFT' && c.approvalStatus !== 'REJECTED'),
     [cascadeLinks]
   );
+
+  const cascadeWeightSum = useMemo(
+    () => committedCascadeLinks.reduce((s, c) => s + Number(c.sharedWeightPct || 0), 0),
+    [committedCascadeLinks]
+  );
+
+  const canApprove = canUserApproveDraft(role);
 
   // Real-time duplicate checks & perspective filtering for Objective / KPI / Cascade modals
   const objDuplicateCheck = useMemo(
@@ -312,6 +339,50 @@ export function StrategyPlanningView({
     setObjModal(null);
   }
 
+  function saveObjAsDraft() {
+    const code = objForm.code.trim() || `SO-DRF-${objectives.length + 1}`;
+    const title = objForm.title.trim() || 'Untitled Strategic Objective Draft';
+    const perspCanon = normalizePerspective(objForm.perspective);
+    const perspLabel = perspCanon ? PERSPECTIVE_LABEL_MAP[perspCanon] : '';
+    const refId = objModal?.mode === 'edit' && objModal.item ? objModal.item.id : `obj-drf-${Date.now()}`;
+    const draftObj: StrategicObjectiveRecord = {
+      id: refId,
+      code,
+      title,
+      perspective: perspLabel || 'Unassigned',
+      ownerUnit: objForm.ownerUnit.trim() || USER_PROFILE.unit,
+      weightPct: Number(objForm.weightPct) || 0,
+      kpisCount: objModal?.item?.kpisCount ?? 0,
+      scorePct: objModal?.item?.scorePct ?? 0,
+      status: 'DRAFT',
+    };
+    setObjectives((prev) =>
+      prev.some((o) => o.id === refId) ? prev.map((o) => (o.id === refId ? draftObj : o)) : [draftObj, ...prev]
+    );
+    upsertDraft({
+      id: `drf-${refId}`,
+      code,
+      title,
+      kind: 'OBJECTIVE',
+      status: 'DRAFT',
+      perspective: perspCanon ?? '',
+      parentPlan: 'FY2025-26-BSC',
+      objectiveCode: code,
+      childUnit: objForm.ownerUnit.trim(),
+      ownerUnit: objForm.ownerUnit.trim() || USER_PROFILE.unit,
+      createdBy: USER_PROFILE.fullName,
+      createdByRole: role,
+      weightPct: Number(objForm.weightPct) > 0 ? Number(objForm.weightPct) : null,
+      targetValue: null,
+      notes: 'Saved as draft from Strategic Objectives catalogue (excluded from official roll-ups).',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      sourceRefId: refId,
+    });
+    setObjModal(null);
+    notify(`Saved objective "${code}" as Draft. It will not affect official commitments until submitted.`);
+  }
+
   // --- KPI CRUD ---
   function openKpiModal(mode: 'create' | 'edit', item?: KpiCatalogueRecord) {
     if (mode === 'edit' && item) {
@@ -412,6 +483,56 @@ export function StrategyPlanningView({
     setKpiModal(null);
   }
 
+  function saveKpiAsDraft() {
+    const code = kpiForm.code.trim() || `KPI-DRF-${kpis.length + 1}`;
+    const name = kpiForm.name.trim() || 'Untitled KPI Draft';
+    const perspCanon = normalizePerspective(kpiForm.perspective);
+    const perspLabel = perspCanon ? PERSPECTIVE_LABEL_MAP[perspCanon] : '';
+    const refId = kpiModal?.mode === 'edit' && kpiModal.item ? kpiModal.item.id : `kpi-drf-${Date.now()}`;
+    const draftKpi: KpiCatalogueRecord = {
+      id: refId,
+      code,
+      name,
+      perspective: perspLabel || 'Unassigned',
+      objectiveCode: kpiForm.objectiveCode || '',
+      unitMeasure: kpiForm.unitMeasure || '%',
+      polarity: kpiForm.polarity,
+      weightPct: Number(kpiForm.weightPct) || 0,
+      baseline: Number(kpiForm.baseline) || 0,
+      target: Number(kpiForm.target) || 0,
+      actual: Number(kpiForm.actual) || 0,
+      scorePct: 0,
+      frequency: kpiForm.frequency,
+      status: 'DRAFT',
+    };
+    setKpis((prev) =>
+      prev.some((k) => k.id === refId) ? prev.map((k) => (k.id === refId ? draftKpi : k)) : [draftKpi, ...prev]
+    );
+    upsertDraft({
+      id: `drf-${refId}`,
+      code,
+      title: name,
+      kind: 'KPI',
+      status: 'DRAFT',
+      perspective: perspCanon ?? '',
+      parentPlan: 'FY2025-26-BSC',
+      objectiveCode: kpiForm.objectiveCode || '',
+      childUnit: USER_PROFILE.unit,
+      ownerUnit: USER_PROFILE.unit,
+      createdBy: USER_PROFILE.fullName,
+      createdByRole: role,
+      weightPct: Number(kpiForm.weightPct) > 0 ? Number(kpiForm.weightPct) : null,
+      targetValue: Number(kpiForm.target) > 0 ? Number(kpiForm.target) : null,
+      unitMeasure: kpiForm.unitMeasure || '%',
+      notes: 'Saved as draft from KPI Catalogue (no notifications or scoring roll-up triggered).',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      sourceRefId: refId,
+    });
+    setKpiModal(null);
+    notify(`Saved KPI "${code}" as Draft. Complete required fields and submit from Saved Drafts when ready.`);
+  }
+
   const cascadePerspectiveObjectives = useMemo(
     () => filterByPerspective(objectives, cascadeForm.perspective),
     [objectives, cascadeForm.perspective]
@@ -445,6 +566,8 @@ export function StrategyPlanningView({
         cascadeMode: item.cascadeMode,
         sharedWeightPct: item.sharedWeightPct,
         completenessPct: item.completenessPct,
+        targetValue: item.targetValue != null ? String(item.targetValue) : '',
+        notes: item.notes ?? '',
       });
     } else {
       const defaultObj = objectives[0];
@@ -458,13 +581,84 @@ export function StrategyPlanningView({
         cascadeMode: 'SHARED',
         sharedWeightPct: 10,
         completenessPct: 95,
+        targetValue: '',
+        notes: '',
       });
     }
     setCascadeModal({ mode, item });
   }
 
+  function saveCascadeAsDraft() {
+    // Partial drafts are intentionally allowed: skip strict reconciliation & target completeness checks.
+    const refId = cascadeModal?.mode === 'edit' && cascadeModal.item ? cascadeModal.item.id : `cl-drf-${Date.now()}`;
+    const parsedTarget = cascadeForm.targetValue.trim() !== '' ? Number(cascadeForm.targetValue) : null;
+    const filledChecks = [
+      cascadeForm.parentPlan.trim(),
+      cascadeForm.childUnit.trim(),
+      cascadeForm.objectiveCode.trim(),
+      Number(cascadeForm.sharedWeightPct) > 0 ? 'w' : '',
+      parsedTarget != null && !Number.isNaN(parsedTarget) ? 't' : '',
+    ].filter(Boolean).length;
+    const completenessPct = Math.round((filledChecks / 5) * 100);
+
+    const draftLink: CascadeLinkRecord = {
+      id: refId,
+      parentPlan: cascadeForm.parentPlan.trim() || 'FY2025-26-BSC',
+      childUnit: cascadeForm.childUnit.trim() || 'Unassigned Unit',
+      objectiveCode: cascadeForm.objectiveCode.trim(),
+      cascadeMode: cascadeForm.cascadeMode,
+      sharedWeightPct: Number(cascadeForm.sharedWeightPct) || 0,
+      completenessPct,
+      targetValue: parsedTarget != null && !Number.isNaN(parsedTarget) ? parsedTarget : null,
+      notes: cascadeForm.notes.trim(),
+      approvalStatus: 'DRAFT',
+    };
+
+    setCascadeLinks((prev) =>
+      prev.some((c) => c.id === refId) ? prev.map((c) => (c.id === refId ? draftLink : c)) : [draftLink, ...prev]
+    );
+    upsertDraft({
+      id: `drf-${refId}`,
+      code: draftLink.objectiveCode ? `CL-${draftLink.objectiveCode}` : 'CL-DRAFT',
+      title: `${draftLink.childUnit} — ${draftLink.objectiveCode || 'Pending Objective'} Allocation`,
+      kind: 'CASCADE_LINK',
+      status: 'DRAFT',
+      perspective: cascadeForm.perspective,
+      parentPlan: draftLink.parentPlan,
+      objectiveCode: draftLink.objectiveCode,
+      childUnit: draftLink.childUnit,
+      ownerUnit: USER_PROFILE.unit,
+      createdBy: USER_PROFILE.fullName,
+      createdByRole: role,
+      cascadeMode: draftLink.cascadeMode,
+      weightPct: draftLink.sharedWeightPct > 0 ? draftLink.sharedWeightPct : null,
+      targetValue: draftLink.targetValue ?? null,
+      unitMeasure: '%',
+      notes: draftLink.notes || 'Saved as draft without triggering notifications or weight roll-ups.',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      sourceRefId: refId,
+    });
+    setCascadeModal(null);
+    notify(
+      `Saved cascade allocation for ${draftLink.childUnit} as Draft (${completenessPct}% ready). No notifications or roll-ups triggered.`
+    );
+  }
+
   function submitCascadeForm(e: React.FormEvent) {
     e.preventDefault();
+    if (!cascadeForm.parentPlan.trim() || !cascadeForm.childUnit.trim()) {
+      notify('Parent plan and subordinate unit are required before formal submission.', 'error');
+      return;
+    }
+    if (Number(cascadeForm.sharedWeightPct) <= 0 || Number(cascadeForm.sharedWeightPct) > 100) {
+      notify('Shared weight % must be between 1 and 100 to submit.', 'error');
+      return;
+    }
+    if (cascadeForm.targetValue.trim() === '' || Number.isNaN(Number(cascadeForm.targetValue))) {
+      notify('Target value is required for formal submission. Use "Save as Draft" if still preparing.', 'error');
+      return;
+    }
     const selectedObj = objectives.find((o) => o.code === cascadeForm.objectiveCode);
     const pv = validatePerspectiveAssociation('OBJECTIVE', {
       perspective: cascadeForm.perspective,
@@ -489,27 +683,54 @@ export function StrategyPlanningView({
       );
       return;
     }
+    const parsedTarget = Number(cascadeForm.targetValue);
     const payload = {
-      parentPlan: cascadeForm.parentPlan,
-      childUnit: cascadeForm.childUnit,
+      parentPlan: cascadeForm.parentPlan.trim(),
+      childUnit: cascadeForm.childUnit.trim(),
       objectiveCode: cascadeForm.objectiveCode,
       cascadeMode: cascadeForm.cascadeMode,
       sharedWeightPct: Number(cascadeForm.sharedWeightPct),
-      completenessPct: Number(cascadeForm.completenessPct),
+      completenessPct: 100,
+      targetValue: parsedTarget,
+      notes: cascadeForm.notes.trim(),
     };
     if (cascadeModal?.mode === 'edit' && cascadeModal.item) {
+      const updatedId = cascadeModal.item.id;
       setCascadeLinks((prev) =>
-        prev.map((c) => (c.id === cascadeModal.item!.id ? { ...c, ...payload } : c))
+        prev.map((c) => (c.id === updatedId ? { ...c, ...payload, approvalStatus: 'SUBMITTED' } : c))
       );
-      notify(`Updated cascade assignment for ${payload.childUnit} (${pv.canonicalLabel}).`);
+      upsertDraft({
+        id: `drf-${updatedId}`,
+        code: `CL-${payload.objectiveCode}`,
+        title: `${payload.childUnit} — ${payload.objectiveCode} Allocation`,
+        kind: 'CASCADE_LINK',
+        status: 'SUBMITTED',
+        perspective: cascadeForm.perspective,
+        parentPlan: payload.parentPlan,
+        objectiveCode: payload.objectiveCode,
+        childUnit: payload.childUnit,
+        ownerUnit: USER_PROFILE.unit,
+        createdBy: USER_PROFILE.fullName,
+        createdByRole: role,
+        cascadeMode: payload.cascadeMode,
+        weightPct: payload.sharedWeightPct,
+        targetValue: parsedTarget,
+        unitMeasure: '%',
+        notes: payload.notes,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        submittedAt: new Date().toISOString(),
+        sourceRefId: updatedId,
+      });
+      notify(`Submitted cascade link for ${payload.childUnit} (${pv.canonicalLabel}) for review.`);
     } else {
       const created: CascadeLinkRecord = {
         id: `cl-${Date.now()}`,
         ...payload,
-        approvalStatus: 'PENDING',
+        approvalStatus: 'SUBMITTED',
       };
       setCascadeLinks((prev) => [created, ...prev]);
-      notify(`Added cascade link to ${created.childUnit} under ${pv.canonicalLabel}.`);
+      notify(`Submitted cascade link to ${created.childUnit} under ${pv.canonicalLabel} for approval.`);
     }
     setCascadeModal(null);
   }
@@ -700,6 +921,8 @@ export function StrategyPlanningView({
             kpis={kpis}
             selectedPerspective={selectedTrendPerspective === 'ALL' ? 'FINANCIAL' : selectedTrendPerspective}
             onSelectPerspective={(p) => setSelectedTrendPerspective(p)}
+            initialUnitName={initialUnitName}
+            onBackToExecutive={onBackToExecutive}
           />
         </div>
 
@@ -835,11 +1058,20 @@ export function StrategyPlanningView({
                 </select>
               </FormField>
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <SecondaryButton onClick={() => setObjModal(null)}>Cancel</SecondaryButton>
-              <PrimaryButton type="submit" disabled={!objForm.perspective || objDuplicateCheck.hasExactDuplicate}>
-                Save Objective
-              </PrimaryButton>
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Drafts stay isolated from official scorecards until submitted.
+              </span>
+              <div className="flex items-center gap-2">
+                <SecondaryButton onClick={() => setObjModal(null)}>Cancel</SecondaryButton>
+                <SecondaryButton onClick={saveObjAsDraft}>
+                  <FileEdit className="w-3.5 h-3.5" />
+                  <span>Save as Draft</span>
+                </SecondaryButton>
+                <PrimaryButton type="submit" disabled={!objForm.perspective || objDuplicateCheck.hasExactDuplicate}>
+                  Save &amp; Publish
+                </PrimaryButton>
+              </div>
             </div>
           </form>
         </ModalDialog>
@@ -865,11 +1097,12 @@ export function StrategyPlanningView({
           actions={<CrudToolbar createLabel="New KPI" onCreate={() => openKpiModal('create')} />}
         />
         <ToastBanner message={toast?.msg ?? null} tone={toast?.tone ?? 'success'} onDismiss={() => setToast(null)} />
-        <Panel title="Governed Balanced Scorecard KPIs">
+        <Panel title="Governed Balanced Scorecard KPIs" subtitle="Click any KPI row or Review button to inspect variance metrics and approval audit trail">
           <DataTable
             rows={kpis}
             searchPlaceholder="Search KPIs by code, name, or objective…"
             exportFilename="KPI_Catalogue"
+            onRowClick={(k) => setReviewKpi(k)}
             columns={[
               { key: 'code', label: 'Code', width: '90px' },
               { key: 'name', label: 'KPI Name' },
@@ -885,6 +1118,15 @@ export function StrategyPlanningView({
                 label: 'Actions',
                 render: (k) => (
                   <RowActions
+                    extra={
+                      <button
+                        type="button"
+                        onClick={() => setReviewKpi(k)}
+                        className="px-2 py-1 text-[11px] font-semibold rounded border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer whitespace-nowrap"
+                      >
+                        Review
+                      </button>
+                    }
                     onEdit={() => openKpiModal('edit', k)}
                     onDelete={() =>
                       setConfirmDelete({
@@ -903,6 +1145,49 @@ export function StrategyPlanningView({
             ]}
           />
         </Panel>
+
+        <KpiApprovalDrawer
+          open={!!reviewKpi}
+          onClose={() => setReviewKpi(null)}
+          item={
+            reviewKpi
+              ? ({
+                  id: `kpi:${reviewKpi.id}`,
+                  code: reviewKpi.code,
+                  title: reviewKpi.name,
+                  kicker: 'KPI Contract Variance & Audit Trail',
+                  subtitle: `${reviewKpi.objectiveCode} · ${reviewKpi.frequency}`,
+                  perspective: reviewKpi.perspective,
+                  objectiveCode: reviewKpi.objectiveCode,
+                  periodLabel: 'FY 2025/26',
+                  status: reviewKpi.status,
+                  baseline: reviewKpi.baseline,
+                  target: reviewKpi.target,
+                  actual: reviewKpi.actual,
+                  scorePct: reviewKpi.scorePct,
+                  weightPct: reviewKpi.weightPct,
+                  unitMeasure: reviewKpi.unitMeasure,
+                  direction: reviewKpi.polarity,
+                } satisfies KpiApprovalItem)
+              : null
+          }
+          onDecision={(decision, payload) => {
+            if (!reviewKpi) return;
+            if (decision === 'NOTE') {
+              notify(`Saved variance note for ${reviewKpi.code}.`);
+              return;
+            }
+            const nextStatus: KpiCatalogueRecord['status'] =
+              decision === 'APPROVE' ? 'ON_TRACK' : 'AT_RISK';
+            setKpis((prev) =>
+              prev.map((x) => (x.id === reviewKpi.id ? { ...x, status: nextStatus } : x))
+            );
+            notify(
+              `${decision === 'APPROVE' ? 'Approved' : decision === 'RETURN' ? 'Returned' : 'Rejected'} ${reviewKpi.code} — ${payload.comment}`,
+              decision === 'APPROVE' ? 'success' : 'warning'
+            );
+          }}
+        />
 
         <ModalDialog
           open={!!kpiModal}
@@ -982,11 +1267,20 @@ export function StrategyPlanningView({
                 <input type="number" step="0.1" className={INPUT_CLS} value={kpiForm.actual} onChange={(e) => setKpiForm((f) => ({ ...f, actual: Number(e.target.value) }))} />
               </FormField>
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <SecondaryButton onClick={() => setKpiModal(null)}>Cancel</SecondaryButton>
-              <PrimaryButton type="submit" disabled={!kpiForm.perspective || !kpiForm.objectiveCode || kpiDuplicateCheck.hasExactDuplicate}>
-                Save KPI
-              </PrimaryButton>
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Save incomplete KPIs as Draft before submitting.
+              </span>
+              <div className="flex items-center gap-2">
+                <SecondaryButton onClick={() => setKpiModal(null)}>Cancel</SecondaryButton>
+                <SecondaryButton onClick={saveKpiAsDraft}>
+                  <FileEdit className="w-3.5 h-3.5" />
+                  <span>Save as Draft</span>
+                </SecondaryButton>
+                <PrimaryButton type="submit" disabled={!kpiForm.perspective || !kpiForm.objectiveCode || kpiDuplicateCheck.hasExactDuplicate}>
+                  Save &amp; Submit KPI
+                </PrimaryButton>
+              </div>
             </div>
           </form>
         </ModalDialog>
@@ -1031,17 +1325,25 @@ export function StrategyPlanningView({
               createLabel="New Cascade Link"
               onCreate={() => openCascadeModal('create')}
               extraActions={
-                <SecondaryButton
-                  onClick={() =>
-                    notify(
-                      `Validated ${cascadeLinks.length} cascading assignments: total shared weight = ${cascadeWeightSum}% (Target 100%).`,
-                      cascadeWeightSum === 100 ? 'success' : 'warning'
-                    )
-                  }
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Run Reconciliation Audit</span>
-                </SecondaryButton>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onNavigate && (
+                    <SecondaryButton onClick={() => onNavigate('cascading-drafts')}>
+                      <FileEdit className="w-3.5 h-3.5" />
+                      <span>Open Saved Drafts</span>
+                    </SecondaryButton>
+                  )}
+                  <SecondaryButton
+                    onClick={() =>
+                      notify(
+                        `Validated ${committedCascadeLinks.length} committed cascading assignments (excluding drafts): total shared weight = ${cascadeWeightSum}% (Target 100%).`,
+                        cascadeWeightSum === 100 ? 'success' : 'warning'
+                      )
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Run Reconciliation Audit</span>
+                  </SecondaryButton>
+                </div>
               }
             />
           }
@@ -1049,22 +1351,54 @@ export function StrategyPlanningView({
 
         <KpiMetricStrip
           items={[
-            { label: 'Cascaded Hub Links', value: cascadeLinks.length, note: 'Linked to FY 2025/26 HQ Plan', tone: 'teal' },
             {
-              label: 'Combined Cascade Weight',
-              value: `${cascadeWeightSum}%`,
-              note: cascadeWeightSum === 100 ? 'Exact 100% reconciliation' : 'Review weight split',
-              tone: cascadeWeightSum === 100 ? 'emerald' : 'amber',
+              label: 'Draft (Uncommitted)',
+              value: cascadeLinks.filter((c) => c.approvalStatus === 'DRAFT').length,
+              note: 'Excluded from roll-ups & notifications',
+              tone: 'amber',
             },
-            { label: 'Approved Links', value: cascadeLinks.filter((c) => c.approvalStatus === 'APPROVED').length, note: 'Signed off by Planning Directorate', tone: 'emerald' },
             {
-              label: 'Avg Completeness',
-              value: `${(cascadeLinks.reduce((s, c) => s + c.completenessPct, 0) / Math.max(1, cascadeLinks.length)).toFixed(1)}%`,
-              note: 'Target gate: 100%',
+              label: 'Submitted / Review',
+              value: cascadeLinks.filter(
+                (c) =>
+                  c.approvalStatus === 'SUBMITTED' ||
+                  c.approvalStatus === 'UNDER_REVIEW' ||
+                  c.approvalStatus === 'PENDING'
+              ).length,
+              note: 'Awaiting governance sign-off',
+              tone: 'teal',
+            },
+            {
+              label: 'Approved Commitments',
+              value: cascadeLinks.filter((c) => c.approvalStatus === 'APPROVED').length,
+              note: `Committed weight sum: ${cascadeWeightSum}%`,
+              tone: 'emerald',
+            },
+            {
+              label: 'Returned / Rejected',
+              value: cascadeLinks.filter(
+                (c) => c.approvalStatus === 'RETURNED' || c.approvalStatus === 'REJECTED'
+              ).length,
+              note: 'Needs revision & resubmission',
               tone: 'amber',
             },
           ]}
         />
+
+        <div className="mb-4 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Draft Isolation Active:</strong> Saving a cascading allocation as <strong>Draft</strong> allows incomplete fields and does <strong>not</strong> affect official weight reconciliation, trigger notifications, or start approval workflows until formally submitted.
+          </span>
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('cascading-drafts')}
+              className="font-semibold underline underline-offset-2 hover:text-amber-700 dark:hover:text-amber-100 cursor-pointer whitespace-nowrap"
+            >
+              Manage All Saved Drafts →
+            </button>
+          )}
+        </div>
 
         <ToastBanner message={toast?.msg ?? null} tone={toast?.tone ?? 'success'} onDismiss={() => setToast(null)} />
 
@@ -1130,35 +1464,91 @@ export function StrategyPlanningView({
                       })
                     }
                     extra={
-                      c.approvalStatus !== 'APPROVED' ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCascadeLinks((prev) =>
-                              prev.map((x) => (x.id === c.id ? { ...x, approvalStatus: 'APPROVED' } : x))
-                            );
-                            notify(`Approved cascade link for ${c.childUnit}.`);
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded bg-[#16a34a] text-white hover:bg-[#15803d] cursor-pointer"
-                        >
-                          <Check className="w-3 h-3" />
-                          <span>Approve</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCascadeLinks((prev) =>
-                              prev.map((x) => (x.id === c.id ? { ...x, approvalStatus: 'RETURNED' } : x))
-                            );
-                            notify(`Returned cascade link for ${c.childUnit}.`, 'warning');
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Return</span>
-                        </button>
-                      )
+                      <div className="inline-flex items-center gap-1">
+                        {(c.approvalStatus === 'DRAFT' || c.approvalStatus === 'RETURNED') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!c.objectiveCode || !c.childUnit || Number(c.sharedWeightPct) <= 0 || c.targetValue == null) {
+                                openCascadeModal('edit', c);
+                                notify(
+                                  `Complete required fields (Objective, Weight %, Target Value) before submitting ${c.childUnit}.`,
+                                  'warning'
+                                );
+                                return;
+                              }
+                              setCascadeLinks((prev) =>
+                                prev.map((x) => (x.id === c.id ? { ...x, approvalStatus: 'SUBMITTED', completenessPct: 100 } : x))
+                              );
+                              notify(`Submitted cascade link for ${c.childUnit} for review and approval.`);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded bg-[#16a34a] text-white hover:bg-[#15803d] cursor-pointer whitespace-nowrap"
+                          >
+                            <Send className="w-3 h-3" />
+                            <span>Submit</span>
+                          </button>
+                        )}
+                        {(c.approvalStatus === 'SUBMITTED' || c.approvalStatus === 'PENDING') && canApprove && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCascadeLinks((prev) =>
+                                prev.map((x) => (x.id === c.id ? { ...x, approvalStatus: 'UNDER_REVIEW' } : x))
+                              );
+                              notify(`Started review for ${c.childUnit}.`);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300 cursor-pointer whitespace-nowrap"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Start Review</span>
+                          </button>
+                        )}
+                        {(c.approvalStatus === 'SUBMITTED' || c.approvalStatus === 'UNDER_REVIEW' || c.approvalStatus === 'PENDING') && canApprove && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCascadeLinks((prev) =>
+                                  prev.map((x) => (x.id === c.id ? { ...x, approvalStatus: 'APPROVED' } : x))
+                                );
+                                notify(`Approved cascade link for ${c.childUnit}.`);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded bg-[#16a34a] text-white hover:bg-[#15803d] cursor-pointer whitespace-nowrap"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>Approve</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCascadeLinks((prev) =>
+                                  prev.map((x) => (x.id === c.id ? { ...x, approvalStatus: 'REJECTED' } : x))
+                                );
+                                notify(`Rejected cascade link for ${c.childUnit}.`, 'warning');
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 cursor-pointer whitespace-nowrap"
+                            >
+                              <XCircle className="w-3 h-3" />
+                              <span>Reject</span>
+                            </button>
+                          </>
+                        )}
+                        {(c.approvalStatus === 'APPROVED' || c.approvalStatus === 'SUBMITTED' || c.approvalStatus === 'UNDER_REVIEW') && canApprove && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCascadeLinks((prev) =>
+                                prev.map((x) => (x.id === c.id ? { ...x, approvalStatus: 'RETURNED' } : x))
+                              );
+                              notify(`Returned cascade link for ${c.childUnit} for revision.`, 'warning');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 cursor-pointer whitespace-nowrap"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Return</span>
+                          </button>
+                        )}
+                      </div>
                     }
                   />
                 ),
@@ -1221,7 +1611,7 @@ export function StrategyPlanningView({
                 </select>
               </FormField>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <FormField label="Cascade Mode">
                 <select className={INPUT_CLS} value={cascadeForm.cascadeMode} onChange={(e) => setCascadeForm((f) => ({ ...f, cascadeMode: e.target.value as CascadeLinkRecord['cascadeMode'] }))}>
                   <option value="SHARED">SHARED</option>
@@ -1232,7 +1622,26 @@ export function StrategyPlanningView({
               <FormField label="Shared Weight %">
                 <input type="number" className={INPUT_CLS} value={cascadeForm.sharedWeightPct} onChange={(e) => setCascadeForm((f) => ({ ...f, sharedWeightPct: Number(e.target.value) }))} />
               </FormField>
+              <FormField label="Target Value (req. on Submit)">
+                <input
+                  type="number"
+                  step="0.1"
+                  placeholder="Optional for draft"
+                  className={INPUT_CLS}
+                  value={cascadeForm.targetValue}
+                  onChange={(e) => setCascadeForm((f) => ({ ...f, targetValue: e.target.value }))}
+                />
+              </FormField>
             </div>
+            <FormField label="Working Notes / Draft Remarks">
+              <textarea
+                rows={2}
+                placeholder="Notes saved with draft (not broadcast until submitted)…"
+                className={INPUT_CLS}
+                value={cascadeForm.notes}
+                onChange={(e) => setCascadeForm((f) => ({ ...f, notes: e.target.value }))}
+              />
+            </FormField>
             {duplicateCascadeLink && (
               <div className="rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50/90 dark:bg-red-950/35 px-3 py-2 text-xs text-red-800 dark:text-red-200 flex items-center justify-between gap-2">
                 <span>
@@ -1248,14 +1657,24 @@ export function StrategyPlanningView({
                 </button>
               </div>
             )}
-            <div className="flex justify-end gap-2 pt-2">
-              <SecondaryButton onClick={() => setCascadeModal(null)}>Cancel</SecondaryButton>
-              <PrimaryButton
-                type="submit"
-                disabled={!!duplicateCascadeLink || cascadePerspectiveObjectives.length === 0 || !cascadeForm.objectiveCode}
-              >
-                Save Cascade Link
-              </PrimaryButton>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Save incomplete allocations as Draft. Full validation runs on Submit.
+              </span>
+              <div className="flex items-center gap-2">
+                <SecondaryButton onClick={() => setCascadeModal(null)}>Cancel</SecondaryButton>
+                <SecondaryButton onClick={saveCascadeAsDraft}>
+                  <FileEdit className="w-3.5 h-3.5" />
+                  <span>Save as Draft</span>
+                </SecondaryButton>
+                <PrimaryButton
+                  type="submit"
+                  disabled={!!duplicateCascadeLink || cascadePerspectiveObjectives.length === 0 || !cascadeForm.objectiveCode}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Validate &amp; Submit</span>
+                </PrimaryButton>
+              </div>
             </div>
           </form>
         </ModalDialog>

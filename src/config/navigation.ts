@@ -5,7 +5,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'dashboards',
     label: 'Dashboards',
     labelAm: 'ዳሽቦርዶች',
-    labelAr: 'لوحات المعلومات',
     iconName: 'LayoutDashboard',
     items: [
       {
@@ -13,7 +12,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
         path: '/Dashboard/Executive',
         label: 'Executive Dashboard',
         labelAm: 'የስራ አስፈፃሚ ዳሽቦርድ',
-        labelAr: 'لوحة القيادة التنفيذية',
         iconName: 'TrendingUp',
         groupId: 'dashboards',
         summary: 'Enterprise Balanced Scorecard intelligence, gauges, unit comparisons, 5×5 risk matrix, and snapshot governance.',
@@ -68,7 +66,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'strategy',
     label: 'Strategy & Planning',
     labelAm: 'ስትራቴጂና እቅድ',
-    labelAr: 'الاستراتيجية والتخطيط',
     iconName: 'Compass',
     items: [
       {
@@ -133,7 +130,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'cascading',
     label: 'Cascading & Cloning',
     labelAm: 'ማውረድና መቅዳት',
-    labelAr: 'التسلسل والاستنساخ',
     iconName: 'GitBranch',
     items: [
       {
@@ -143,6 +139,14 @@ export const NAV_GROUPS: NavGroupConfig[] = [
         iconName: 'CopyPlus',
         groupId: 'cascading',
         summary: 'Parent-to-child strategic plan cascading, shared/split weight assignment, and cycle cloning validation.',
+      },
+      {
+        id: 'cascading-drafts',
+        path: '/Cascading/Drafts',
+        label: 'Saved Drafts',
+        iconName: 'FileEdit',
+        groupId: 'cascading',
+        summary: 'Save partially completed cascading targets, objectives, and KPI assignments as drafts, resume editing, and submit when ready.',
       },
       {
         id: 'cascading-completeness',
@@ -166,7 +170,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'portfolio',
     label: 'Portfolio & Initiatives',
     labelAm: 'ፕሮጀክቶች',
-    labelAr: 'المحفظة والمبادرات',
     iconName: 'Briefcase',
     items: [
       {
@@ -199,7 +202,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'execution',
     label: 'Execution & Actuals',
     labelAm: 'አፈፃፀም',
-    labelAr: 'التنفيذ والنتائج',
     iconName: 'Activity',
     items: [
       {
@@ -248,7 +250,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'scoring',
     label: 'Scoring & Evaluation',
     labelAm: 'ምዘናና ውጤት',
-    labelAr: 'التقييم والنتائج',
     iconName: 'Award',
     items: [
       {
@@ -305,7 +306,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'people',
     label: 'Talent & Growth',
     labelAm: 'የሰው ሀብት ልማት',
-    labelAr: 'المواهب والتطوير',
     iconName: 'HeartHandshake',
     items: [
       {
@@ -422,7 +422,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'governance',
     label: 'Risk & Governance',
     labelAm: 'ስጋትና ቁጥጥር',
-    labelAr: 'المخاطر والحوكمة',
     iconName: 'ShieldAlert',
     items: [
       {
@@ -447,7 +446,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'org',
     label: 'Organisation',
     labelAm: 'ተቋማዊ መዋቅር',
-    labelAr: 'الهيكل التنظيمي',
     iconName: 'Sitemap',
     items: [
       {
@@ -488,7 +486,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'workflow',
     label: 'Workflow & Reporting',
     labelAm: 'የስራ ፍሰትና ሪፖርት',
-    labelAr: 'سير العمل والتقارير',
     iconName: 'FileBarChart2',
     items: [
       {
@@ -546,7 +543,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     id: 'admin',
     label: 'Administration',
     labelAm: 'አስተዳደር',
-    labelAr: 'الإدارة',
     iconName: 'Settings',
     allowedRoles: ['DirectorGeneral', 'PlanningDirector', 'HrOfficer', 'SystemAdmin'],
     items: [
@@ -652,12 +648,10 @@ export function isRoleAllowed(allowedRoles: UserRole[] | undefined, activeRole: 
 
 export function getLocalizedGroupLabel(group: NavGroupConfig, locale: LocaleCode): string {
   if (locale === 'am' && group.labelAm) return group.labelAm;
-  if (locale === 'ar' && group.labelAr) return group.labelAr;
   return group.label;
 }
 
 export function getLocalizedItemLabel(item: NavItemConfig, locale: LocaleCode): string {
   if (locale === 'am' && item.labelAm) return item.labelAm;
-  if (locale === 'ar' && item.labelAr) return item.labelAr;
   return item.label;
 }

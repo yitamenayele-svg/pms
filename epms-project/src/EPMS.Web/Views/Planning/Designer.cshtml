@@ -3,7 +3,7 @@
     bool canConfigure = User.IsInRole("SystemAdmin") || User.IsInRole("PlanningDirector");
     ViewData["PageTitle"] = "Enterprise Strategic Plan Designer";
     ViewData["PageSub"] = "Design hierarchical Balanced Scorecard plans, validate weights, manage targets & formulas, reorder via drag-and-drop, and schedule delivery timelines.";
-    ViewData["HeaderLinks"] = new (string, string)[] { ("Cascading Workbench", "/Cascading/Workbench"), ("All Cycles", "/Planning/Cycles") };
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Strategy Planning", "/Planning/Strategy"), ("Cascading Workbench", "/Cascading/Workbench"), ("All Cycles", "/Planning/Cycles") };
 }
 
 <partial name="_PageHeader" />
@@ -20,6 +20,7 @@
         <span id="statusWeightSummary" class="epms-tabular">Validating hierarchy weights…</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span id="statusGlobalFilterBadge" class="badge blue">All Scopes</span>
         <span id="statusSelectionLabel" class="epms-muted">No node selected</span>
         <span id="statusDirtyFlag" class="badge amber" hidden>Unsaved changes</span>
     </div>

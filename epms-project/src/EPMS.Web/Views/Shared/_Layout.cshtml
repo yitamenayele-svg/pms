@@ -22,7 +22,7 @@
     var currentCulture = System.Globalization.CultureInfo.CurrentUICulture.Name;
 }
 <!DOCTYPE html>
-<html lang="@System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName" dir="@(EPMS.Web.Services.UiStrings.IsRtl ? "rtl" : "ltr")" data-theme="@(isDark ? "dark" : "light")">
+<html lang="@System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName" dir="ltr" data-theme="@(isDark ? "dark" : "light")">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -99,7 +99,6 @@
                     <span class="lang-switch" aria-label="@EPMS.Web.Services.UiStrings.Get("topbar.language")">
                         <a class="@(currentCulture.StartsWith("en") ? "active" : "")" href="/Account/SetLanguage?culture=en-US&amp;returnUrl=@Uri.EscapeDataString(Context.Request.Path + Context.Request.QueryString)">EN</a>
                         <a class="@(currentCulture.StartsWith("am") ? "active" : "")" href="/Account/SetLanguage?culture=am-ET&amp;returnUrl=@Uri.EscapeDataString(Context.Request.Path + Context.Request.QueryString)">አማርኛ</a>
-                        <a class="@(currentCulture.StartsWith("ar") ? "active" : "")" href="/Account/SetLanguage?culture=ar-EG&amp;returnUrl=@Uri.EscapeDataString(Context.Request.Path + Context.Request.QueryString)">العربية</a>
                     </span>
                     <button id="epmsThemeToggle" type="button" class="epms-icon-btn" title="Switch Light / Dark Theme" aria-label="Switch Light / Dark Theme">
                         <i id="epmsThemeIcon" class="dx-icon @(isDark ? "sun" : "moon")"></i>
@@ -130,6 +129,7 @@
                     </form>
                 </header>
                 <main class="epms-content" id="epmsMain" tabindex="-1">
+                    <div id="epmsGlobalFilterBar" class="epms-global-filter-bar no-print" aria-label="Global scorecard filters" style="margin-bottom:12px;padding:6px 12px;background:var(--epms-surface,#ffffff);border:1px solid var(--epms-border,#e2e8f0);border-radius:8px;"></div>
                     @RenderBody()
                 </main>
                 <footer class="epms-footer">
@@ -151,6 +151,7 @@
         if (window.epms) {
             window.epms.initShell();
             window.epms.bindGlobalSearch('#epmsGlobalSearch');
+            if (window.epms.initGlobalFilterBar) window.epms.initGlobalFilterBar('#epmsGlobalFilterBar');
         }
     </script>
     @RenderSection("Scripts", required: false)

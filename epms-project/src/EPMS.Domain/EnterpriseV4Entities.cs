@@ -375,7 +375,7 @@ public class Translation
     public Guid TranslationId { get; set; } = Guid.NewGuid();
     public string EntityType { get; set; } = string.Empty;
     public Guid EntityId { get; set; }
-    public string LanguageCode { get; set; } = "am"; // en | am | ar
+    public string LanguageCode { get; set; } = "am"; // en | am
     public string FieldName { get; set; } = string.Empty;
     public string TranslatedText { get; set; } = string.Empty;
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();
