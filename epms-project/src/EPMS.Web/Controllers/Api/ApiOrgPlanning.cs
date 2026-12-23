@@ -20,9 +20,25 @@ public sealed class ApiOrgPlanningController : ControllerBase
     private readonly IAuditService _audit;
     private readonly ICurrentUser _user;
     private readonly CascadingCloneService _cloneService;
+    private readonly StrategicPlanningService _planning;
 
-    public ApiOrgPlanningController(EpmsDbContext db, IAuditService audit, ICurrentUser user, CascadingCloneService cloneService)
-    { _db = db; _audit = audit; _user = user; _cloneService = cloneService; }
+    private bool IsAdmin => _user.Roles.Any(r => string.Equals(r, ScoringCodes.RoleSystemAdmin, StringComparison.OrdinalIgnoreCase));
+
+    private IActionResult MapPlanningError(Exception ex) => ex switch
+    {
+        KeyNotFoundException => NotFound(new { error = "ERR_NOT_FOUND", details = ex.Message }),
+        InvalidOperationException when ex.Message.StartsWith("ERR_INVALID_TRANSITION", StringComparison.Ordinal)
+            || ex.Message.StartsWith("ERR_SOD_VIOLATION", StringComparison.Ordinal)
+            || ex.Message.StartsWith("ERR_CYCLE_CLOSED", StringComparison.Ordinal)
+            || ex.Message.StartsWith("ERR_PLAN_NOT_READY", StringComparison.Ordinal)
+            || ex.Message.StartsWith("ERR_ORG_NOT_READY", StringComparison.Ordinal)
+            => Conflict(new { error = "ERR_CONFLICT", details = ex.Message }),
+        InvalidOperationException => BadRequest(new { error = "ERR_VALIDATION", details = ex.Message }),
+        _ => StatusCode(500, new { error = "ERR_INTERNAL", details = "An unexpected error occurred." })
+    };
+
+    public ApiOrgPlanningController(EpmsDbContext db, IAuditService audit, ICurrentUser user, CascadingCloneService cloneService, StrategicPlanningService planning)
+    { _db = db; _audit = audit; _user = user; _cloneService = cloneService; _planning = planning; }
 
     private async Task<IActionResult> PagedAsync<T>(IQueryable<T> q, int page, int pageSize)
     {
@@ -51,20 +67,25 @@ public sealed class ApiOrgPlanningController : ControllerBase
     [Authorize(Policy = EpmsPolicies.OrgManage)]
     public async Task<IActionResult> CreateUnit(UnitRequest req)
     {
-        string parentPath = "ENT/";
-        byte stage = req.LevelStage == 0 ? (byte)2 : req.LevelStage;
+        if (string.IsNullOrWhiteSpace(req.UnitCode) || string.IsNullOrWhiteSpace(req.NameEn))
+            return BadRequest(new { error = "ERR_VALIDATION", details = "UnitCode and NameEn are required." });
+        var code = req.UnitCode.Trim().ToUpperInvariant();
+        if (await _db.OrganizationalUnits.AnyAsync(u => u.UnitCode == code && u.EffectiveTo == null))
+            return Conflict(new { error = "ERR_DUPLICATE_UNIT", details = $"Active unit code '{code}' already exists." });
+        string? parentPath = null;
+        byte stage = req.LevelStage == 0 ? (byte)1 : req.LevelStage;
         if (req.ParentUnitId is Guid pid)
         {
-            var parent = await _db.OrganizationalUnits.FirstOrDefaultAsync(u => u.UnitId == pid);
+            var parent = await _db.OrganizationalUnits.FirstOrDefaultAsync(u => u.UnitId == pid && u.EffectiveTo == null);
             if (parent is null) return BadRequest(new { error = "Parent unit not found" });
-            parentPath = parent.HierarchyPathText + req.UnitCode + "/";
-            if (stage == 2) stage = (byte)(parent.LevelStage + 1);
+            parentPath = parent.HierarchyPathText;
+            if (req.LevelStage == 0) stage = (byte)Math.Min(7, parent.LevelStage + 1);
         }
         var unit = new OrganizationalUnit
         {
-            UnitCode = req.UnitCode, NameEn = req.NameEn, NameAm = req.NameAm, ParentUnitId = req.ParentUnitId,
+            UnitCode = code, NameEn = req.NameEn.Trim(), NameAm = req.NameAm, ParentUnitId = req.ParentUnitId,
             LevelStage = stage, UnitType = req.UnitType, ManagerEmployeeId = req.ManagerEmployeeId, RegionCode = req.RegionCode,
-            HierarchyPathText = parentPath, HierarchyPath = "", EffectiveFrom = DateTime.Today, CreatedAtUtc = DateTimeOffset.UtcNow, CreatedBy = _user.UserId ?? "system", IsActive = true
+            HierarchyPathText = OrgHierarchyValidator.NormalizeHierarchyPath(parentPath, code), HierarchyPath = "", EffectiveFrom = DateTime.Today, CreatedAtUtc = DateTimeOffset.UtcNow, CreatedBy = _user.UserId ?? "system", IsActive = true
         };
         _db.OrganizationalUnits.Add(unit);
         await _db.SaveChangesAsync();
@@ -78,6 +99,13 @@ public sealed class ApiOrgPlanningController : ControllerBase
     {
         var unit = await _db.OrganizationalUnits.FirstOrDefaultAsync(u => u.UnitId == unitId);
         if (unit is null) return NotFound();
+        if (req.ParentUnitId != unit.ParentUnitId)
+        {
+            var edges = await _db.OrganizationalUnits.AsNoTracking().Where(u => u.EffectiveTo == null)
+                .Select(u => new { u.UnitId, u.ParentUnitId }).ToListAsync();
+            if (OrgHierarchyValidator.WouldCreateUnitCycle(edges.Select(e => (e.UnitId, e.ParentUnitId)), unitId, req.ParentUnitId))
+                return BadRequest(new { error = "ERR_UNIT_CYCLE", details = "Reparenting would create a circular organizational hierarchy." });
+        }
         unit.NameEn = req.NameEn; unit.NameAm = req.NameAm; unit.UnitType = req.UnitType;
         unit.ManagerEmployeeId = req.ManagerEmployeeId; unit.RegionCode = req.RegionCode;
         await _db.SaveChangesAsync();
@@ -132,14 +160,29 @@ public sealed class ApiOrgPlanningController : ControllerBase
     [Authorize(Policy = EpmsPolicies.OrgManage)]
     public async Task<IActionResult> CreateAssignment(AssignmentRequest req)
     {
+        var valErrors = OrgHierarchyValidator.ValidateAssignment(req.AssignmentType, DateTime.Today, null, req.AllocationPct, req.EmployeeId, req.UnitId, req.SupervisorId);
+        valErrors = valErrors.Where(e => !e.Contains("EffectiveTo")).ToList(); // keep legacy callers working if omitting end date
+        if (valErrors.Count > 0) return BadRequest(new { error = "ERR_VALIDATION", details = string.Join(" ", valErrors) });
+
+        if (req.SupervisorId is Guid supId && supId != Guid.Empty)
+        {
+            var edges = await _db.Employees.AsNoTracking().Where(e => e.EmploymentStatus == "ACTIVE")
+                .Select(e => new { e.EmployeeId, e.SupervisorEmployeeId }).ToListAsync();
+            if (OrgHierarchyValidator.WouldCreateSupervisorCycle(edges.Select(e => (e.EmployeeId, e.SupervisorEmployeeId)), req.EmployeeId, supId))
+                return BadRequest(new { error = "ERR_SUPERVISOR_CYCLE", details = "Assignment would create a circular reporting relationship." });
+        }
+
+        var normType = (req.AssignmentType ?? "PRIMARY").Trim().ToUpperInvariant();
         var a = new EmployeeAssignment
         {
             EmployeeId = req.EmployeeId, UnitId = req.UnitId, SupervisorId = req.SupervisorId,
-            AssignmentType = req.AssignmentType, AllocationPct = req.AllocationPct, IsPrimaryScorecard = req.IsPrimaryScorecard,
+            AssignmentType = normType, IsActing = normType is "ACTING" or "TEMPORARY",
+            AllocationPct = req.AllocationPct, IsPrimaryScorecard = req.IsPrimaryScorecard,
             EffectiveFrom = DateTime.Today, CreatedAtUtc = DateTimeOffset.UtcNow, CreatedBy = _user.UserId ?? "system"
         };
         _db.EmployeeAssignments.Add(a);
         await _db.SaveChangesAsync();
+        await _audit.AppendAsync("EmployeeAssignment", a.AssignmentId, "CREATED", _user.UserId, null, $"{req.EmployeeId}@{req.UnitId}", null);
         return Created($"/api/v1/employees/{req.EmployeeId}", a);
     }
 
@@ -266,6 +309,14 @@ public sealed class ApiOrgPlanningController : ControllerBase
         var cycle = await _db.PlanningCycles.FirstOrDefaultAsync(c => c.CycleId == cycleId);
         if (cycle is null) return NotFound();
         if (cycle.Status == "CLOSED") return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Closed plans cannot be edited." });
+        if (string.IsNullOrWhiteSpace(req.FiscalYearLabel)) return BadRequest(new { error = "FiscalYearLabel is required." });
+        if (req.EndDateUtc <= req.StartDateUtc) return BadRequest(new { error = "ERR_INVALID_DATES", details = "EndDateUtc must be strictly after StartDateUtc." });
+        if (req.ParentCycleId != cycle.ParentCycleId)
+        {
+            var edges = await _db.PlanningCycles.AsNoTracking().Select(c => new { c.CycleId, c.ParentCycleId }).ToListAsync();
+            if (PlanningValidators.WouldCreatePlanCycle(edges.Select(e => (e.CycleId, e.ParentCycleId)), cycleId, req.ParentCycleId))
+                return BadRequest(new { error = "ERR_PLAN_CYCLE", details = "Setting this parent plan would create a circular plan hierarchy." });
+        }
         cycle.FiscalYearLabel = req.FiscalYearLabel.Trim();
         cycle.PlanCode = string.IsNullOrWhiteSpace(req.PlanCode) ? cycle.PlanCode : req.PlanCode.Trim();
         cycle.PlanType = string.IsNullOrWhiteSpace(req.PlanType) ? cycle.PlanType : req.PlanType.ToUpperInvariant();
@@ -275,9 +326,9 @@ public sealed class ApiOrgPlanningController : ControllerBase
         cycle.CalendarType = req.CalendarType;
         cycle.StartDateUtc = req.StartDateUtc;
         cycle.EndDateUtc = req.EndDateUtc;
-        cycle.CapPolicyDefaultPct = req.CapPolicyDefaultPct;
-        cycle.PipTriggerThresholdPct = req.PipTriggerThresholdPct;
-        cycle.AdvisoryWarningThresholdPct = req.AdvisoryWarningThresholdPct;
+        cycle.CapPolicyDefaultPct = req.CapPolicyDefaultPct >= 100m ? req.CapPolicyDefaultPct : cycle.CapPolicyDefaultPct;
+        cycle.PipTriggerThresholdPct = Math.Clamp(req.PipTriggerThresholdPct, 0m, 100m);
+        cycle.AdvisoryWarningThresholdPct = Math.Clamp(req.AdvisoryWarningThresholdPct, 0m, 100m);
         await _db.SaveChangesAsync();
         await _audit.AppendAsync("PlanningCycle", cycle.CycleId, "UPDATED", _user.UserId, null, cycle.FiscalYearLabel, null);
         return Ok(cycle);
@@ -289,17 +340,12 @@ public sealed class ApiOrgPlanningController : ControllerBase
     [Authorize(Policy = EpmsPolicies.PlanningConfigure)]
     public async Task<IActionResult> TransitionCycle(Guid cycleId, CycleTransitionRequest req)
     {
-        var cycle = await _db.PlanningCycles.FirstOrDefaultAsync(c => c.CycleId == cycleId);
-        if (cycle is null) return NotFound();
-        var (ok, nextStatus, err) = PlanningValidators.ValidateCycleTransition(cycle.Status, req.Action);
-        if (!ok) return Conflict(new { error = "ERR_INVALID_TRANSITION", details = err });
-        cycle.Status = nextStatus;
-        if (nextStatus == "APPROVED") { cycle.ApprovedBy = _user.UserId; cycle.ApprovedAtUtc = DateTimeOffset.UtcNow; }
-        else if (nextStatus == "ACTIVE") { cycle.ActivatedAtUtc = DateTimeOffset.UtcNow; }
-        else if (nextStatus == "CLOSED") { cycle.ClosedAtUtc = DateTimeOffset.UtcNow; }
-        await _db.SaveChangesAsync();
-        await _audit.AppendAsync("PlanningCycle", cycleId, $"CYCLE_{req.Action.ToUpperInvariant()}", _user.UserId, null, nextStatus, null);
-        return Ok(cycle);
+        try
+        {
+            var cycle = await _planning.TransitionCycleAsync(cycleId, req.Action, req.Comment, _user.UserId ?? "system", IsAdmin, HttpContext.RequestAborted);
+            return Ok(cycle);
+        }
+        catch (Exception ex) { return MapPlanningError(ex); }
     }
 
     [HttpDelete("cycles/{cycleId:guid}")]
@@ -365,9 +411,15 @@ public sealed class ApiOrgPlanningController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(req.PerspectiveCode) || string.IsNullOrWhiteSpace(req.NameEn))
             return BadRequest(new { error = "PerspectiveCode and NameEn are required." });
+        var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == req.CycleId);
+        if (cycle is null) return BadRequest(new { error = "ERR_CYCLE_NOT_FOUND", details = "Planning cycle not found." });
+        if (cycle.Status == "CLOSED") return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot add perspectives to a closed planning cycle." });
+        var code = req.PerspectiveCode.Trim().ToUpperInvariant();
+        if (await _db.Perspectives.AnyAsync(x => x.CycleId == req.CycleId && x.PerspectiveCode == code))
+            return Conflict(new { error = "ERR_DUPLICATE_PERSPECTIVE", details = $"Perspective code '{code}' already exists in this planning cycle." });
         var p = new Perspective
         {
-            CycleId = req.CycleId, PerspectiveCode = req.PerspectiveCode.ToUpperInvariant(), NameEn = req.NameEn.Trim(),
+            CycleId = req.CycleId, PerspectiveCode = code, NameEn = req.NameEn.Trim(),
             NameAm = req.NameAm, WeightPct = Math.Clamp(req.WeightPct, 0, 100), DisplayOrder = req.DisplayOrder, IsActive = req.IsActive
         };
         _db.Perspectives.Add(p);
@@ -382,7 +434,12 @@ public sealed class ApiOrgPlanningController : ControllerBase
     {
         var p = await _db.Perspectives.FirstOrDefaultAsync(x => x.PerspectiveId == perspectiveId);
         if (p is null) return NotFound();
-        p.PerspectiveCode = req.PerspectiveCode.ToUpperInvariant();
+        var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == p.CycleId);
+        if (cycle is not null && cycle.Status == "CLOSED") return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot edit perspectives in a closed planning cycle." });
+        var code = req.PerspectiveCode.Trim().ToUpperInvariant();
+        if (await _db.Perspectives.AnyAsync(x => x.PerspectiveId != perspectiveId && x.CycleId == p.CycleId && x.PerspectiveCode == code))
+            return Conflict(new { error = "ERR_DUPLICATE_PERSPECTIVE", details = $"Perspective code '{code}' already exists in this planning cycle." });
+        p.PerspectiveCode = code;
         p.NameEn = req.NameEn.Trim(); p.NameAm = req.NameAm;
         p.WeightPct = Math.Clamp(req.WeightPct, 0, 100); p.DisplayOrder = req.DisplayOrder; p.IsActive = req.IsActive;
         if (p.IsInheritedConfig) p.IsLocallyOverridden = true;
@@ -397,28 +454,33 @@ public sealed class ApiOrgPlanningController : ControllerBase
     {
         var p = await _db.Perspectives.FirstOrDefaultAsync(x => x.PerspectiveId == perspectiveId);
         if (p is null) return NotFound();
+        var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == p.CycleId);
+        if (cycle is not null && cycle.Status is "ACTIVE" or "CLOSED")
+            return Conflict(new { error = "ERR_CYCLE_PROTECTED", details = $"Cannot delete a perspective from a {cycle.Status} planning cycle." });
         if (await _db.StrategicObjectives.AnyAsync(o => o.PerspectiveId == perspectiveId))
             return Conflict(new { error = "ERR_PERSPECTIVE_IN_USE", details = "Remove or reassign strategic objectives under this perspective first." });
         _db.Perspectives.Remove(p);
         await _db.SaveChangesAsync();
+        await _audit.AppendAsync("Perspective", p.PerspectiveId, "DELETED", _user.UserId, null, p.PerspectiveCode, null);
         return NoContent();
     }
 
-    public sealed class PerspectiveWeightsRequest { public List<WeightItem> Items { get; set; } = new(); public sealed class WeightItem { public Guid PerspectiveId { get; set; } public decimal WeightPct { get; set; } } }
+    public sealed class PerspectiveWeightsRequest { public Guid? CycleId { get; set; } public List<WeightItem> Items { get; set; } = new(); public sealed class WeightItem { public Guid PerspectiveId { get; set; } public decimal WeightPct { get; set; } } }
 
     [HttpPut("perspectives/weights")]
     [Authorize(Policy = EpmsPolicies.PlanningConfigure)]
     public async Task<IActionResult> UpdatePerspectiveWeights(PerspectiveWeightsRequest req)
     {
-        decimal sum = req.Items.Sum(i => i.WeightPct);
-        if (Math.Abs(sum - 100m) > 0.01m) return BadRequest(new { error = "PERSPECTIVE_WEIGHT_SUM", details = $"Weights must sum to 100 (got {sum})." });
-        foreach (var item in req.Items)
+        try
         {
-            var p = await _db.Perspectives.FirstOrDefaultAsync(x => x.PerspectiveId == item.PerspectiveId);
-            if (p is not null) { p.WeightPct = item.WeightPct; if (p.IsInheritedConfig) p.IsLocallyOverridden = true; }
+            var sum = await _planning.RebalancePerspectiveWeightsAsync(
+                req.CycleId,
+                req.Items.Select(i => (i.PerspectiveId, i.WeightPct)).ToList(),
+                _user.UserId ?? "system",
+                HttpContext.RequestAborted);
+            return Ok(new { sum });
         }
-        await _db.SaveChangesAsync();
-        return Ok(new { sum });
+        catch (Exception ex) { return MapPlanningError(ex); }
     }
 
     private static string CanonicalCategoryForPerspective(string? code)
@@ -482,6 +544,9 @@ public sealed class ApiOrgPlanningController : ControllerBase
             return BadRequest(new { error = "ERR_PERSPECTIVE_NOT_FOUND", details = "Selected Balanced Scorecard Perspective does not exist." });
         if (persp.CycleId != req.CycleId)
             return BadRequest(new { error = "ERR_PERSPECTIVE_CYCLE_MISMATCH", details = "Selected Perspective does not belong to the chosen Planning Cycle." });
+        var targetCycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == req.CycleId);
+        if (targetCycle is not null && targetCycle.Status == "CLOSED")
+            return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot create objectives in a closed planning cycle." });
 
         var codeTrim = req.ObjectiveCode.Trim();
         var titleTrim = req.TitleEn.Trim();
@@ -529,6 +594,9 @@ public sealed class ApiOrgPlanningController : ControllerBase
             return BadRequest(new { error = "ERR_PERSPECTIVE_NOT_FOUND", details = "Selected Balanced Scorecard Perspective does not exist." });
         if (persp.CycleId != o.CycleId)
             return BadRequest(new { error = "ERR_PERSPECTIVE_CYCLE_MISMATCH", details = "Selected Perspective does not belong to this objective's Planning Cycle." });
+        var objCycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == o.CycleId);
+        if (objCycle is not null && objCycle.Status == "CLOSED")
+            return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot edit objectives in a closed planning cycle." });
 
         if (targetPerspId != o.PerspectiveId)
         {
@@ -581,38 +649,12 @@ public sealed class ApiOrgPlanningController : ControllerBase
     [Authorize(Policy = EpmsPolicies.PlanningConfigure)]
     public async Task<IActionResult> TransitionObjective(Guid objectiveId, CycleTransitionRequest req)
     {
-        var o = await _db.StrategicObjectives.FirstOrDefaultAsync(x => x.ObjectiveId == objectiveId);
-        if (o is null) return NotFound();
-        string act = (req.Action ?? "").ToUpperInvariant();
-        var allowed = act switch
+        try
         {
-            "SUBMIT" => new[] { "DRAFT", "RETURNED" },
-            "REVIEW" => new[] { "SUBMITTED" },
-            "APPROVE" => new[] { "SUBMITTED", "UNDER_REVIEW" },
-            "RETURN" => new[] { "SUBMITTED", "UNDER_REVIEW" },
-            "REJECT" => new[] { "SUBMITTED", "UNDER_REVIEW" },
-            _ => Array.Empty<string>()
-        };
-        if (allowed.Length == 0)
-            return BadRequest(new { error = $"Unknown objective transition '{req.Action}'. Use SUBMIT, REVIEW, APPROVE, RETURN or REJECT." });
-        if (!allowed.Contains(o.ApprovalStatus))
-            return Conflict(new { error = "ERR_INVALID_TRANSITION", details = $"Cannot {act} an objective in status {o.ApprovalStatus}. Drafts must be submitted before review or approval." });
-        if (act == "SUBMIT" && (string.IsNullOrWhiteSpace(o.ObjectiveCode) || string.IsNullOrWhiteSpace(o.TitleEn) || o.PerspectiveId == Guid.Empty || o.WeightPct <= 0))
-            return BadRequest(new { error = "ERR_SUBMIT_VALIDATION", details = "Objective Code, Title, BSC Perspective, and Weight % (> 0) are required to submit." });
-        string prev = o.ApprovalStatus;
-        o.ApprovalStatus = act switch
-        {
-            "SUBMIT" => "SUBMITTED",
-            "REVIEW" => "UNDER_REVIEW",
-            "APPROVE" => "APPROVED",
-            "RETURN" => "RETURNED",
-            "REJECT" => "REJECTED",
-            _ => o.ApprovalStatus
-        };
-        if (act == "APPROVE") { o.ApprovedBy = _user.UserId; o.ApprovedAtUtc = DateTimeOffset.UtcNow; }
-        await _db.SaveChangesAsync();
-        await _audit.AppendAsync("StrategicObjective", o.ObjectiveId, $"OBJECTIVE_{act}", _user.UserId, prev, o.ApprovalStatus, null);
-        return Ok(o);
+            var o = await _planning.TransitionObjectiveAsync(objectiveId, req.Action, req.Comment, _user.UserId ?? "system", IsAdmin, HttpContext.RequestAborted);
+            return Ok(o);
+        }
+        catch (Exception ex) { return MapPlanningError(ex); }
     }
 
     [HttpDelete("objectives/{objectiveId:guid}")]
@@ -709,6 +751,9 @@ public sealed class ApiOrgPlanningController : ControllerBase
         var obj = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == req.ObjectiveId);
         if (obj is null)
             return BadRequest(new { error = "ERR_OBJECTIVE_NOT_FOUND", details = "Selected Strategic Objective does not exist." });
+        var kpiCycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == obj.CycleId);
+        if (kpiCycle is not null && kpiCycle.Status == "CLOSED")
+            return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot create KPIs in a closed planning cycle." });
         if (req.PerspectiveId is Guid reqPid && reqPid != Guid.Empty && reqPid != obj.PerspectiveId)
             return BadRequest(new { error = "ERR_PERSPECTIVE_MISMATCH", details = "Selected KPI perspective does not match the parent Strategic Objective's perspective. Please select an objective from the same perspective." });
         var persp = await _db.Perspectives.AsNoTracking().FirstOrDefaultAsync(p => p.PerspectiveId == obj.PerspectiveId);
@@ -771,38 +816,12 @@ public sealed class ApiOrgPlanningController : ControllerBase
     [Authorize(Policy = EpmsPolicies.PlanningConfigure)]
     public async Task<IActionResult> TransitionKpi(Guid kpiId, CycleTransitionRequest req)
     {
-        var k = await _db.KPIs.FirstOrDefaultAsync(x => x.KpiId == kpiId);
-        if (k is null) return NotFound();
-        string act = (req.Action ?? "").ToUpperInvariant();
-        var allowed = act switch
+        try
         {
-            "SUBMIT" => new[] { "DRAFT", "RETURNED" },
-            "REVIEW" => new[] { "SUBMITTED" },
-            "APPROVE" => new[] { "SUBMITTED", "UNDER_REVIEW" },
-            "RETURN" => new[] { "SUBMITTED", "UNDER_REVIEW" },
-            "REJECT" => new[] { "SUBMITTED", "UNDER_REVIEW" },
-            _ => Array.Empty<string>()
-        };
-        if (allowed.Length == 0)
-            return BadRequest(new { error = $"Unknown KPI transition '{req.Action}'. Use SUBMIT, REVIEW, APPROVE, RETURN or REJECT." });
-        if (!allowed.Contains(k.Status))
-            return Conflict(new { error = "ERR_INVALID_TRANSITION", details = $"Cannot {act} a KPI in status {k.Status}. Drafts must be submitted first." });
-        if (act == "SUBMIT" && (string.IsNullOrWhiteSpace(k.KpiCode) || string.IsNullOrWhiteSpace(k.NameEn) || k.PerspectiveId is null || k.WeightPct <= 0 || k.AnnualTargetValue is null))
-            return BadRequest(new { error = "ERR_SUBMIT_VALIDATION", details = "KPI Code, Name, BSC Perspective, Weight % (> 0), and Annual Target are required to submit." });
-        string prev = k.Status;
-        k.Status = act switch
-        {
-            "SUBMIT" => "SUBMITTED",
-            "REVIEW" => "UNDER_REVIEW",
-            "APPROVE" => "APPROVED",
-            "RETURN" => "RETURNED",
-            "REJECT" => "REJECTED",
-            _ => k.Status
-        };
-        k.ModifiedAtUtc = DateTimeOffset.UtcNow;
-        await _db.SaveChangesAsync();
-        await _audit.AppendAsync("KPI", k.KpiId, $"KPI_{act}", _user.UserId, prev, k.Status, null);
-        return Ok(k);
+            var k = await _planning.TransitionKpiAsync(kpiId, req.Action, req.Comment, _user.UserId ?? "system", IsAdmin, HttpContext.RequestAborted);
+            return Ok(k);
+        }
+        catch (Exception ex) { return MapPlanningError(ex); }
     }
 
     [HttpPut("kpis/{kpiId:guid}")]
@@ -844,12 +863,20 @@ public sealed class ApiOrgPlanningController : ControllerBase
             });
         }
 
-        var errors = EPMS.Application.Scoring.KpiValidator.Validate(new EPMS.Application.Scoring.KpiValidator.KpiConfig(
-            req.KpiType, req.AnnualTargetValue, req.BaselineValue, req.IsBaselineRelative, req.WeightPct, req.FloorPct, req.CapPct,
-            req.ToleranceInner, req.ToleranceOuter, req.ZeroTargetPenaltyScale, null, true, !string.IsNullOrWhiteSpace(req.AccumulationMethod),
-            req.EvidenceRequired == "MANDATORY", !string.IsNullOrWhiteSpace(req.MinVerificationLevel),
-            req.MeasurementFrequency, req.TargetStartDateUtc, req.TargetCompletionDateUtc, req.MeasurementStartDateUtc, req.MeasurementEndDateUtc));
-        if (errors.Count > 0) return BadRequest(new { error = "ERR_KPI_CONFIG_INVALID", details = errors });
+        var objCycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == obj.CycleId);
+        if (objCycle is not null && objCycle.Status == "CLOSED")
+            return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot edit KPIs belonging to a closed planning cycle." });
+
+        bool isDraftSave = req.SaveAsDraft || string.Equals(kpi.Status, "DRAFT", StringComparison.OrdinalIgnoreCase);
+        if (!isDraftSave)
+        {
+            var errors = EPMS.Application.Scoring.KpiValidator.Validate(new EPMS.Application.Scoring.KpiValidator.KpiConfig(
+                req.KpiType, req.AnnualTargetValue, req.BaselineValue, req.IsBaselineRelative, req.WeightPct, req.FloorPct, req.CapPct,
+                req.ToleranceInner, req.ToleranceOuter, req.ZeroTargetPenaltyScale, null, true, !string.IsNullOrWhiteSpace(req.AccumulationMethod),
+                req.EvidenceRequired == "MANDATORY", !string.IsNullOrWhiteSpace(req.MinVerificationLevel),
+                req.MeasurementFrequency, req.TargetStartDateUtc, req.TargetCompletionDateUtc, req.MeasurementStartDateUtc, req.MeasurementEndDateUtc));
+            if (errors.Count > 0) return BadRequest(new { error = "ERR_KPI_CONFIG_INVALID", details = errors });
+        }
 
         kpi.ObjectiveId = obj.ObjectiveId; kpi.PerspectiveId = obj.PerspectiveId; kpi.KpiCode = codeTrim;
         kpi.NameEn = nameTrim; kpi.NameAm = req.NameAm; kpi.Description = req.Description;

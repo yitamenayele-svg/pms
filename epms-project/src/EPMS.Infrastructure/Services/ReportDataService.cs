@@ -100,38 +100,64 @@ public sealed class ReportDataService(EpmsDbContext db)
             case "RPT-03":
             {
                 var latest = await LatestSnapshotIdsAsync(null, cycleId, periodId, ct);
-                var lines = await (from l in db.SnapshotKpiLines.AsNoTracking()
-                                   join k in db.KPIs.AsNoTracking() on l.KpiId equals k.KpiId
-                                   join o in db.StrategicObjectives.AsNoTracking() on k.ObjectiveId equals o.ObjectiveId
-                                   join p in db.Perspectives.AsNoTracking() on o.PerspectiveId equals p.PerspectiveId
-                                   where l.LineType == "KPI" && latest.Contains(l.SnapshotId)
-                                   select new { p.PerspectiveCode, p.NameEn, l.AchievementPct, l.WeightPct }).ToListAsync(ct);
-                var rows = lines.GroupBy(l => new { l.PerspectiveCode, l.NameEn })
+                var lines = await db.SnapshotKpiLines.AsNoTracking()
+                    .Where(l => l.LineType == "KPI" && latest.Contains(l.SnapshotId))
+                    .Select(l => new { l.KpiId, l.ObjectiveId, l.AchievementPct, l.WeightPct })
+                    .ToListAsync(ct);
+                var kpiToObj = await db.KPIs.AsNoTracking()
+                    .Select(k => new { k.KpiId, k.ObjectiveId })
+                    .ToDictionaryAsync(k => k.KpiId, k => k.ObjectiveId, ct);
+                var objToPersp = await db.StrategicObjectives.AsNoTracking()
+                    .Select(o => new { o.ObjectiveId, o.PerspectiveId })
+                    .ToDictionaryAsync(o => o.ObjectiveId, o => o.PerspectiveId, ct);
+                var persps = await db.Perspectives.AsNoTracking()
+                    .ToDictionaryAsync(p => p.PerspectiveId, ct);
+
+                var mapped = lines.Select(l =>
+                {
+                    Guid? oid = l.ObjectiveId;
+                    if (oid is null && l.KpiId is Guid kid && kpiToObj.TryGetValue(kid, out var ko)) oid = ko;
+                    if (oid is not Guid foundObj || !objToPersp.TryGetValue(foundObj, out var pid) || !persps.TryGetValue(pid, out var p))
+                        return null;
+                    return new { p.PerspectiveCode, p.NameEn, l.AchievementPct, l.WeightPct };
+                }).Where(x => x is not null).ToList();
+
+                var rows = mapped.GroupBy(l => new { l!.PerspectiveCode, l.NameEn })
                     .Select(g => Row(("PerspectiveCode", g.Key.PerspectiveCode), ("Perspective", g.Key.NameEn),
-                        ("KpiLines", g.Count()), ("AvgAchievementPct", g.Where(x => x.AchievementPct.HasValue).Select(x => x.AchievementPct!.Value).DefaultIfEmpty(0m).Average())))
+                        ("KpiLines", g.Count()),
+                        ("AvgAchievementPct", g.Where(x => x!.AchievementPct.HasValue).Select(x => x!.AchievementPct!.Value).DefaultIfEmpty(0m).Average())))
                     .OrderBy(r => r["PerspectiveCode"]?.ToString()).ToList();
                 return new ReportTable(code, "Perspective Achievement Summary", new[] { "PerspectiveCode", "Perspective", "KpiLines", "AvgAchievementPct" }, rows);
             }
             case "RPT-04":
             {
                 var latest = await LatestSnapshotIdsAsync(null, cycleId, periodId, ct);
+                var cycleGates = await db.PlanningCycles.AsNoTracking()
+                    .ToDictionaryAsync(c => c.CycleId, c => c.FinalizationCompletenessGatePct > 0 ? c.FinalizationCompletenessGatePct : 80m, ct);
                 var snaps = await db.ScorecardSnapshots.AsNoTracking().Where(s => latest.Contains(s.SnapshotId)).ToListAsync(ct);
-                var rows = snaps.OrderBy(s => s.CompletenessPct).Take(take).Select(s => Row(
-                    ("SubjectType", s.SubjectType), ("SubjectId", s.SubjectId), ("PeriodId", s.PeriodId),
-                    ("CompletenessPct", s.CompletenessPct), ("FinalScore", s.FinalScore),
-                    ("MissingPct", Math.Round(100m - s.CompletenessPct, 2)), ("CanFinalize", s.CompletenessPct >= 80m))).ToList();
-                return new ReportTable(code, "Completeness & Missing-Data Report", new[] { "SubjectType", "SubjectId", "PeriodId", "CompletenessPct", "FinalScore", "MissingPct", "CanFinalize" }, rows);
+                var rows = snaps.OrderBy(s => s.CompletenessPct).Take(take).Select(s =>
+                {
+                    decimal gate = cycleGates.TryGetValue(s.CycleId, out var g) ? g : 80m;
+                    return Row(
+                        ("SubjectType", s.SubjectType), ("SubjectId", s.SubjectId), ("PeriodId", s.PeriodId),
+                        ("CompletenessPct", s.CompletenessPct), ("FinalScore", s.FinalScore),
+                        ("MissingPct", Math.Round(100m - s.CompletenessPct, 2)),
+                        ("GatePct", gate), ("CanFinalize", s.CompletenessPct >= gate));
+                }).ToList();
+                return new ReportTable(code, "Completeness & Missing-Data Report", new[] { "SubjectType", "SubjectId", "PeriodId", "CompletenessPct", "FinalScore", "MissingPct", "GatePct", "CanFinalize" }, rows);
             }
             case "RPT-05":
             {
                 var q = from a in db.CalibrationAdjustments.AsNoTracking()
                         join s in db.CalibrationSessions.AsNoTracking() on a.SessionId equals s.SessionId
-                        select new { a.SubjectType, a.SubjectId, a.PreCalibrationScore, a.AdjustmentDeltaPct, a.Justification, SessionTitle = s.Title, s.Status };
-                if (periodId is Guid p) { /* adjustments link via session; filter in memory below */ }
-                var all = await q.OrderByDescending(a => a.AdjustmentDeltaPct).Take(take).ToListAsync(ct);
+                        where (cycleId == null || s.CycleId == cycleId.Value)
+                           && (periodId == null || s.PeriodId == periodId.Value)
+                        select new { a.SubjectType, a.SubjectId, a.PreCalibrationScore, a.AdjustmentDeltaPct, a.PostCalibrationScore, a.Justification, SessionTitle = s.Title, s.Status, a.AdjustedBy };
+                var all = await q.OrderByDescending(a => Math.Abs(a.AdjustmentDeltaPct)).Take(take).ToListAsync(ct);
                 var rows = all.Select(a => Row(("SubjectType", a.SubjectType), ("SubjectId", a.SubjectId), ("Session", a.SessionTitle),
-                    ("SessionStatus", a.Status), ("PreScore", a.PreCalibrationScore), ("DeltaPct", a.AdjustmentDeltaPct), ("Justification", a.Justification ?? ""))).ToList();
-                return new ReportTable(code, "Calibration Adjustments Log", new[] { "SubjectType", "SubjectId", "Session", "SessionStatus", "PreScore", "DeltaPct", "Justification" }, rows);
+                    ("SessionStatus", a.Status), ("PreScore", a.PreCalibrationScore), ("DeltaPct", a.AdjustmentDeltaPct),
+                    ("PostScore", a.PostCalibrationScore), ("AdjustedBy", a.AdjustedBy), ("Justification", a.Justification ?? ""))).ToList();
+                return new ReportTable(code, "Calibration Adjustments Log", new[] { "SubjectType", "SubjectId", "Session", "SessionStatus", "PreScore", "DeltaPct", "PostScore", "AdjustedBy", "Justification" }, rows);
             }
             case "RPT-06":
             {
@@ -151,7 +177,7 @@ public sealed class ReportDataService(EpmsDbContext db)
             }
             case "RPT-08":
             {
-                var rows = (await db.ScoreAuditTrails.AsNoTracking().OrderBy(a => a.EventSeq).Take(Math.Clamp(take, 1, 5000)).ToListAsync(ct)).Select(a => Row(
+                var rows = (await db.ScoreAuditTrails.AsNoTracking().OrderByDescending(a => a.EventSeq).Take(Math.Clamp(take, 1, 5000)).ToListAsync(ct)).Select(a => Row(
                     ("Seq", a.EventSeq), ("TimestampUtc", a.CreatedAtUtc.ToString("o")), ("EntityType", a.EntityType), ("EntityId", a.EntityId),
                     ("EventType", a.EventType), ("Actor", a.ActorUserId), ("ScoreDelta", a.ScoreDelta), ("PrevHash", a.PrevEntrySha256), ("Hash", a.EntrySha256))).ToList();
                 return new ReportTable(code, "Audit Trail Extract", new[] { "Seq", "TimestampUtc", "EntityType", "EntityId", "EventType", "Actor", "ScoreDelta", "PrevHash", "Hash" }, rows);

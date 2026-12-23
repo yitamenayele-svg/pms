@@ -17,6 +17,8 @@
         <div class="epms-toolbar" style="margin:0">
             <div id="fOnlyUnread"></div>
             <div id="btnRead"></div>
+            <div id="btnReadAll"></div>
+            <div id="btnOpenAlerts"></div>
         </div>
     </div>
     <div id="grid"></div>
@@ -45,13 +47,18 @@
         onRowDblClick: function (e) {
             if (!e.data) return;
             var n = e.data;
-            window.epms.openDetail(n.title || 'Notification Detail', [
-                { label: 'Category', html: window.epms.statusBadge(n.category) },
-                { label: 'Channel', value: n.channel || 'INAPP' },
-                { label: 'Message', value: n.body || '—' },
-                { label: 'Received At', value: n.createdAtUtc ? new Date(n.createdAtUtc).toLocaleString() : '—' },
-                { label: 'Target Link', value: n.linkUrl || '—' }
-            ]);
+            window.epms.openDetail(n.title || 'Notification Detail', function (el) {
+                var html = '<div style="font-size:13px;display:grid;gap:8px">';
+                html += '<div><strong>Category:</strong> ' + window.epms.statusBadge(n.category) + '</div>';
+                html += '<div><strong>Channel:</strong> ' + $('<div>').text(n.channel || 'INAPP').html() + '</div>';
+                html += '<div><strong>Message:</strong> ' + $('<div>').text(n.body || '—').html() + '</div>';
+                html += '<div><strong>Received At:</strong> ' + (n.createdAtUtc ? new Date(n.createdAtUtc).toLocaleString() : '—') + '</div>';
+                if (n.linkUrl && String(n.linkUrl).charAt(0) === '/') {
+                    html += '<div style="margin-top:8px"><a class="epms-btn-link" href="' + $('<div>').text(n.linkUrl).html() + '">Open related screen →</a></div>';
+                }
+                html += '</div>';
+                el.html(html);
+            });
             if (!n.isRead) {
                 window.epms.postJson('/api/v1/notifications/' + n.notificationId + '/read', {}).done(function () {
                     grid.refresh(); refreshStats(); window.epms.refreshNotifications(false);
@@ -80,6 +87,23 @@
                 window.epms.refreshNotifications(false);
             }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
         }
+    });
+
+    $('#btnReadAll').dxButton({
+        text: 'Mark All Read', icon: 'check',
+        onClick: function () {
+            window.epms.postJson('/api/v1/notifications/read-all', {}).done(function (res) {
+                window.epms.toast('Marked ' + (res && res.updated != null ? res.updated : 0) + ' notification(s) as read.');
+                grid.refresh();
+                refreshStats();
+                window.epms.refreshNotifications(false);
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    $('#btnOpenAlerts').dxButton({
+        text: 'KPI Alerts Console', icon: 'warning',
+        onClick: function () { window.location.href = '/Workflow/Alerts'; }
     });
     refreshStats();
 })();

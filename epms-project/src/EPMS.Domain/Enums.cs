@@ -41,13 +41,75 @@ public static class ScoringCodes
     public const string CascadeScoreContribution = "SCORE_CONTRIBUTION";
     public const string CascadeSharedJoint = "SHARED_JOINT";
 
-    // Roles (seeded Identity roles, Spec §3.2/§8)
+    // Roles (seeded Identity roles, Spec §3.2/§8 + Phase 1 7-tier hierarchy roles)
     public const string RoleSystemAdmin = "SystemAdmin";
     public const string RoleDirectorGeneral = "DirectorGeneral";
+    public const string RoleDeputyDirectorGeneral = "DeputyDG";
     public const string RolePlanningDirector = "PlanningDirector";
     public const string RoleBranchManager = "BranchManager";
+    public const string RoleDirector = "Director";
+    public const string RoleDepartmentHead = "DepartmentHead";
+    public const string RoleTeamLeader = "TeamLeader";
     public const string RoleManager = "Manager";
     public const string RoleEmployee = "Employee";
     public const string RoleAuditor = "Auditor";
     public const string RoleHrOfficer = "HrOfficer";
+
+    // Configurable Organizational Unit Tiers (never assume all branches have identical depth)
+    public const string TierCompany = "COMPANY";
+    public const string TierDgOffice = "DG_OFFICE";
+    public const string TierDdgSector = "DDG_SECTOR";
+    public const string TierBranch = "BRANCH";
+    public const string TierDirectorate = "DIRECTORATE";
+    public const string TierDepartment = "DEPARTMENT";
+    public const string TierTeam = "TEAM";
+    public const string TierIndividual = "INDIVIDUAL";
+
+    // Assignment lifecycle types
+    public const string AssignmentPrimary = "PRIMARY";
+    public const string AssignmentSecondary = "SECONDARY";
+    public const string AssignmentActing = "ACTING";
+    public const string AssignmentTemporary = "TEMPORARY";
+
+    // Phase 2 planning cycle & governance statuses
+    public const string CycleDraft = "DRAFT";
+    public const string CycleSubmitted = "SUBMITTED";
+    public const string CycleUnderReview = "UNDER_REVIEW";
+    public const string CycleApproved = "APPROVED";
+    public const string CycleReturned = "RETURNED";
+    public const string CycleActive = "ACTIVE";
+    public const string CycleClosed = "CLOSED";
+
+    // Period generation frequencies
+    public const string FreqMonthly = "MONTHLY";
+    public const string FreqQuarterly = "QUARTERLY";
+    public const string FreqSemiAnnual = "SEMI_ANNUAL";
+    public const string FreqAnnual = "ANNUAL";
+
+    // Phase 5 calibration session statuses
+    public const string CalibrationOpen = "OPEN";
+    public const string CalibrationUnderReview = "UNDER_REVIEW";
+    public const string CalibrationLocked = "LOCKED";
+
+    // Phase 6 PIP lifecycle statuses & trigger types
+    public const string PipOpen = "OPEN";
+    public const string PipInProgress = "IN_PROGRESS";
+    public const string PipUnderReview = "UNDER_REVIEW";
+    public const string PipClosed = "CLOSED";
+    public const string PipCancelled = "CANCELLED";
+
+    public const string PipOutcomeRemediated = "REMEDIATED";
+    public const string PipOutcomeExtended = "EXTENDED";
+    public const string PipOutcomeEscalated = "ESCALATED";
+    public const string PipOutcomeWithdrawn = "WITHDRAWN";
+
+    public const string PipActionOpen = "OPEN";
+    public const string PipActionInProgress = "IN_PROGRESS";
+    public const string PipActionCompleted = "COMPLETED";
+    public const string PipActionCancelled = "CANCELLED";
+
+    public const string AlertSeverityInfo = "INFO";
+    public const string AlertSeverityWarning = "WARNING";
+    public const string AlertSeverityCritical = "CRITICAL";
 }
+

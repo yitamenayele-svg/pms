@@ -9,6 +9,7 @@ namespace EPMS.Web.Controllers;
 [Authorize]
 public sealed class OrgController : Controller
 {
+    public IActionResult Setup() => View();            // Phase 1 Guided 5-Step Organizational Setup Wizard
     public IActionResult Units() => View();            // SCR-09 dxTreeList
     public IActionResult UnitDetail() => View();       // SCR-10
     public IActionResult Employees() => View();        // SCR-11 dxDataGrid master-detail
@@ -75,8 +76,9 @@ public sealed class PeopleController : Controller
 [Authorize]
 public sealed class ReportsController : Controller
 {
-    public IActionResult Centre() => View();   // SCR-40 WebDocumentViewer host
-    public IActionResult Explorer() => View(); // SCR-41 analytics explorer
+    public IActionResult Centre() => View();               // SCR-40 WebDocumentViewer host
+    public IActionResult Explorer() => View();             // SCR-41 analytics explorer
+    public IActionResult ExecutiveScorecards() => View();  // Phase 5 DevExpress charts & executive scorecards hub
 }
 
 [Authorize]
@@ -85,6 +87,7 @@ public sealed class WorkflowController : Controller
     public IActionResult Inbox() => View();          // SCR-42 approvals
     public IActionResult Delegations() => View();   // SCR-43
     public IActionResult Notifications() => View(); // SCR-44
+    public IActionResult Alerts() => View();        // Phase 6 KPI variance alerts & escalation console
 }
 
 [Authorize]

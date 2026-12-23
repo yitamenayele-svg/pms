@@ -1495,7 +1495,7 @@ public sealed class ApiEnterpriseController : ControllerBase
                         q = q.Where(k => objIdsInCycle.Contains(k.ObjectiveId));
                     }
                     return Ok(await q.OrderBy(k => k.KpiCode).Take(500)
-                        .Select(k => new { id = k.KpiId, label = k.NameEn, code = k.KpiCode, objectiveId = k.ObjectiveId, perspectiveId = k.PerspectiveId }).ToListAsync());
+                        .Select(k => new { id = k.KpiId, label = k.NameEn, code = k.KpiCode, objectiveId = k.ObjectiveId, perspectiveId = k.PerspectiveId, annualTargetValue = k.AnnualTargetValue, unitOfMeasure = k.UnitOfMeasure }).ToListAsync());
                 }
             case "initiatives":
                 return Ok(await _db.StrategicInitiatives.AsNoTracking().OrderByDescending(i => i.CreatedAtUtc).Take(200)
@@ -1606,11 +1606,19 @@ public sealed class ApiEnterpriseController : ControllerBase
         var counts = await _db.Employees.AsNoTracking().Where(e => e.PrimaryUnitId != null)
             .GroupBy(e => e.PrimaryUnitId!.Value).Select(g => new { UnitId = g.Key, Count = g.Count() }).ToListAsync();
         var countByUnit = counts.ToDictionary(c => c.UnitId, c => c.Count);
+        var mgrIds = units.Where(u => u.ManagerEmployeeId.HasValue).Select(u => u.ManagerEmployeeId!.Value).Distinct().ToList();
+        var mgrNames = mgrIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await _db.Employees.AsNoTracking().Where(e => mgrIds.Contains(e.EmployeeId))
+                .ToDictionaryAsync(e => e.EmployeeId, e => e.FullNameEn);
         return Ok(units.Select(u => new
         {
             id = u.UnitId, parentId = u.ParentUnitId, unitCode = u.UnitCode, nameEn = u.NameEn, nameAm = u.NameAm,
-            levelStage = (int)u.LevelStage, unitType = u.UnitType, regionCode = u.RegionCode, isActive = u.IsActive,
-            managerEmployeeId = u.ManagerEmployeeId, employeeCount = countByUnit.TryGetValue(u.UnitId, out var c) ? c : 0
+            levelStage = (int)u.LevelStage, unitType = u.UnitType, unitTier = u.UnitTier, branchId = u.BranchId,
+            hierarchyPathText = u.HierarchyPathText, regionCode = u.RegionCode, isActive = u.IsActive,
+            managerEmployeeId = u.ManagerEmployeeId,
+            managerName = u.ManagerEmployeeId is Guid m && mgrNames.TryGetValue(m, out var mn) ? mn : null,
+            employeeCount = countByUnit.TryGetValue(u.UnitId, out var c) ? c : 0
         }).ToList());
     }
 
@@ -2198,12 +2206,15 @@ public sealed class ApiEnterpriseController : ControllerBase
     /// <summary>Latest-snapshot KPI lines for dxPivotGrid (unit × perspective achievement analysis). Privileged roles only.</summary>
     [HttpGet("analytics/pivot/performance")]
     [Authorize(Policy = EpmsPolicies.PeopleManage)]
-    public async Task<IActionResult> PivotPerformance()
+    public async Task<IActionResult> PivotPerformance([FromQuery] Guid? cycleId = null, [FromQuery] Guid? periodId = null)
     {
-        var snaps = await _db.ScorecardSnapshots.AsNoTracking().ToListAsync();
+        var snapQuery = _db.ScorecardSnapshots.AsNoTracking().AsQueryable();
+        if (cycleId.HasValue) snapQuery = snapQuery.Where(s => s.CycleId == cycleId.Value);
+        if (periodId.HasValue) snapQuery = snapQuery.Where(s => s.PeriodId == periodId.Value);
+        var snaps = await snapQuery.ToListAsync();
         var latestIds = snaps.GroupBy(s => new { s.SubjectType, s.SubjectId, s.PeriodId }).Select(g => g.OrderByDescending(s => s.SnapshotVersion).First().SnapshotId).ToHashSet();
         var snapById = snaps.Where(s => latestIds.Contains(s.SnapshotId)).ToDictionary(s => s.SnapshotId);
-        var lines = await _db.SnapshotKpiLines.AsNoTracking().Where(l => l.LineType == "KPI" && l.KpiId != null && latestIds.Contains(l.SnapshotId)).Take(10000).ToListAsync();
+        var lines = await _db.SnapshotKpiLines.AsNoTracking().Where(l => l.LineType == "KPI" && latestIds.Contains(l.SnapshotId)).Take(10000).ToListAsync();
         var kpis = await _db.KPIs.AsNoTracking().Select(k => new { k.KpiId, k.KpiCode, k.ObjectiveId }).ToListAsync();
         var kpiById = kpis.GroupBy(k => k.KpiId).ToDictionary(g => g.Key, g => g.First());
         var objectives = await _db.StrategicObjectives.AsNoTracking().Select(o => new { o.ObjectiveId, o.PerspectiveId }).ToDictionaryAsync(o => o.ObjectiveId, o => o.PerspectiveId);
@@ -2219,8 +2230,9 @@ public sealed class ApiEnterpriseController : ControllerBase
         return Ok(lines.Select(l =>
         {
             var kpi = l.KpiId is Guid kid && kpiById.TryGetValue(kid, out var kk) ? kk : null;
-            var perspective = kpi is not null && objectives.TryGetValue(kpi.ObjectiveId, out var pid) && perspectives.TryGetValue(pid, out var pn) ? pn : "(none)";
-            return new { unit = UnitNameFor(l.SnapshotId), perspective, kpiCode = kpi?.KpiCode ?? "?", achievementPct = l.AchievementPct, scored = l.AchievementPct.HasValue ? 1 : 0 };
+            Guid? objId = l.ObjectiveId ?? kpi?.ObjectiveId;
+            var perspective = objId is Guid oid && objectives.TryGetValue(oid, out var pid) && perspectives.TryGetValue(pid, out var pn) ? pn : "(none)";
+            return new { unit = UnitNameFor(l.SnapshotId), perspective, kpiCode = kpi?.KpiCode ?? "KPI", achievementPct = l.AchievementPct, scored = l.AchievementPct.HasValue ? 1 : 0 };
         }).ToList());
     }
 

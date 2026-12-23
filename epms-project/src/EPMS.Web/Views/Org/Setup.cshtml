@@ -1,0 +1,438 @@
+@{
+    ViewData["Title"] = "Organizational Setup Wizard";
+    ViewData["PageTitle"] = "Enterprise Organizational Setup & Integrity";
+    ViewData["PageSub"] = "Configure company profile, headquarters & multi-branch leadership, directorates/departments/teams, positions, employee lifecycle, and scoped RBAC roles with live cycle detection.";
+    ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
+    {
+        ("kReadinessPct", "Setup Readiness", "", "5-step completion", "mint"),
+        ("kCompletedSteps", "Steps Complete", "", "Ready for planning", "blue"),
+        ("kCycleCount", "Hierarchy Cycles", "", "Unit / Sup / Pos loops", "amber"),
+        ("kOrphanCount", "Missing Primary", "", "Active staff w/o primary", "red")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-card" id="readinessBanner" style="margin-bottom:16px">
+    <div class="epms-card-header">
+        <h3>5-Step Setup Readiness &amp; Diagnostics</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnRefreshIntegrity"></div>
+        </div>
+    </div>
+    <div id="stepStrip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:8px"></div>
+    <div id="blockerList" style="margin-top:10px"></div>
+</div>
+
+<div class="epms-card">
+    <div id="setupTabs"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var tiersLookup = [], empItems = [], unitItems = [], posItems = [], branchItems = [];
+    var companyForm, branchGrid, unitTree, posGrid, changeGrid, roleGrid;
+
+    function esc(s) { return $('<div>').text(s == null ? '' : String(s)).html(); }
+
+    function loadLookups(cb) {
+        $.when(
+            $.getJSON('/api/v1/org-setup/tiers'),
+            window.epms.lookupItems('employees'),
+            window.epms.lookupItems('units'),
+            $.getJSON('/api/v1/org-setup/positions'),
+            $.getJSON('/api/v1/org-setup/branches')
+        ).done(function (tRes, eRes, uRes, pRes, bRes) {
+            tiersLookup = tRes[0] || [];
+            empItems = (eRes[0] || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+            unitItems = (uRes[0] || []).map(function (u) { return { id: u.id, text: (u.code ? u.code + ' — ' : '') + u.label }; });
+            posItems = (pRes[0] || []).map(function (p) { return { id: p.jobPositionId, text: p.positionCode + ' — ' + p.titleEn }; });
+            branchItems = (bRes[0] || []).map(function (b) { return { id: b.branchId, text: b.branchCode + ' — ' + b.nameEn }; });
+            if (cb) cb(pRes[0] || [], bRes[0] || []);
+        });
+    }
+
+    function loadIntegrity() {
+        $.getJSON('/api/v1/org-setup/integrity-report').done(function (r) {
+            var rd = r.readiness || { readinessPct: 0, completedSteps: 0, totalSteps: 5, steps: [], blockers: [] };
+            var cycles = (r.unitCycleCount || 0) + (r.supervisorCycleCount || 0) + (r.positionCycleCount || 0);
+            $('#kReadinessPct').text(rd.readinessPct + '%');
+            $('#kCompletedSteps').text(rd.completedSteps + ' / ' + rd.totalSteps);
+            $('#kCycleCount').text(cycles);
+            $('#kOrphanCount').text(r.activeEmployeesMissingPrimaryAssignment || 0);
+
+            var stripHtml = (rd.steps || []).map(function (s) {
+                var badge = s.isComplete ? '<span class="badge green">COMPLETE</span>' : '<span class="badge amber">PENDING</span>';
+                return '<div style="border:1px solid var(--epms-border);border-radius:10px;padding:10px;background:#fff">' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">' +
+                    '<strong style="font-size:12px">Step ' + s.step + '</strong>' + badge + '</div>' +
+                    '<div style="font-weight:600;font-size:13px">' + esc(s.title) + '</div>' +
+                    '<div style="font-size:11px;color:var(--epms-muted);margin-top:3px">' + esc(s.detail) + '</div></div>';
+            }).join('');
+            $('#stepStrip').html(stripHtml);
+
+            var blockers = rd.blockers || [];
+            if (blockers.length === 0 && cycles === 0) {
+                $('#blockerList').html('<span class="badge green">READY</span> Organizational structure is valid with zero circular loops and ready for Strategic Planning.');
+            } else {
+                var html = '<div style="font-size:12px;color:#9a3412"><strong>Items to resolve before plan activation:</strong><ul style="margin:4px 0 0 18px">' +
+                    blockers.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('');
+                if (r.expiredActiveActingAssignments > 0)
+                    html += '<li>' + r.expiredActiveActingAssignments + ' expired acting assignment(s) remain open.</li>';
+                if (r.vacantManagerialUnitsCount > 0)
+                    html += '<li>' + r.vacantManagerialUnitsCount + ' non-root unit(s) have no assigned manager.</li>';
+                html += '</ul></div>';
+                $('#blockerList').html(html);
+            }
+        });
+    }
+
+    function loadCompany() {
+        $.getJSON('/api/v1/org-setup/company').done(function (c) {
+            if (!companyForm) return;
+            companyForm.option('formData', c || {
+                entityCode: 'EPSS', nameEn: '', countryCode: 'ET',
+                baseCurrencyCode: 'ETB', reportingCurrencyCode: 'ETB',
+                fiscalYearStartMonth: 1, calendarType: 'GC',
+                defaultTimeZoneId: 'Africa/Addis_Ababa'
+            });
+        });
+    }
+
+    function loadBranches() {
+        $.getJSON('/api/v1/org-setup/branches').done(function (rows) {
+            if (branchGrid) branchGrid.option('dataSource', rows || []);
+        });
+    }
+
+    function loadUnits() {
+        if (unitTree) unitTree.refresh();
+    }
+
+    function loadPositions() {
+        $.getJSON('/api/v1/org-setup/positions').done(function (rows) {
+            if (posGrid) posGrid.option('dataSource', rows || []);
+        });
+    }
+
+    function loadChanges() {
+        $.getJSON('/api/v1/org-setup/change-events?take=150').done(function (rows) {
+            if (changeGrid) changeGrid.option('dataSource', rows || []);
+        });
+    }
+
+    function loadRoles() {
+        $.getJSON('/api/v1/org-setup/role-assignments').done(function (rows) {
+            if (roleGrid) roleGrid.option('dataSource', rows || []);
+        }).fail(function () {
+            if (roleGrid) roleGrid.option('dataSource', []);
+        });
+    }
+
+    function initTabs() {
+        window.epms.tabs('#setupTabs', [
+            {
+                title: '1. Company & Fiscal', icon: 'home',
+                render: function (el) {
+                    var formHost = $('<div>').appendTo(el);
+                    var actions = $('<div class="epms-form-actions" style="margin-top:14px">').appendTo(el);
+                    companyForm = formHost.dxForm({
+                        colCount: 2, showColonAfterLabel: false,
+                        formData: { calendarType: 'GC', fiscalYearStartMonth: 1, baseCurrencyCode: 'ETB' },
+                        items: [
+                            { dataField: 'entityCode', label: { text: 'Company Code' }, isRequired: true },
+                            { dataField: 'nameEn', label: { text: 'Company Legal Name' }, isRequired: true },
+                            { dataField: 'countryCode', label: { text: 'Country Code' } },
+                            { dataField: 'baseCurrencyCode', label: { text: 'Base Currency' } },
+                            { dataField: 'calendarType', label: { text: 'Calendar Type' }, editorType: 'dxSelectBox', editorOptions: { dataSource: [{ id: 'GC', text: 'Gregorian (GC)' }, { id: 'ET', text: 'Ethiopian (ET)' }], displayExpr: 'text', valueExpr: 'id' } },
+                            { dataField: 'fiscalYearStartMonth', label: { text: 'Fiscal Year Start Month (1-12)' }, editorType: 'dxNumberBox', editorOptions: { min: 1, max: 12, showSpinButtons: true } },
+                            { dataField: 'defaultTimeZoneId', label: { text: 'Time Zone' } },
+                            { dataField: 'registrationNo', label: { text: 'Registration No.' } },
+                            { dataField: 'headquartersUnitId', label: { text: 'Headquarters Root Unit' }, editorType: 'dxSelectBox', editorOptions: { dataSource: unitItems, displayExpr: 'text', valueExpr: 'id', searchEnabled: true, showClearButton: true } },
+                            { dataField: 'chiefExecutiveEmployeeId', label: { text: 'Chief Executive / DG' }, editorType: 'dxSelectBox', editorOptions: { dataSource: empItems, displayExpr: 'text', valueExpr: 'id', searchEnabled: true, showClearButton: true } },
+                            { dataField: 'description', label: { text: 'Description' }, editorType: 'dxTextArea', colSpan: 2 }
+                        ]
+                    }).dxForm('instance');
+
+                    $('<div>').appendTo(actions).dxButton({
+                        text: 'Save Company Configuration', icon: 'save', type: 'success',
+                        onClick: function () {
+                            var res = companyForm.validate();
+                            if (!res.isValid) return;
+                            window.epms.putJson('/api/v1/org-setup/company', companyForm.option('formData'))
+                                .done(function () { window.epms.toast('Company configuration saved.'); loadIntegrity(); loadLookups(); })
+                                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        }
+                    });
+                    loadCompany();
+                }
+            },
+            {
+                title: '2. HQ & Branches', icon: 'globe',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    var gridHost = $('<div>').appendTo(el);
+                    var selectedBranch = null;
+
+                    branchGrid = gridHost.dxDataGrid({
+                        dataSource: [], keyExpr: 'branchId', showBorders: true, rowAlternationEnabled: true,
+                        selection: { mode: 'single' }, searchPanel: { visible: true }, paging: { pageSize: 15 },
+                        onSelectionChanged: function (e) { selectedBranch = (e.selectedRowsData || [])[0] || null; },
+                        columns: [
+                            { dataField: 'branchCode', caption: 'Code', width: 100 },
+                            { dataField: 'nameEn', caption: 'Branch Name', minWidth: 180 },
+                            { dataField: 'branchType', caption: 'Type', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value || 'REGIONAL')); } },
+                            { dataField: 'regionCode', caption: 'Region', width: 105 },
+                            { dataField: 'managerName', caption: 'Branch Manager', width: 180 },
+                            { dataField: 'unitCount', caption: 'Units', width: 75, alignment: 'right' },
+                            { dataField: 'employeeCount', caption: 'Staff', width: 75, alignment: 'right' },
+                            { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 80 }
+                        ]
+                    }).dxDataGrid('instance');
+
+                    function branchFields() {
+                        return [
+                            { name: 'branchCode', label: 'Branch Code', required: true, maxLength: 30 },
+                            { name: 'nameEn', label: 'Branch Name', required: true, maxLength: 180 },
+                            { name: 'branchType', label: 'Branch Type', type: 'select', required: true, items: ['HQ', 'REGIONAL', 'SATELLITE'].map(function (t) { return { id: t, text: t }; }) },
+                            { name: 'regionCode', label: 'Region Code', maxLength: 30 },
+                            { name: 'managerEmployeeId', label: 'Branch Manager', type: 'select', items: empItems },
+                            { name: 'executiveEmployeeId', label: 'Sponsoring DDG / Executive', type: 'select', items: empItems },
+                            { name: 'costCenterCode', label: 'Cost Center Code', maxLength: 40 },
+                            { name: 'address', label: 'Address', maxLength: 240 },
+                            { name: 'createLinkedOrgUnit', label: 'Auto-create linked Org Unit', type: 'checkbox' }
+                        ];
+                    }
+
+                    window.epms.toolbar(tb, [
+                        { text: 'New Branch', icon: 'add', type: 'success', onClick: function () {
+                            window.epms.openCrud({
+                                title: 'Create Branch', url: '/api/v1/org-setup/branches',
+                                data: { branchType: 'REGIONAL', createLinkedOrgUnit: true },
+                                fields: branchFields(),
+                                onSaved: function () { loadBranches(); loadUnits(); loadIntegrity(); loadLookups(); }
+                            });
+                        } },
+                        { text: 'Edit Branch', icon: 'edit', onClick: function () {
+                            if (!selectedBranch) { window.epms.toast('Select a branch row first.', 'warning'); return; }
+                            window.epms.openCrud({
+                                title: 'Edit Branch — ' + selectedBranch.branchCode,
+                                url: '/api/v1/org-setup/branches/' + selectedBranch.branchId, method: 'PUT',
+                                data: Object.assign({}, selectedBranch),
+                                fields: branchFields(),
+                                onSaved: function () { loadBranches(); loadUnits(); loadIntegrity(); }
+                            });
+                        } },
+                        { text: 'Activate / Deactivate', icon: 'refresh', onClick: function () {
+                            if (!selectedBranch) { window.epms.toast('Select a branch row first.', 'warning'); return; }
+                            window.epms.postJson('/api/v1/org-setup/branches/' + selectedBranch.branchId + '/toggle-active', {})
+                                .done(function () { window.epms.toast('Branch status updated.'); loadBranches(); loadIntegrity(); })
+                                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                        } }
+                    ]);
+                    loadBranches();
+                }
+            },
+            {
+                title: '3. Org Hierarchy', icon: 'hierarchy',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    var host = $('<div>').appendTo(el);
+                    var selUnit = null;
+
+                    unitTree = window.epms.tree(host, {
+                        url: '/api/v1/org/units/tree',
+                        columns: [
+                            { dataField: 'unitCode', caption: 'Code', width: 120 },
+                            { dataField: 'nameEn', caption: 'Unit Name', minWidth: 200 },
+                            { dataField: 'unitTier', caption: 'Tier', width: 130, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value || i.data.unitType)); } },
+                            { dataField: 'managerName', caption: 'Manager', width: 170 },
+                            { dataField: 'levelStage', caption: 'Lvl', width: 65, alignment: 'right' },
+                            { dataField: 'employeeCount', caption: 'Staff', width: 75, alignment: 'right' },
+                            { dataField: 'hierarchyPathText', caption: 'Path', width: 160 }
+                        ],
+                        onSelectionChanged: function (e) { selUnit = (e.selectedRowsData || [])[0] || null; }
+                    });
+
+                    var tierOptions = function () { return tiersLookup.filter(function (t) { return t.tierCode !== 'INDIVIDUAL'; }).map(function (t) { return { id: t.tierCode, text: t.displayName }; }); };
+
+                    window.epms.toolbar(tb, [
+                        { text: 'New Unit', icon: 'add', type: 'success', onClick: function () {
+                            window.epms.openCrud({
+                                title: selUnit ? 'New Unit under ' + selUnit.unitCode : 'New Root Unit',
+                                url: '/api/v1/org-setup/units',
+                                data: { parentUnitId: selUnit ? selUnit.id : null, unitTier: 'DEPARTMENT', unitType: 'DEPARTMENT' },
+                                fields: [
+                                    { name: 'parentUnitId', label: 'Parent Unit', type: 'select', items: unitItems },
+                                    { name: 'unitCode', label: 'Unit Code', required: true, maxLength: 30 },
+                                    { name: 'nameEn', label: 'Unit Name', required: true, maxLength: 200 },
+                                    { name: 'unitTier', label: 'Organizational Tier', type: 'select', required: true, items: tierOptions() },
+                                    { name: 'branchId', label: 'Branch (optional)', type: 'select', items: branchItems },
+                                    { name: 'managerEmployeeId', label: 'Manager / Head', type: 'select', items: empItems },
+                                    { name: 'regionCode', label: 'Region Code', maxLength: 20 },
+                                    { name: 'reason', label: 'Setup Note', maxLength: 200 }
+                                ],
+                                onSaved: function () { loadUnits(); loadIntegrity(); loadLookups(); }
+                            });
+                        } },
+                        { text: 'Reparent (Cycle-Safe)', icon: 'refresh', onClick: function () {
+                            if (!selUnit) { window.epms.toast('Select a unit first.', 'warning'); return; }
+                            var allowedParents = unitItems.filter(function (u) { return u.id !== selUnit.id; });
+                            window.epms.openCrud({
+                                title: 'Reparent Unit — ' + selUnit.unitCode,
+                                url: '/api/v1/org-setup/units/' + selUnit.id + '/reparent',
+                                data: { newParentUnitId: selUnit.parentId || null, reason: '' },
+                                fields: [
+                                    { name: 'newParentUnitId', label: 'New Parent Unit', type: 'select', items: allowedParents },
+                                    { name: 'reason', label: 'Restructuring Reason', required: true, maxLength: 250 }
+                                ],
+                                onSaved: function () { loadUnits(); loadIntegrity(); loadChanges(); }
+                            });
+                        } },
+                        { text: 'Full Units Page', icon: 'hierarchy', onClick: function () { location.href = '/Org/Units'; } }
+                    ]);
+                }
+            },
+            {
+                title: '4. Positions & Tiers', icon: 'card',
+                render: function (el) {
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    var host = $('<div>').appendTo(el);
+                    var selPos = null;
+
+                    posGrid = host.dxDataGrid({
+                        dataSource: [], keyExpr: 'jobPositionId', showBorders: true, rowAlternationEnabled: true,
+                        selection: { mode: 'single' }, searchPanel: { visible: true }, paging: { pageSize: 15 },
+                        onSelectionChanged: function (e) { selPos = (e.selectedRowsData || [])[0] || null; },
+                        columns: [
+                            { dataField: 'positionCode', caption: 'Code', width: 110 },
+                            { dataField: 'titleEn', caption: 'Position Title', minWidth: 190 },
+                            { dataField: 'tierCode', caption: 'Tier', width: 125 },
+                            { dataField: 'tierRank', caption: 'Rank', width: 70, alignment: 'right' },
+                            { dataField: 'reportsToLabel', caption: 'Reports To Position', minWidth: 180 },
+                            { dataField: 'isManagerial', caption: 'Managerial', dataType: 'boolean', width: 100 },
+                            { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 75 }
+                        ]
+                    }).dxDataGrid('instance');
+
+                    function posFields(excludeId) {
+                        var tierOpts = tiersLookup.map(function (t) { return { id: t.tierCode, text: 'Tier ' + t.defaultRank + ' — ' + t.displayName }; });
+                        var repOpts = posItems.filter(function (p) { return p.id !== excludeId; });
+                        return [
+                            { name: 'positionCode', label: 'Position Code', required: true, maxLength: 32 },
+                            { name: 'titleEn', label: 'Title (EN)', required: true, maxLength: 160 },
+                            { name: 'tierCode', label: 'Tier Level', type: 'select', items: tierOpts },
+                            { name: 'reportsToPositionId', label: 'Reports To Position', type: 'select', items: repOpts },
+                            { name: 'maxHeadcount', label: 'Max Headcount', type: 'number', min: 1, max: 10000 },
+                            { name: 'defaultCompetencyWeightPct', label: 'Default Competency %', type: 'number', min: 0, max: 100 },
+                            { name: 'isManagerial', label: 'Managerial Position', type: 'checkbox' },
+                            { name: 'isActive', label: 'Active', type: 'checkbox' },
+                            { name: 'responsibilities', label: 'Responsibilities', type: 'textarea', colSpan: 2 }
+                        ];
+                    }
+
+                    window.epms.toolbar(tb, [
+                        { text: 'New Position', icon: 'add', type: 'success', onClick: function () {
+                            window.epms.openCrud({
+                                title: 'Create Job Position', url: '/api/v1/org-setup/positions',
+                                data: { tierCode: 'INDIVIDUAL', isManagerial: false, defaultCompetencyWeightPct: 20, isActive: true },
+                                fields: posFields(null),
+                                onSaved: function () { loadPositions(); loadIntegrity(); loadLookups(); }
+                            });
+                        } },
+                        { text: 'Edit Position', icon: 'edit', onClick: function () {
+                            if (!selPos) { window.epms.toast('Select a position first.', 'warning'); return; }
+                            window.epms.openCrud({
+                                title: 'Edit Position — ' + selPos.positionCode,
+                                url: '/api/v1/org-setup/positions/' + selPos.jobPositionId, method: 'PUT',
+                                data: Object.assign({}, selPos),
+                                fields: posFields(selPos.jobPositionId),
+                                onSaved: function () { loadPositions(); loadIntegrity(); loadLookups(); }
+                            });
+                        } }
+                    ]);
+                    loadPositions();
+                }
+            },
+            {
+                title: '5. Security Roles & Audit', icon: 'key',
+                render: function (el) {
+                    var note = $('<p style="font-size:12px;color:var(--epms-muted);margin:0 0 10px">').text(
+                        'System security roles are strictly separated from organizational job positions. A single user may hold multiple scoped role assignments across different units.'
+                    ).appendTo(el);
+                    var tb = $('<div class="epms-toolbar">').appendTo(el);
+                    var roleHost = $('<div>').appendTo(el);
+                    var selRole = null;
+
+                    roleGrid = roleHost.dxDataGrid({
+                        dataSource: [], keyExpr: 'roleScopeId', showBorders: true, rowAlternationEnabled: true,
+                        selection: { mode: 'single' }, paging: { pageSize: 10 },
+                        onSelectionChanged: function (e) { selRole = (e.selectedRowsData || [])[0] || null; },
+                        columns: [
+                            { dataField: 'userEmail', caption: 'User Account', minWidth: 200 },
+                            { dataField: 'roleName', caption: 'Security Role', width: 160, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                            { dataField: 'unitLabel', caption: 'Authorized Org Scope', minWidth: 190 },
+                            { dataField: 'scopePathPrefix', caption: 'Path Prefix', width: 150 },
+                            { dataField: 'effectiveFrom', caption: 'From', dataType: 'date', width: 110 },
+                            { dataField: 'effectiveTo', caption: 'To', dataType: 'date', width: 110 }
+                        ]
+                    }).dxDataGrid('instance');
+
+                    var securityRoles = ['SystemAdmin', 'DirectorGeneral', 'DeputyDG', 'PlanningDirector', 'BranchManager', 'Director', 'DepartmentHead', 'TeamLeader', 'Manager', 'HrOfficer', 'Auditor', 'Employee'];
+                    window.epms.toolbar(tb, [
+                        { text: 'Grant Scoped Role', icon: 'add', type: 'success', onClick: function () {
+                            window.epms.openCrud({
+                                title: 'Grant Scoped Security Role', url: '/api/v1/org-setup/role-assignments',
+                                data: { roleName: 'DepartmentHead' },
+                                fields: [
+                                    { name: 'userEmail', label: 'User Email', required: true, email: true },
+                                    { name: 'roleName', label: 'Security Role', type: 'select', required: true, items: securityRoles.map(function (r) { return { id: r, text: r }; }) },
+                                    { name: 'scopeUnitId', label: 'Org Unit Scope', type: 'select', required: true, items: unitItems },
+                                    { name: 'effectiveFrom', label: 'Effective From', type: 'date' },
+                                    { name: 'effectiveTo', label: 'Effective To (optional)', type: 'date' }
+                                ],
+                                onSaved: loadRoles
+                            });
+                        } },
+                        { text: 'Revoke Selected', icon: 'trash', type: 'danger', onClick: function () {
+                            if (!selRole) { window.epms.toast('Select a role grant first.', 'warning'); return; }
+                            window.epms.confirmAction('Revoke Role Scope', 'Revoke ' + selRole.roleName + ' for ' + selRole.userEmail + '?', function () {
+                                window.epms.deleteJson('/api/v1/org-setup/role-assignments/' + selRole.roleScopeId)
+                                    .done(function () { window.epms.toast('Role scope revoked.'); selRole = null; loadRoles(); })
+                                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                            });
+                        } },
+                        { text: 'Manage Employees →', icon: 'group', onClick: function () { location.href = '/Org/Employees'; } }
+                    ]);
+
+                    $('<h4 style="margin:18px 0 8px">Recent Organizational &amp; Lifecycle Change Log</h4>').appendTo(el);
+                    var chHost = $('<div>').appendTo(el);
+                    changeGrid = chHost.dxDataGrid({
+                        dataSource: [], keyExpr: 'eventId', showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 10 },
+                        columns: [
+                            { dataField: 'createdAtUtc', caption: 'Timestamp', dataType: 'datetime', width: 165 },
+                            { dataField: 'changeType', caption: 'Event', width: 185, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                            { dataField: 'reason', caption: 'Reason / Note', minWidth: 180 },
+                            { dataField: 'actorUserId', caption: 'Actor', width: 180 }
+                        ]
+                    }).dxDataGrid('instance');
+
+                    loadRoles();
+                    loadChanges();
+                }
+            }
+        ]);
+    }
+
+    $('#btnRefreshIntegrity').dxButton({
+        text: 'Run Integrity Check', icon: 'refresh', type: 'default',
+        onClick: function () { loadIntegrity(); window.epms.toast('Integrity diagnostics refreshed.'); }
+    });
+
+    loadIntegrity();
+    loadLookups(initTabs);
+})();
+</script>
+}

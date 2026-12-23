@@ -72,12 +72,15 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy(EpmsPolicies.PlanningConfigure, p => p.RequireRole("SystemAdmin", "PlanningDirector"))
     .AddPolicy(EpmsPolicies.OrgManage, p => p.RequireRole("SystemAdmin", "HrOfficer"))
     .AddPolicy(EpmsPolicies.ScoringFinalize, p => p.RequireRole("SystemAdmin", "PlanningDirector", "DirectorGeneral"))
-    .AddPolicy(EpmsPolicies.CalibrationModerate, p => p.RequireRole("SystemAdmin", "PlanningDirector", "BranchManager"))
+    .AddPolicy(EpmsPolicies.CalibrationModerate, p => p.RequireRole("SystemAdmin", "PlanningDirector", "DeputyDG", "BranchManager", "Director"))
     .AddPolicy(EpmsPolicies.AuditView, p => p.RequireRole("SystemAdmin", "Auditor", "DirectorGeneral"))
     .AddPolicy(EpmsPolicies.IntegrationsManage, p => p.RequireRole("SystemAdmin", "HrOfficer"))
     .AddPolicy(EpmsPolicies.CompensationManage, p => p.RequireRole("SystemAdmin", "HrOfficer", "PlanningDirector"))
     .AddPolicy(EpmsPolicies.PeopleManage, p => p.RequireRole("SystemAdmin", "HrOfficer", "PlanningDirector", "DirectorGeneral"))
-    .AddPolicy(EpmsPolicies.CascadingAllocate, p => p.RequireRole("SystemAdmin", "PlanningDirector", "BranchManager"));
+    .AddPolicy(EpmsPolicies.CascadingAllocate, p => p.RequireRole("SystemAdmin", "PlanningDirector", "DirectorGeneral", "DeputyDG", "BranchManager", "Director", "DepartmentHead", "TeamLeader"))
+    .AddPolicy(EpmsPolicies.OrgSetupManage, p => p.RequireRole("SystemAdmin", "HrOfficer"))
+    .AddPolicy(EpmsPolicies.EmployeeLifecycleManage, p => p.RequireRole("SystemAdmin", "HrOfficer"))
+    .AddPolicy(EpmsPolicies.RoleManage, p => p.RequireRole("SystemAdmin"));
 
 // v2.0 Phase 3: health checks (custom DB check — no extra packages) + rate limiting (framework built-in).
 builder.Services.AddHealthChecks()
@@ -136,6 +139,13 @@ else
 builder.Services.AddScoped<ConsolidationService>();
 builder.Services.AddScoped<CascadingCloneService>();
 builder.Services.AddScoped<OrgClosureService>();
+builder.Services.AddScoped<OrgLifecycleService>();
+builder.Services.AddScoped<StrategicPlanningService>();
+builder.Services.AddScoped<CascadingGovernanceService>();
+builder.Services.AddScoped<ExecutionGovernanceService>();
+builder.Services.AddScoped<ScoringGovernanceService>();
+builder.Services.AddScoped<ExecutiveAnalyticsService>();
+builder.Services.AddScoped<OperationsGovernanceService>();
 builder.Services.AddScoped<CurrencyConversionService>();
 builder.Services.AddScoped<CascadeExecutionService>();
 builder.Services.AddScoped<ScoreCalculationRunService>();

@@ -18,12 +18,15 @@ public static class EpmsPolicies
     public const string CompensationManage = "CompensationManage";
     public const string PeopleManage = "PeopleManage";
     public const string CascadingAllocate = "CascadingAllocate";
+    public const string OrgSetupManage = "OrgSetupManage";
+    public const string EmployeeLifecycleManage = "EmployeeLifecycleManage";
+    public const string RoleManage = "RoleManage";
 }
 
 /// <summary>
-/// Pure data-access rules for the generic DevExtreme data endpoint (v2.0 Phase 0 #1).
-/// Deny-by-default for sensitive entity families; row scoping is applied in the Web layer
-/// using the same rule sets (unit subtree / own-employee records). Unit-testable without HTTP.
+/// Pure data-access rules for the generic DevExtreme data endpoint.
+/// True deny-by-default: entities must appear in an explicit allowlist or privileged family.
+/// Row scoping is applied in the Web layer using unit subtree / own-employee records.
 /// </summary>
 public static class DataAccessRules
 {
@@ -31,9 +34,7 @@ public static class DataAccessRules
     public static readonly IReadOnlySet<string> AdminOnlyEntities = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "SystemPolicy", "AspNetUserLink", "RoleScopeAssignment", "TransactionalOutbox",
-        // v3 §3.6/3.11/3.12: permission grants, field policies, key references, retention + feature flags are admin-only.
         "RolePermission", "FieldAccessPolicy", "SecurityKeyReference", "RetentionPolicy", "FeatureFlag",
-        // v4.0: RLS org access grants and alert rules are admin-only.
         "UserOrgAccess", "AlertRule"
     };
 
@@ -41,8 +42,7 @@ public static class DataAccessRules
     public static readonly IReadOnlySet<string> AuditOnlyEntities = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "ScoreAuditTrail", "EvidenceCustodyLog", "LegalHold", "SyncBatchReport",
-        "PersonalDataAccessLog", // v3 §3.11: personal-data access audit trail
-        "ApprovalRecord"
+        "PersonalDataAccessLog", "ApprovalRecord"
     };
 
     /// <summary>Entities restricted to compensation-privileged roles (SystemAdmin, HrOfficer, PlanningDirector).</summary>
@@ -54,8 +54,7 @@ public static class DataAccessRules
     /// <summary>Entities restricted to people-privileged roles (SystemAdmin, HrOfficer, PlanningDirector, DirectorGeneral).</summary>
     public static readonly IReadOnlySet<string> PeopleSensitiveEntities = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "DsarRequest", "AttritionPrediction", "TalentReview",
-        "DataSubjectRequest" // v3 §3.11 DSAR lifecycle
+        "DsarRequest", "AttritionPrediction", "TalentReview", "DataSubjectRequest"
     };
 
     /// <summary>Entities restricted to integration-privileged roles (SystemAdmin, HrOfficer).</summary>
@@ -64,7 +63,53 @@ public static class DataAccessRules
         "IntegrationRegistry"
     };
 
-    /// <summary>True when the entity may be read by a user holding <paramref name="roles"/>.</summary>
+    /// <summary>Explicit allowlist of non-sensitive core entities readable by authenticated users (subject to row scoping).</summary>
+    public static readonly IReadOnlySet<string> StandardReadableEntities = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        // Organization & Lifecycle
+        "OrganizationalUnit", "Branch", "Region", "LegalEntity", "CostCenter",
+        "Employee", "JobPosition", "JobFamily", "JobGrade",
+        "EmployeeAssignment", "EmployeeReportingLine", "UnitManagerHistory",
+        "OrgHierarchySnapshot", "OrgHierarchySnapshotNode", "OrganizationalChangeEvent", "OrgClosureNode",
+        // Planning & Calendars
+        "PlanningCycle", "FiscalPeriod", "FiscalCalendar", "CalendarDimension", "EthiopianHoliday",
+        "Perspective", "StrategicTheme", "StrategicObjective", "ObjectiveLibrary",
+        "KPI", "KPIFormulaVersion", "KPIMilestone", "KpiPeriodTarget",
+        "StrategicPlanCloneLog", "StrategyMapVersion",
+        // Cascading
+        "ObjectiveCascadingLink", "CascadeSession", "CascadeAllocation", "TargetAllocationHistory",
+        "CascadeApproval", "CascadeImpactAnalysis", "CascadeMap", "CascadeAllocationRule",
+        "CascadeRun", "CascadeRunStep", "CascadeLineage", "KpiContribution",
+        // Execution & Scoring
+        "UnitScoreCompositionPolicy", "PerformanceActual", "ActualVerificationHistory",
+        "OperationalTask", "EvidenceDocument", "ScorecardSnapshot", "SnapshotKpiLine",
+        "UnitPerformanceSummary", "RatingScale", "AchievementBand", "ScoringPolicy",
+        "ScoreMapping", "ScoreCalculationRun", "Scorecard", "ScorecardLine",
+        "ScorecardComment", "WeightingRule", "ScoringBand",
+        // People & Evaluation (row-scoped via EmployeeScopedEntities)
+        "CompetencyFramework", "CompetencyItem", "CompetencyAssessment", "CompetencyKpiLink",
+        "CalibrationSession", "CalibrationAdjustment", "ImprovementPlan", "ImprovementPlanAction",
+        "CheckIn", "FeedbackEntry", "IndividualDevelopmentPlan", "DevelopmentGoal",
+        "LearningAssignment", "CertificationRecord", "ProbationReview", "RecognitionAward",
+        "SuccessionPlan", "EngagementSurvey", "SurveyQuestion", "Okr", "KeyResult", "OkrCheckIn",
+        // Initiatives, Risks & Analytics
+        "StrategicInitiative", "InitiativeMilestone", "InitiativeObjectiveLink", "InitiativeProgress",
+        "ActionPlan", "ActionPlanItem", "StrategicRisk", "RiskKpiLink", "StrategicAssumption",
+        "CauseEffectHypothesis", "MetricDefinition", "KpiTargetScenario", "KpiForecast",
+        "PeerGroup", "PeerGroupMember", "Benchmark", "BudgetLine",
+        // Workflow, Notifications & Reports
+        "WorkflowInstance", "WorkflowActionLog", "WorkflowDefinition", "WorkflowStepDefinition",
+        "WorkflowTransition", "ApprovalMatrix", "EscalationRule", "Delegation",
+        "Notification", "NotificationPreference", "Announcement", "CollaborationComment",
+        "FormTemplate", "FormSubmission", "ReportDefinition", "ReportExportJob",
+        "ReportSubscription", "SavedView", "DashboardWidgetConfig",
+        // Governance & Quality
+        "DataQualityResult", "ValidationRule", "DataLoadBatch", "ValidationResult",
+        "CompletenessGateResult", "WaiveRequest", "PeriodCloseRun", "FinalizationBatch",
+        "Currency", "ExchangeRate", "Permission", "DataClassification", "Translation"
+    };
+
+    /// <summary>True when the entity may be read by a user holding <paramref name="roles"/> (deny-by-default).</summary>
     public static bool CanReadEntity(string entityType, IReadOnlyCollection<string> roles)
     {
         bool Has(string r) => roles.Contains(r, StringComparer.OrdinalIgnoreCase);
@@ -74,7 +119,7 @@ public static class DataAccessRules
         if (CompensationEntities.Contains(entityType)) return Has("HrOfficer") || Has("PlanningDirector");
         if (PeopleSensitiveEntities.Contains(entityType)) return Has("HrOfficer") || Has("PlanningDirector") || Has("DirectorGeneral");
         if (IntegrationEntities.Contains(entityType)) return Has("HrOfficer");
-        return true;
+        return StandardReadableEntities.Contains(entityType);
     }
 
     /// <summary>Entities whose rows are scoped to the caller's org subtree / own employee record.</summary>
@@ -82,20 +127,32 @@ public static class DataAccessRules
     {
         "CompetencyAssessment", "CheckIn", "FeedbackEntry", "ImprovementPlan", "ImprovementPlanAction",
         "ProbationReview", "RecognitionAward", "TalentReview", "AttritionPrediction", "CompensationReview",
-        "IndividualDevelopmentPlan", "DevelopmentGoal", "LearningAssignment", "CertificationRecord", "OkrCheckIn"
+        "IndividualDevelopmentPlan", "DevelopmentGoal", "LearningAssignment", "CertificationRecord", "OkrCheckIn",
+        "EmployeeAssignment"
     };
 
     /// <summary>Entities with a SubjectId (UNIT/EMPLOYEE) scoping dimension.</summary>
     public static readonly IReadOnlySet<string> SubjectScopedEntities = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "PerformanceActual", "ScorecardSnapshot", "SnapshotKpiLine",
-        "KpiContribution", "KpiPeriodTarget", "CompletenessGateResult", "WaiveRequest" // v3 subject-scoped facts
+        "KpiContribution", "KpiPeriodTarget", "CompletenessGateResult", "WaiveRequest"
     };
+
+    /// <summary>Roles representing supervisory hierarchy tiers (unit-subtree scoped).</summary>
+    public static bool IsSupervisoryRole(IReadOnlyCollection<string> roles)
+        => roles.Any(r => r.Equals("DeputyDG", StringComparison.OrdinalIgnoreCase)
+                       || r.Equals("BranchManager", StringComparison.OrdinalIgnoreCase)
+                       || r.Equals("Director", StringComparison.OrdinalIgnoreCase)
+                       || r.Equals("DepartmentHead", StringComparison.OrdinalIgnoreCase)
+                       || r.Equals("TeamLeader", StringComparison.OrdinalIgnoreCase)
+                       || r.Equals("Manager", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Roles that bypass org-subtree scoping for reads (still audited).</summary>
     public static bool IsScopeExempt(IReadOnlyCollection<string> roles)
         => roles.Contains("SystemAdmin", StringComparer.OrdinalIgnoreCase)
            || roles.Contains("Auditor", StringComparer.OrdinalIgnoreCase)
-           || roles.Contains("DirectorGeneral", StringComparer.OrdinalIgnoreCase)
-           || roles.Contains("PlanningDirector", StringComparer.OrdinalIgnoreCase);
+           || roles.Contains("DirectorGeneral", StringComparison.OrdinalIgnoreCase)
+           || roles.Contains("PlanningDirector", StringComparison.OrdinalIgnoreCase)
+           || roles.Contains("HrOfficer", StringComparer.OrdinalIgnoreCase);
 }
+

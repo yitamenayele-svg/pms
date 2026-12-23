@@ -13,6 +13,7 @@ public class OrganizationalUnit
     public string? NameAm { get; set; }
     public byte LevelStage { get; set; }
     public string UnitType { get; set; } = string.Empty;
+    public string? UnitTier { get; set; } // COMPANY|DG_OFFICE|DDG_SECTOR|BRANCH|DIRECTORATE|DEPARTMENT|TEAM (configurable)
     public Guid? ManagerEmployeeId { get; set; }
     public string? RegionCode { get; set; }
     // v3 §3.1 multi-branch: branch / legal-entity / cost-center ownership + reporting-vs-cost unit distinction.
@@ -74,6 +75,11 @@ public class JobPosition
     public string TitleEn { get; set; } = string.Empty;
     public string? TitleAm { get; set; }
     public Guid? JobFamilyId { get; set; }
+    public string? TierCode { get; set; } // COMPANY|DG_OFFICE|DDG_SECTOR|BRANCH|DIRECTORATE|DEPARTMENT|TEAM|INDIVIDUAL
+    public byte? TierRank { get; set; } // 1..7 default reporting rank (configurable)
+    public Guid? ReportsToPositionId { get; set; }
+    public int? MaxHeadcount { get; set; }
+    public string? Responsibilities { get; set; }
     public bool IsManagerial { get; set; }
     public decimal DefaultCompetencyWeightPct { get; set; }
     public bool IsActive { get; set; }
@@ -99,13 +105,16 @@ public class EmployeeAssignment
     public Guid AssignmentId { get; set; } = Guid.NewGuid();
     public Guid EmployeeId { get; set; }
     public Guid UnitId { get; set; }
+    public Guid? JobPositionId { get; set; }
     public Guid? SupervisorId { get; set; }
-    public string AssignmentType { get; set; } = string.Empty;
+    public string AssignmentType { get; set; } = string.Empty; // PRIMARY|SECONDARY|ACTING|TEMPORARY
+    public bool IsActing { get; set; }
     public decimal AllocationPct { get; set; }
     public bool IsPrimaryScorecard { get; set; }
     public DateTime EffectiveFrom { get; set; }
     public DateTime? EffectiveTo { get; set; }
     public string? AssignmentReason { get; set; }
+    public string? EndedReason { get; set; }
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();
     public DateTimeOffset? CreatedAtUtc { get; set; }
     public string? CreatedBy { get; set; }
@@ -160,10 +169,14 @@ public class PlanningCycle
     public Guid? OwnerUnitId { get; set; }
     public string? Description { get; set; }
     public int VersionNo { get; set; } = 1;
+    public string? SubmittedBy { get; set; }
+    public DateTimeOffset? SubmittedAtUtc { get; set; }
+    public string? ReturnedReason { get; set; }
     public string? ApprovedBy { get; set; }
     public DateTimeOffset? ApprovedAtUtc { get; set; }
     public DateTimeOffset? ActivatedAtUtc { get; set; }
     public DateTimeOffset? ClosedAtUtc { get; set; }
+    public string? ClosedBy { get; set; }
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();
 }
 
@@ -225,8 +238,11 @@ public class StrategicObjective
     public bool IsLocallyOverridden { get; set; }
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();
     public DateTimeOffset? CreatedAtUtc { get; set; }
+    public string? SubmittedBy { get; set; }
+    public DateTimeOffset? SubmittedAtUtc { get; set; }
     public string? ApprovedBy { get; set; }
     public DateTimeOffset? ApprovedAtUtc { get; set; }
+    public string? ReturnedReason { get; set; }
 }
 
 /// <summary>Spec §14 table KPI.</summary>
@@ -286,6 +302,12 @@ public class KPI
     public DateTime? ValidFrom { get; set; }
     public DateTime? ValidTo { get; set; }
     public DateTimeOffset? ArchivedAtUtc { get; set; }
+    // Phase 2 governance & approval workflow fields
+    public string? SubmittedBy { get; set; }
+    public DateTimeOffset? SubmittedAtUtc { get; set; }
+    public string? ApprovedBy { get; set; }
+    public DateTimeOffset? ApprovedAtUtc { get; set; }
+    public string? ReturnedReason { get; set; }
 }
 
 /// <summary>Spec §14 table KPIFormulaVersion.</summary>
@@ -342,6 +364,13 @@ public class ObjectiveCascadingLink
     public string ApprovalStatus { get; set; } = string.Empty;
     public DateTime EffectiveFrom { get; set; }
     public DateTime? EffectiveTo { get; set; }
+    // Phase 3 governance & approval audit trail
+    public string? SubmittedBy { get; set; }
+    public DateTimeOffset? SubmittedAtUtc { get; set; }
+    public string? ApprovedBy { get; set; }
+    public DateTimeOffset? ApprovedAtUtc { get; set; }
+    public string? ReturnedReason { get; set; }
+    public DateTimeOffset? ModifiedAtUtc { get; set; }
     // v4.0 Strategy Map layout persistence
     public decimal? PosX { get; set; }
     public decimal? PosY { get; set; }
@@ -450,6 +479,10 @@ public class EvidenceDocument
     public string UploadedBy { get; set; } = string.Empty;
     public DateTimeOffset UploadedAtUtc { get; set; }
     public string TamperStatus { get; set; } = string.Empty;
+    // Phase 4 evidence review & rejection audit fields
+    public string? ReviewedBy { get; set; }
+    public DateTimeOffset? ReviewedAtUtc { get; set; }
+    public string? RejectionReason { get; set; }
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();
 }
 
@@ -558,7 +591,11 @@ public class CalibrationSession
     public string Title { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public string ModeratorUserId { get; set; } = string.Empty;
+    public string? ReviewedBy { get; set; }
+    public DateTimeOffset? ReviewedAtUtc { get; set; }
+    public string? LockedBy { get; set; }
     public DateTimeOffset? LockedAtUtc { get; set; }
+    public string? LockReason { get; set; }
 }
 
 /// <summary>Spec §14 table CalibrationAdjustment.</summary>
@@ -590,6 +627,13 @@ public class ImprovementPlan
     public DateTimeOffset DueDateUtc { get; set; }
     public Guid ManagerEmployeeId { get; set; }
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();
+    // Phase 6 governance & closure outcome columns
+    public string? ClosureReason { get; set; }
+    public string? ClosureOutcome { get; set; }
+    public string? ClosedBy { get; set; }
+    public DateTimeOffset? ClosedAtUtc { get; set; }
+    public string? Notes { get; set; }
+    public DateTimeOffset? ModifiedAtUtc { get; set; }
 }
 
 /// <summary>Spec §14 table ImprovementPlanAction.</summary>
@@ -603,6 +647,10 @@ public class ImprovementPlanAction
     public decimal CompletionPct { get; set; }
     public Guid? EvidenceId { get; set; }
     public string Status { get; set; } = string.Empty;
+    // Phase 6 coaching details & completion audit columns
+    public string? Description { get; set; }
+    public DateTimeOffset? CompletedAtUtc { get; set; }
+    public string? Notes { get; set; }
 }
 
 /// <summary>Spec §14 table WorkflowInstance.</summary>

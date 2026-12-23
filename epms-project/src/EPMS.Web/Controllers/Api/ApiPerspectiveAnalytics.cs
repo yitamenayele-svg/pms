@@ -122,26 +122,26 @@ public sealed class ApiPerspectiveAnalyticsController : ControllerBase
             var perspByObj = objectives.ToDictionary(o => o.ObjectiveId, o => o.PerspectiveId);
             var codeByPersp = perspectives.ToDictionary(p => p.PerspectiveId, p => CanonicalCode(p.NameEn + " " + p.PerspectiveCode));
 
-            int idx = 0;
             foreach (var per in periods)
             {
                 var pSnapIds = snapshots.Where(s => s.PeriodId == per.PeriodId).Select(s => s.SnapshotId).ToHashSet();
                 var pLines = snapLines.Where(l => pSnapIds.Contains(l.SnapshotId) && l.AchievementPct.HasValue).ToList();
 
-                decimal AvgFor(string code, decimal fallback)
+                decimal? AvgFor(string code)
                 {
                     var vals = pLines
                         .Where(l => l.ObjectiveId is Guid oid && perspByObj.TryGetValue(oid, out var pid) && codeByPersp.TryGetValue(pid, out var cc) && cc == code)
                         .Select(l => l.AchievementPct!.Value)
                         .ToList();
-                    return vals.Count > 0 ? Math.Round(vals.Average(), 1) : fallback;
+                    return vals.Count > 0 ? Math.Round(vals.Average(), 1) : null;
                 }
 
-                decimal fin = AvgFor("FINANCIAL", 78.5m + idx * 1.9m);
-                decimal cus = AvgFor("CUSTOMER", 81.2m + idx * 2.1m);
-                decimal intl = AvgFor("INTERNAL_PROCESS", 75.4m + idx * 2.3m);
-                decimal lrn = AvgFor("LEARNING_GROWTH", 73.0m + idx * 2.0m);
-                decimal comp = Math.Round((fin * 0.20m + cus * 0.30m + intl * 0.35m + lrn * 0.15m), 1);
+                decimal? fin = AvgFor("FINANCIAL");
+                decimal? cus = AvgFor("CUSTOMER");
+                decimal? intl = AvgFor("INTERNAL_PROCESS");
+                decimal? lrn = AvgFor("LEARNING_GROWTH");
+                var scoredPersp = new[] { fin, cus, intl, lrn }.Where(x => x.HasValue).Select(x => x!.Value).ToList();
+                decimal? comp = scoredPersp.Count > 0 ? Math.Round(scoredPersp.Average(), 1) : null;
 
                 quarterlyHistory.Add(new
                 {
@@ -151,38 +151,66 @@ public sealed class ApiPerspectiveAnalyticsController : ControllerBase
                     customer = cus,
                     internalProcess = intl,
                     learningGrowth = lrn,
-                    target = 80m + Math.Min(6m, idx * 1.5m),
+                    target = cycle.FinalizationCompletenessGatePct > 0 ? cycle.FinalizationCompletenessGatePct : 80m,
                     composite = comp
                 });
-                idx++;
             }
         }
 
-        if (quarterlyHistory.Count == 0)
+        // Real cycle-over-cycle comparison from persisted ScorecardSnapshots (up to 3 most recent cycles)
+        var recentCycles = await _db.PlanningCycles.AsNoTracking()
+            .OrderByDescending(c => c.StartDateUtc).Take(3).ToListAsync();
+        recentCycles.Reverse();
+        var recentCycleIds = recentCycles.Select(c => c.CycleId).ToList();
+        var cycleSnaps = recentCycleIds.Count == 0 ? new List<ScorecardSnapshot>()
+            : await _db.ScorecardSnapshots.AsNoTracking()
+                .Where(s => recentCycleIds.Contains(s.CycleId) && s.SubjectType == ScoringCodes.SubjectUnit)
+                .ToListAsync();
+        var cycleSnapIds = cycleSnaps.Select(s => s.SnapshotId).ToHashSet();
+        var cycleLines = cycleSnapIds.Count == 0 ? new List<SnapshotKpiLine>()
+            : await _db.SnapshotKpiLines.AsNoTracking()
+                .Where(l => cycleSnapIds.Contains(l.SnapshotId) && l.AchievementPct.HasValue)
+                .ToListAsync();
+        var allPersps = await _db.Perspectives.AsNoTracking()
+            .Where(p => recentCycleIds.Contains(p.CycleId)).ToListAsync();
+        var allObjs = await _db.StrategicObjectives.AsNoTracking()
+            .Where(o => recentCycleIds.Contains(o.CycleId)).ToListAsync();
+        var objPerspMap = allObjs.ToDictionary(o => o.ObjectiveId, o => o.PerspectiveId);
+        var perspCodeMap = allPersps.ToDictionary(p => p.PerspectiveId, p => CanonicalCode(p.NameEn + " " + p.PerspectiveCode));
+        var snapCycleMap = cycleSnaps.ToDictionary(s => s.SnapshotId, s => s.CycleId);
+
+        decimal? CyclePerspAvg(int cycleIndex, string code)
         {
-            quarterlyHistory = new List<object>
-            {
-                new { quarter = "Q1 FY25", periodCode = "Q1-25", financial = 77.4m, customer = 80.2m, internalProcess = 73.8m, learningGrowth = 71.5m, target = 80m, composite = 76.2m },
-                new { quarter = "Q2 FY25", periodCode = "Q2-25", financial = 79.6m, customer = 83.5m, internalProcess = 77.9m, learningGrowth = 74.8m, target = 82m, composite = 79.8m },
-                new { quarter = "Q3 FY25", periodCode = "Q3-25", financial = 81.2m, customer = 85.9m, internalProcess = 80.4m, learningGrowth = 76.7m, target = 83m, composite = 81.9m },
-                new { quarter = "Q4 FY25", periodCode = "Q4-25", financial = 83.3m, customer = 87.8m, internalProcess = 81.8m, learningGrowth = 78.1m, target = 84m, composite = 83.2m },
-                new { quarter = "Q1 FY26", periodCode = "Q1-26", financial = 84.1m, customer = 89.2m, internalProcess = 85.4m, learningGrowth = 81.9m, target = 85m, composite = 85.8m },
-                new { quarter = "Q2 FY26", periodCode = "Q2-26", financial = 85.4m, customer = 91.6m, internalProcess = 87.2m, learningGrowth = 82.8m, target = 86m, composite = 87.4m }
-            };
+            if (cycleIndex < 0 || cycleIndex >= recentCycles.Count) return null;
+            var cid = recentCycles[cycleIndex].CycleId;
+            var vals = cycleLines
+                .Where(l => snapCycleMap.TryGetValue(l.SnapshotId, out var sc) && sc == cid
+                    && l.ObjectiveId is Guid oid && objPerspMap.TryGetValue(oid, out var pid)
+                    && perspCodeMap.TryGetValue(pid, out var cc) && cc == code)
+                .Select(l => l.AchievementPct!.Value).ToList();
+            return vals.Count > 0 ? Math.Round(vals.Average(), 1) : null;
         }
 
-        var multiYearComparison = new[]
+        var perspDefs = new[]
         {
-            new { perspectiveCode = "FINANCIAL", perspective = "Financial", y2016 = 76.2m, y2017 = 81.8m, y2018 = 85.4m, yoyDelta = 3.6m },
-            new { perspectiveCode = "CUSTOMER", perspective = "Customer", y2016 = 80.5m, y2017 = 86.1m, y2018 = 91.6m, yoyDelta = 5.5m },
-            new { perspectiveCode = "INTERNAL_PROCESS", perspective = "Internal Business Processes", y2016 = 74.1m, y2017 = 80.8m, y2018 = 87.2m, yoyDelta = 6.4m },
-            new { perspectiveCode = "LEARNING_GROWTH", perspective = "Learning and Growth", y2016 = 71.9m, y2017 = 77.6m, y2018 = 82.8m, yoyDelta = 5.2m }
+            ("FINANCIAL", "Financial"),
+            ("CUSTOMER", "Customer"),
+            ("INTERNAL_PROCESS", "Internal Business Processes"),
+            ("LEARNING_GROWTH", "Learning and Growth")
         };
+        var multiYearComparison = perspDefs.Select(pd =>
+        {
+            decimal? y1 = recentCycles.Count >= 3 ? CyclePerspAvg(0, pd.Item1) : null;
+            decimal? y2 = recentCycles.Count >= 2 ? CyclePerspAvg(recentCycles.Count - 2, pd.Item1) : null;
+            decimal? y3 = recentCycles.Count >= 1 ? CyclePerspAvg(recentCycles.Count - 1, pd.Item1) : null;
+            decimal? delta = (y3.HasValue && y2.HasValue) ? Math.Round(y3.Value - y2.Value, 1) : null;
+            return new { perspectiveCode = pd.Item1, perspective = pd.Item2, y2016 = y1, y2017 = y2, y2018 = y3, yoyDelta = delta };
+        }).ToArray();
 
         return Ok(new
         {
             cycleId = cycle?.CycleId,
-            cycleLabel = cycle?.FiscalYearLabel ?? "FY 2025/26 Strategic Plan",
+            cycleLabel = cycle?.FiscalYearLabel ?? "No Active Cycle",
             roleScope = scopeMode,
             isScopeExempt = DataAccessRules.IsScopeExempt(_user.Roles),
             focusPerspective = canonicalFilter ?? "ALL",
@@ -216,7 +244,6 @@ public sealed class ApiPerspectiveAnalyticsController : ControllerBase
         var unitRows = units.Select(u =>
         {
             snapByUnit.TryGetValue(u.UnitId, out var snap);
-            decimal baseScore = snap?.FinalScore ?? 84.0m;
             return new
             {
                 unitId = u.UnitId,
@@ -224,10 +251,10 @@ public sealed class ApiPerspectiveAnalyticsController : ControllerBase
                 name = u.NameEn,
                 unitType = u.UnitType,
                 levelStage = u.LevelStage,
-                scorePct = Math.Round(baseScore, 1),
-                completenessPct = snap?.CompletenessPct ?? 92.0m
+                scorePct = snap is not null ? (decimal?)Math.Round(snap.FinalScore, 1) : null,
+                completenessPct = snap is not null ? (decimal?)snap.CompletenessPct : null
             };
-        }).OrderByDescending(x => x.scorePct).ToList();
+        }).OrderByDescending(x => x.scorePct ?? -1m).ToList();
 
         var activeUnitId = unitId is Guid uid && unitRows.Any(u => u.unitId == uid)
             ? uid
@@ -270,10 +297,10 @@ public sealed class ApiPerspectiveAnalyticsController : ControllerBase
                 fullName = e.FullNameEn,
                 gradeCode = e.GradeCode ?? "—",
                 email = e.Email ?? "",
-                scorePct = Math.Round(snap?.FinalScore ?? 85.0m, 1),
-                completenessPct = snap?.CompletenessPct ?? 90.0m
+                scorePct = snap is not null ? (decimal?)Math.Round(snap.FinalScore, 1) : null,
+                completenessPct = snap is not null ? (decimal?)snap.CompletenessPct : null
             };
-        }).OrderByDescending(x => x.scorePct).ToList();
+        }).OrderByDescending(x => x.scorePct ?? -1m).ToList();
 
         return Ok(new
         {

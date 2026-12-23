@@ -17,6 +17,7 @@
         <div id="fPeriod"></div>
         <div id="btnEval"></div>
         <div id="btnFinalize"></div>
+        <div id="btnPeriodClose"></div>
     </div>
     <div id="evalSummary" style="margin-bottom:12px"></div>
     <div id="linesGrid"></div>
@@ -119,12 +120,103 @@
         onClick: function () {
             var uid = unitBox.option('value'), pid = periodBox.option('value');
             if (!uid || !pid) { window.epms.toast('Select unit and period.', 'warning'); return; }
-            window.epms.confirmAction('Finalize Unit Scorecard', 'Create an immutable, hash-audited snapshot for this unit and period?', function () {
-                window.epms.postJson('/api/v1/scorecards/' + uid + '/periods/' + pid + '/finalize', {}).done(function (s) {
-                    window.epms.toast('Finalized v' + s.snapshotVersion + ': ' + s.finalScore.toFixed(2) + '%');
+            window.epms.openCrud({
+                title: 'Finalize Unit Scorecard Snapshot',
+                intro: 'Creates an immutable, SHA-256 audited snapshot. If completeness is below the gate, check Waive Completeness Gate and provide mandatory justification.',
+                url: '/api/v1/scorecards/' + uid + '/periods/' + pid + '/finalize',
+                data: { reason: '', waiveCompleteness: false },
+                fields: [
+                    { name: 'waiveCompleteness', label: 'Waive Completeness Gate (Exception)', type: 'boolean' },
+                    { name: 'reason', label: 'Finalization / Waiver Justification', type: 'textarea', maxLength: 500, colSpan: 2 }
+                ],
+                validate: function (d) {
+                    if (d.waiveCompleteness && String(d.reason || '').trim().length < 5) {
+                        return 'Provide at least 5 characters of written justification when waiving the completeness gate.';
+                    }
+                    return null;
+                },
+                onSaved: function (s) {
+                    var scoreText = (s && s.finalScore != null) ? Number(s.finalScore).toFixed(2) + '%' : '';
+                    window.epms.toast('Finalized v' + (s && s.snapshotVersion ? s.snapshotVersion : '?') + ': ' + scoreText);
                     grid.refresh();
-                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                }
             });
+        }
+    });
+
+    $('#btnPeriodClose').dxButton({
+        text: 'Period Close Readiness', icon: 'lock',
+        onClick: function () {
+            var pid = periodBox.option('value');
+            if (!pid) { window.epms.toast('Select a fiscal period first.', 'warning'); return; }
+            $.getJSON('/api/v1/scoring-governance/periods/' + pid + '/close-readiness').done(function (r) {
+                var blockerHtml = (r.blockers && r.blockers.length)
+                    ? '<ul style="margin:8px 0 0 18px;color:#b91c1c;font-size:12.5px">' + r.blockers.map(function (b) { return '<li>' + $('<div>').text(b).html() + '</li>'; }).join('') + '</ul>'
+                    : '<div style="margin-top:8px;color:#15803d;font-size:12.5px;font-weight:600">All period-close gates satisfied. Ready for clean lock.</div>';
+
+                window.epms.openDetail('Period Close Readiness', function (el) {
+                    var rows = [
+                        { label: 'Cycle Status', html: window.epms.statusBadge(r.cycleStatus) },
+                        { label: 'Period Lock State', html: window.epms.statusBadge(r.isPeriodLocked ? 'LOCKED' : 'OPEN') },
+                        { label: 'Finalized Units', value: r.finalizedUnits + ' / ' + r.totalActiveUnits },
+                        { label: 'Unverified Actuals (Submitted)', value: r.unverifiedActualsCount },
+                        { label: 'Draft / Reported / Returned Actuals', value: r.draftActualsCount },
+                        { label: 'Calibration (Open / Review / Locked)', value: r.openCalibrationSessionsCount + ' / ' + r.underReviewCalibrationSessionsCount + ' / ' + r.lockedCalibrationSessionsCount },
+                        { label: 'Gate Summary', html: blockerHtml }
+                    ];
+                    var tbl = $('<div style="display:grid;grid-template-columns:195px 1fr;gap:8px 12px;font-size:13px">').appendTo(el);
+                    rows.forEach(function (it) {
+                        $('<div style="color:#64748b;font-weight:600">').text(it.label).appendTo(tbl);
+                        var v = $('<div>').appendTo(tbl);
+                        if (it.html != null) v.html(it.html); else v.text(it.value != null ? String(it.value) : '—');
+                    });
+
+                    var actBar = $('<div style="margin-top:16px;display:flex;justify-content:flex-end;gap:8px">').appendTo(el);
+                    var actBtn = $('<div>').appendTo(actBar);
+                    if (r.isPeriodLocked) {
+                        actBtn.dxButton({
+                            text: 'Reopen Locked Period', icon: 'undo', type: 'default',
+                            onClick: function () {
+                                el.closest('.dx-popup').dxPopup('instance').hide();
+                                window.epms.openCrud({
+                                    title: 'Reopen Locked Fiscal Period',
+                                    intro: 'Reopening a locked period requires formal written justification and records an immutable audit event.',
+                                    url: '/api/v1/scoring-governance/periods/' + pid + '/reopen',
+                                    data: { reason: '' },
+                                    fields: [{ name: 'reason', label: 'Mandatory Reopen Reason', type: 'textarea', required: true, maxLength: 500, colSpan: 2 }],
+                                    validate: function (d) { return String(d.reason || '').trim().length < 5 ? 'Enter at least 5 characters explaining why this period is being reopened.' : null; },
+                                    onSaved: function () { window.epms.toast('Fiscal period reopened and audited.', 'success'); }
+                                });
+                            }
+                        });
+                    } else {
+                        actBtn.dxButton({
+                            text: r.canLockCleanly ? 'Lock Fiscal Period' : 'Lock With Override…', icon: 'lock', type: r.canLockCleanly ? 'success' : 'danger',
+                            onClick: function () {
+                                el.closest('.dx-popup').dxPopup('instance').hide();
+                                window.epms.openCrud({
+                                    title: r.canLockCleanly ? 'Lock Fiscal Period (Ready)' : 'Lock Fiscal Period (Blockers Present)',
+                                    intro: r.canLockCleanly
+                                        ? 'All gates passed. Confirm period lock to freeze scorecards for this period.'
+                                        : 'Blockers remain: ' + (r.blockers || []).join('; ') + '. Check Override Open Blockers and provide justification only if executive sign-off exists.',
+                                    url: '/api/v1/scoring-governance/periods/' + pid + '/lock',
+                                    data: { forceOverride: false, reason: '' },
+                                    fields: [
+                                        { name: 'forceOverride', label: 'Override Open Blockers (Executive Exception)', type: 'boolean' },
+                                        { name: 'reason', label: 'Lock / Override Justification', type: 'textarea', maxLength: 500, colSpan: 2 }
+                                    ],
+                                    validate: function (d) {
+                                        if (!r.canLockCleanly && !d.forceOverride) return 'Blockers remain. Resolve them first or enable Override Open Blockers.';
+                                        if (!r.canLockCleanly && d.forceOverride && String(d.reason || '').trim().length < 5) return 'Provide at least 5 characters of override justification.';
+                                        return null;
+                                    },
+                                    onSaved: function () { window.epms.toast('Fiscal period locked and audited.', 'success'); }
+                                });
+                            }
+                        });
+                    }
+                }, 660);
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
         }
     });
 

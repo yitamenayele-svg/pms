@@ -284,11 +284,121 @@
             if (!selectedPlan) { window.epms.toast('Select a source plan row first.', 'warning'); return; }
             openCloneWizard(selectedPlan);
         } },
-        { text: 'Activate / Advance', icon: 'check', onClick: function () {
+        { text: 'Advance Status', icon: 'check', onClick: function () {
             if (!selectedPlan) { window.epms.toast('Select a plan first.', 'warning'); return; }
-            var action = selectedPlan.status === 'DRAFT' ? 'SUBMIT' : selectedPlan.status === 'SUBMITTED' ? 'APPROVE' : 'ACTIVATE';
-            window.epms.postJson('/api/v1/cycles/' + selectedPlan.id + '/transition', { action: action })
+            var st = String(selectedPlan.status || 'DRAFT').toUpperCase();
+            var action = (st === 'DRAFT' || st === 'RETURNED') ? 'SUBMIT'
+                : st === 'SUBMITTED' ? 'APPROVE'
+                : st === 'UNDER_REVIEW' ? 'APPROVE'
+                : st === 'APPROVED' ? 'ACTIVATE'
+                : st === 'ACTIVE' ? 'CLOSE' : null;
+            if (!action) { window.epms.toast('Use Reopen for closed plans.', 'info'); return; }
+            window.epms.postJson('/api/v1/cycles/' + encodeURIComponent(selectedPlan.id) + '/transition', { action: action })
                 .done(function () { window.epms.toast('Plan transitioned (' + action + ').'); loadPlanTree(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Return / Reopen', icon: 'undo', onClick: function () {
+            if (!selectedPlan) { window.epms.toast('Select a plan first.', 'warning'); return; }
+            var st = String(selectedPlan.status || '').toUpperCase();
+            var action = st === 'CLOSED' ? 'REOPEN' : (st === 'SUBMITTED' || st === 'UNDER_REVIEW') ? 'RETURN' : null;
+            if (!action) { window.epms.toast('Only SUBMITTED, UNDER_REVIEW, or CLOSED plans can be returned or reopened.', 'warning'); return; }
+            window.epms.openCrud({
+                title: (action === 'REOPEN' ? 'Reopen Closed Plan — ' : 'Return Plan — ') + selectedPlan.fiscalYearLabel,
+                url: '/api/v1/cycles/' + encodeURIComponent(selectedPlan.id) + '/transition',
+                data: { action: action, comment: '' },
+                fields: [{ name: 'comment', label: 'Governance Reason (audited)', type: 'textarea', required: true, colSpan: 2, maxLength: 500 }],
+                onSaved: function () { window.epms.toast('Plan ' + action.toLowerCase() + ' recorded.'); loadPlanTree(); }
+            });
+        } },
+        { text: 'Generate Periods', icon: 'event', onClick: function () {
+            if (!selectedPlan) { window.epms.toast('Select a plan first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Generate Fiscal Periods — ' + selectedPlan.fiscalYearLabel,
+                intro: 'Creates non-overlapping fiscal periods bounded to the selected cycle dates. Locked periods are never overwritten.',
+                url: '/api/v1/planning-governance/cycles/' + encodeURIComponent(selectedPlan.id) + '/generate-periods',
+                data: { frequency: 'QUARTERLY', replaceUnlocked: false },
+                fields: [
+                    { name: 'frequency', label: 'Period Frequency', type: 'select', required: true, items: [
+                        { id: 'MONTHLY', text: 'Monthly (12 periods)' },
+                        { id: 'QUARTERLY', text: 'Quarterly (4 periods)' },
+                        { id: 'SEMI_ANNUAL', text: 'Semi-Annual (2 periods)' },
+                        { id: 'ANNUAL', text: 'Annual (1 period)' }
+                    ] },
+                    { name: 'replaceUnlocked', label: 'Replace Existing Unlocked Periods', type: 'checkbox' }
+                ],
+                onSaved: function () { window.epms.toast('Fiscal periods generated.'); loadPeriods(selectedPlan); }
+            });
+        } },
+        { text: 'Seed BSC (4)', icon: 'hierarchy', onClick: function () {
+            if (!selectedPlan) { window.epms.toast('Select a plan first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/planning-governance/cycles/' + encodeURIComponent(selectedPlan.id) + '/seed-perspectives', {})
+                .done(function (res) { window.epms.toast('Default 4 BSC perspectives ensured (' + (res.count || 0) + ' total).'); loadPlanTree(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Balance & Readiness', icon: 'info', onClick: function () {
+            if (!selectedPlan) { window.epms.toast('Select a plan first.', 'warning'); return; }
+            $.getJSON('/api/v1/planning-governance/cycles/' + encodeURIComponent(selectedPlan.id) + '/balance-report')
+                .done(function (res) {
+                    var blockers = res.blockers || [];
+                    var warnings = res.warnings || [];
+                    var wb = res.weightBalance || {};
+                    var obj = res.objectives || {};
+                    var kpi = res.kpis || {};
+                    var popup = $('<div>').appendTo(document.body).dxPopup({
+                        title: 'Balance, Approvals & Readiness — ' + (res.cycleLabel || selectedPlan.fiscalYearLabel),
+                        width: Math.min(720, window.innerWidth - 24),
+                        height: 'auto',
+                        maxHeight: '90vh',
+                        showTitle: true, dragEnabled: true, closeOnOutsideClick: true,
+                        onHidden: function () { popup.remove(); },
+                        contentTemplate: function (el) {
+                            var badge = res.isReadyToActivate ? '<span class="badge green">READY TO ACTIVATE</span>'
+                                : res.isReadyToSubmit ? '<span class="badge amber">READY TO SUBMIT</span>'
+                                : '<span class="badge red">BLOCKED (' + blockers.length + ')</span>';
+                            $('<div class="epms-callout ' + (res.isReadyToActivate ? 'green' : 'amber') + '" style="margin-bottom:12px">')
+                                .html('<b>Gate:</b> ' + badge
+                                    + ' &nbsp;&middot;&nbsp; <b>Org Readiness:</b> ' + (res.orgReadinessPct != null ? res.orgReadinessPct : 0) + '%'
+                                    + ' &nbsp;&middot;&nbsp; <b>Periods:</b> ' + (res.periodsCount || 0) + ' (' + (res.lockedPeriodsCount || 0) + ' locked)'
+                                    + ' &nbsp;&middot;&nbsp; <b>Perspectives Sum:</b> ' + (wb.perspectiveWeightSumPct != null ? wb.perspectiveWeightSumPct : 0) + '%')
+                                .appendTo(el);
+                            $('<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;font-size:12.5px">')
+                                .html('<div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px"><b>Objectives (' + (obj.total || 0) + '):</b> Draft ' + (obj.draft || 0) + ' · Submitted ' + (obj.submitted || 0) + ' · Review ' + (obj.underReview || 0) + ' · Approved ' + (obj.approved || 0) + ' · Returned ' + (obj.returned || 0) + '</div>'
+                                    + '<div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px"><b>KPIs (' + (kpi.total || 0) + '):</b> Draft ' + (kpi.draft || 0) + ' · Submitted ' + (kpi.submitted || 0) + ' · Approved ' + (kpi.approved || 0) + ' · Active ' + (kpi.active || 0) + ' · Returned ' + (kpi.returned || 0) + '</div>')
+                                .appendTo(el);
+                            if (!blockers.length) {
+                                $('<p style="margin:6px 0;color:#15803d;font-weight:600">').text('All fiscal period, cycle configuration, and 3-level weight-balance checks passed (100%).').appendTo(el);
+                            } else {
+                                $('<div style="font-weight:600;color:#b91c1c;margin-bottom:4px">Blockers (must resolve before Submit / Activate):</div>').appendTo(el);
+                                var ul = $('<ul style="margin:0 0 10px 18px;padding:0;line-height:1.55">').appendTo(el);
+                                blockers.forEach(function (msg) { $('<li>').text(msg).appendTo(ul); });
+                            }
+                            if (warnings.length) {
+                                $('<div style="font-weight:600;color:#92400e;margin-bottom:4px">Advisory Warnings:</div>').appendTo(el);
+                                var wul = $('<ul style="margin:0 0 10px 18px;padding:0;line-height:1.55">').appendTo(el);
+                                warnings.forEach(function (msg) { $('<li>').text(msg).appendTo(wul); });
+                            }
+                            var actions = $('<div class="epms-form-actions">').appendTo(el);
+                            if (!wb.isBalanced) {
+                                $('<div>').appendTo(actions).dxButton({
+                                    text: 'Auto-Balance All Weights (100%)', icon: 'refresh', type: 'default',
+                                    onClick: function () {
+                                        window.epms.postJson('/api/v1/planning-governance/cycles/' + encodeURIComponent(selectedPlan.id) + '/rebalance-all', { level: 'ALL' })
+                                            .done(function () { window.epms.toast('Weights rebalanced equally across perspectives, objectives, and KPIs.'); popup.dxPopup('hide'); loadPlanTree(); })
+                                            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                                    }
+                                });
+                            }
+                            if ((res.orgReadinessPct || 0) < 100) {
+                                $('<div>').appendTo(actions).dxButton({
+                                    text: 'Open Org Setup Wizard', icon: 'preferences',
+                                    onClick: function () { location.href = '/Org/Setup'; }
+                                });
+                            }
+                            $('<div>').appendTo(actions).dxButton({ text: 'Close', icon: 'close', onClick: function () { popup.dxPopup('hide'); } });
+                        }
+                    }).dxPopup('instance');
+                    popup.show();
+                })
                 .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
         } },
         { text: 'Delete Draft', icon: 'trash', type: 'danger', onClick: function () {

@@ -29,9 +29,10 @@ public sealed class ApiWorkflowAdminController : ControllerBase
 
     private static readonly HashSet<string> CoreSystemRoles = new(StringComparer.OrdinalIgnoreCase)
     {
-        ScoringCodes.RoleSystemAdmin, ScoringCodes.RoleDirectorGeneral, ScoringCodes.RolePlanningDirector,
-        ScoringCodes.RoleBranchManager, ScoringCodes.RoleManager, ScoringCodes.RoleEmployee,
-        ScoringCodes.RoleAuditor, ScoringCodes.RoleHrOfficer
+        ScoringCodes.RoleSystemAdmin, ScoringCodes.RoleDirectorGeneral, ScoringCodes.RoleDeputyDirectorGeneral,
+        ScoringCodes.RolePlanningDirector, ScoringCodes.RoleBranchManager, ScoringCodes.RoleDirector,
+        ScoringCodes.RoleDepartmentHead, ScoringCodes.RoleTeamLeader, ScoringCodes.RoleManager,
+        ScoringCodes.RoleEmployee, ScoringCodes.RoleAuditor, ScoringCodes.RoleHrOfficer
     };
 
     public ApiWorkflowAdminController(EpmsDbContext db, IAuditService audit, ICurrentUser user,
@@ -223,6 +224,16 @@ public sealed class ApiWorkflowAdminController : ControllerBase
         n.IsRead = true; n.ReadAtUtc = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync();
         return Ok(n);
+    }
+
+    [HttpPost("notifications/read-all")]
+    public async Task<IActionResult> MarkAllRead()
+    {
+        var unread = await _db.Notifications.Where(n => n.UserId == _user.UserId && !n.IsRead).ToListAsync();
+        var now = DateTimeOffset.UtcNow;
+        foreach (var n in unread) { n.IsRead = true; n.ReadAtUtc = now; }
+        if (unread.Count > 0) await _db.SaveChangesAsync();
+        return Ok(new { updated = unread.Count });
     }
 
     // ---- Admin & Enterprise RBAC (§18.8) ----

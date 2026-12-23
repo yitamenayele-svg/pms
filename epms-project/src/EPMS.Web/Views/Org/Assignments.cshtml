@@ -1,7 +1,7 @@
 @{
     ViewData["Title"] = "Assignments & Acting Roles";
-    ViewData["PageTitle"] = "Assignments & Acting Roles";
-    ViewData["PageSub"] = "Manage primary, secondary, and acting unit assignments governing supervisor review and scorecard rollups.";
+    ViewData["PageTitle"] = "Assignments, History & Acting Roles";
+    ViewData["PageSub"] = "Inspect primary, secondary, acting, and historical employee assignments with circular reporting protection and clean end-dating.";
 }
 
 <partial name="_PageHeader" />
@@ -9,7 +9,10 @@
 <div class="epms-card">
     <div class="epms-card-header">
         <h3>Employee Organizational Assignments</h3>
-        <div class="epms-toolbar" style="margin:0"><div id="btnAdd"></div></div>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnEndAssign"></div>
+            <div id="btnAdd"></div>
+        </div>
     </div>
     <div id="grid"></div>
 </div>
@@ -17,40 +20,71 @@
 @section Scripts {
 <script>
 (function () {
-    var empMap = {}, unitMap = {};
+    var empMap = {}, unitMap = {}, posMap = {}, selectedAssign = null;
 
     var grid = window.epms.grid('#grid', {
         url: '/api/data/assignments', keyField: 'assignmentId', exportFileName: 'Employee_Assignments', filterRow: true,
         columns: [
-            { dataField: 'employeeId', caption: 'Employee', minWidth: 190, calculateDisplayValue: function (r) { return empMap[r.employeeId] || r.employeeId; } },
-            { dataField: 'unitId', caption: 'Organizational Unit', minWidth: 190, calculateDisplayValue: function (r) { return unitMap[r.unitId] || r.unitId; } },
-            { dataField: 'assignmentType', caption: 'Assignment Type', width: 140, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
-            { dataField: 'allocationPct', caption: 'Allocation %', width: 115, alignment: 'right', dataType: 'number', format: '#,##0.0' },
-            { dataField: 'isPrimaryScorecard', caption: 'Primary Scorecard', width: 145, dataType: 'boolean' },
-            { dataField: 'effectiveFrom', caption: 'Effective From', dataType: 'date', width: 125 }
-        ]
+            { dataField: 'employeeId', caption: 'Employee', minWidth: 185, calculateDisplayValue: function (r) { return empMap[r.employeeId] || r.employeeId; } },
+            { dataField: 'unitId', caption: 'Organizational Unit', minWidth: 185, calculateDisplayValue: function (r) { return unitMap[r.unitId] || r.unitId; } },
+            { dataField: 'jobPositionId', caption: 'Position', width: 150, calculateDisplayValue: function (r) { return posMap[r.jobPositionId] || '—'; } },
+            { dataField: 'supervisorId', caption: 'Supervisor', width: 155, calculateDisplayValue: function (r) { return empMap[r.supervisorId] || '—'; } },
+            { dataField: 'assignmentType', caption: 'Type', width: 120, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
+            { dataField: 'isActing', caption: 'Acting', width: 80, dataType: 'boolean' },
+            { dataField: 'allocationPct', caption: 'Alloc %', width: 90, alignment: 'right', dataType: 'number', format: '#,##0.0' },
+            { dataField: 'effectiveFrom', caption: 'From', dataType: 'date', width: 110 },
+            { dataField: 'effectiveTo', caption: 'To', dataType: 'date', width: 110 },
+            { dataField: 'endedReason', caption: 'Ended Reason', width: 150 }
+        ],
+        onSelectionChanged: function (e) { selectedAssign = (e.selectedRowsData || [])[0] || null; }
     });
 
-    $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('units')).done(function (eRes, uRes) {
+    $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('units'), window.epms.lookupItems('positions')).done(function (eRes, uRes, pRes) {
         (eRes[0] || []).forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
         (uRes[0] || []).forEach(function (u) { unitMap[u.id] = (u.code ? u.code + ' — ' : '') + u.label; });
+        (pRes[0] || []).forEach(function (p) { posMap[p.id] = (p.code ? p.code + ' — ' : '') + p.label; });
         grid.refresh();
     });
 
+    $('#btnEndAssign').dxButton({
+        text: 'End Selected Assignment', icon: 'close', type: 'danger',
+        onClick: function () {
+            if (!selectedAssign) { window.epms.toast('Select an assignment row first.', 'warning'); return; }
+            if (selectedAssign.effectiveTo) { window.epms.toast('This assignment is already closed.', 'info'); return; }
+            window.epms.openCrud({
+                title: 'End Assignment',
+                url: '/api/v1/org-setup/assignments/' + selectedAssign.assignmentId + '/end',
+                data: { effectiveTo: new Date(), reason: '' },
+                fields: [
+                    { name: 'effectiveTo', label: 'Effective End Date', type: 'date', required: true },
+                    { name: 'reason', label: 'Reason for Ending', required: true, maxLength: 250 }
+                ],
+                onSaved: function () { window.epms.toast('Assignment closed cleanly; history preserved.'); grid.refresh(); }
+            });
+        }
+    });
+
     $('#btnAdd').dxButton({
-        text: 'New Assignment', icon: 'add', type: 'success', onClick: function () {
-            $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('units')).done(function (eRes, uRes) {
+        text: 'New Acting / Secondary', icon: 'add', type: 'success', onClick: function () {
+            $.when(window.epms.lookupItems('employees'), window.epms.lookupItems('units'), window.epms.lookupItems('positions')).done(function (eRes, uRes, pRes) {
                 var emps = (eRes[0] || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
                 var units = (uRes[0] || []).map(function (u) { return { id: u.id, text: (u.code ? u.code + ' — ' : '') + u.label }; });
+                var pos = (pRes[0] || []).map(function (p) { return { id: p.id, text: (p.code ? p.code + ' — ' : '') + p.label }; });
+                var endDefault = new Date(); endDefault.setMonth(endDefault.getMonth() + 3);
                 window.epms.openCrud({
-                    title: 'New Employee Assignment', url: '/api/v1/employees/assignments',
-                    data: { assignmentType: 'PRIMARY', allocationPct: 100, isPrimaryScorecard: true },
+                    title: 'New Acting / Temporary / Secondary Assignment',
+                    url: '/api/v1/employees/assignments',
+                    data: { assignmentType: 'ACTING', allocationPct: 100, isPrimaryScorecard: false, effectiveFrom: new Date(), effectiveTo: endDefault, assignmentReason: '' },
                     fields: [
                         { name: 'employeeId', label: 'Employee', type: 'select', required: true, items: emps },
                         { name: 'unitId', label: 'Organizational Unit', type: 'select', required: true, items: units },
+                        { name: 'jobPositionId', label: 'Position', type: 'select', items: pos },
                         { name: 'supervisorId', label: 'Supervisor', type: 'select', items: emps },
-                        { name: 'assignmentType', label: 'Type', type: 'select', items: ['PRIMARY', 'SECONDARY', 'ACTING'].map(function (t) { return { id: t, text: t }; }) },
+                        { name: 'assignmentType', label: 'Type', type: 'select', items: ['ACTING', 'TEMPORARY', 'SECONDARY'].map(function (t) { return { id: t, text: t }; }) },
                         { name: 'allocationPct', label: 'Allocation %', type: 'number', min: 1, max: 100 },
+                        { name: 'effectiveFrom', label: 'Effective From', type: 'date', required: true },
+                        { name: 'effectiveTo', label: 'Effective To', type: 'date', required: true },
+                        { name: 'assignmentReason', label: 'Reason', maxLength: 250 },
                         { name: 'isPrimaryScorecard', label: 'Primary Scorecard', type: 'checkbox' }
                     ],
                     onSaved: function () { grid.refresh(); }

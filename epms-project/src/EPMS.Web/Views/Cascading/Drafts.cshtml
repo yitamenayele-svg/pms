@@ -86,7 +86,8 @@
                         : '<span class="epms-badge warn">' + window.epms.esc(i.text) + '</span>');
                 }
             },
-            { dataField: 'status', caption: 'Status', width: 125, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } }
+            { dataField: 'status', caption: 'Status', width: 125, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'returnedReason', caption: 'Return / Reject Reason', minWidth: 165 }
         ],
         onSelectionChanged: function (e) { selected = (e.selectedRowsData || [])[0] || null; },
         onRowDblClick: function (e) { if (e.data) openDraftEditor(e.data); }
@@ -120,12 +121,46 @@
         return null;
     }
 
-    function transitionDraft(item, action, okMsg) {
+    function transitionDraft(item, action, okMsg, comment) {
         var base = endpointFor(item);
         if (!base) { window.epms.toast('Workflow transition not configured for ' + item.entityType, 'warning'); return; }
-        window.epms.postJson(base + '/transition', { action: action })
+        window.epms.postJson(base + '/transition', { action: action, comment: comment || null })
             .done(function () { window.epms.toast(okMsg); loadDrafts(); })
             .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    function promptDraftReason(item, action, title, okMsg) {
+        if (!item) { window.epms.toast('Select an item first.', 'warning'); return; }
+        var host = $('<div>').appendTo('body');
+        var reasonText = '';
+        var pop = host.dxPopup({
+            title: title,
+            width: 460,
+            height: 'auto',
+            visible: true,
+            showCloseButton: true,
+            onHidden: function () { host.remove(); },
+            contentTemplate: function (ce) {
+                $('<div class="epms-muted" style="font-size:12px;margin-bottom:8px">Provide a clear reason for returning/rejecting <strong>' + window.epms.esc(item.code) + '</strong>. Recorded in the audit log.</div>').appendTo(ce);
+                var box = $('<div>').appendTo(ce).dxTextArea({
+                    height: 90,
+                    placeholder: 'Enter review comment...',
+                    onValueChanged: function (e) { reasonText = e.value || ''; }
+                }).dxTextArea('instance');
+                var bar = $('<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">').appendTo(ce);
+                $('<div>').appendTo(bar).dxButton({ text: 'Cancel', onClick: function () { pop.hide(); } });
+                $('<div>').appendTo(bar).dxButton({
+                    text: 'Confirm ' + action,
+                    type: action === 'REJECT' ? 'danger' : 'default',
+                    onClick: function () {
+                        var msg = (box.option('value') || reasonText || '').trim();
+                        if (!msg) { window.epms.toast('Please enter a reason comment.', 'warning'); return; }
+                        pop.hide();
+                        transitionDraft(item, action, okMsg, msg);
+                    }
+                });
+            }
+        }).dxPopup('instance');
     }
 
     function openDraftEditor(existing) {
@@ -171,6 +206,9 @@
             title: existing ? 'Continue Editing Draft — ' + existing.code : 'New Cascading Target Draft',
             width: 700, height: 'auto', showCloseButton: true, visible: true, dragEnabled: true,
             contentTemplate: function (ce) {
+                if (existing && existing.returnedReason) {
+                    $('<div class="epms-callout" style="margin-bottom:10px;border-left:3px solid #d97706;font-size:12px"><strong>Returned Reason:</strong> ' + window.epms.esc(existing.returnedReason) + '</div>').appendTo(ce);
+                }
                 var fEl = $('<div>').appendTo(ce);
                 formInst = fEl.dxForm({
                     formData: initial,
@@ -309,7 +347,11 @@
         } },
         { text: 'Return', icon: 'undo', onClick: function () {
             if (!selected) { window.epms.toast('Select an item first.', 'warning'); return; }
-            transitionDraft(selected, 'RETURN', 'Returned for revision.');
+            promptDraftReason(selected, 'RETURN', 'Return Draft for Revision', 'Returned for revision.');
+        } },
+        { text: 'Reject', icon: 'close', type: 'danger', onClick: function () {
+            if (!selected) { window.epms.toast('Select an item first.', 'warning'); return; }
+            promptDraftReason(selected, 'REJECT', 'Reject Submitted Item', 'Item rejected.');
         } },
         { text: 'Audit / Review', icon: 'comment', onClick: function () {
             if (!selected) { window.epms.toast('Select a row first.', 'warning'); return; }

@@ -367,6 +367,10 @@ public class AlertRule
     public string ConditionExpression { get; set; } = string.Empty;
     public string Severity { get; set; } = "Warning"; // Info | Warning | Critical
     public bool IsActive { get; set; } = true;
+    public decimal? WatchFloorPct { get; set; }
+    public decimal? CriticalFloorPct { get; set; }
+    public decimal? MaxRegressionDropPts { get; set; }
+    public DateTimeOffset? LastEvaluatedAtUtc { get; set; }
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();
 }
 

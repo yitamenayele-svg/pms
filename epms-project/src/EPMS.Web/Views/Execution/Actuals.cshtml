@@ -8,8 +8,10 @@
 
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Recorded Actuals</div><div class="value epms-tabular" id="kActualTotal">—</div></div>
-    <div class="kpi-card green"><div class="label">Approved / Verified</div><div class="value epms-tabular" id="kActualAppr">—</div></div>
-    <div class="kpi-card amber"><div class="label">Draft / Submitted</div><div class="value epms-tabular" id="kActualPend">—</div></div>
+    <div class="kpi-card amber"><div class="label">Draft / Reported</div><div class="value epms-tabular" id="kActualDraft">—</div></div>
+    <div class="kpi-card blue"><div class="label">Submitted / In Review</div><div class="value epms-tabular" id="kActualPend">—</div></div>
+    <div class="kpi-card green"><div class="label">Verified / Finalized</div><div class="value epms-tabular" id="kActualAppr">—</div></div>
+    <div class="kpi-card red"><div class="label">Returned / Rejected</div><div class="value epms-tabular" id="kActualRet">—</div></div>
     <div class="kpi-card blue"><div class="label">Offline Queue</div><div class="value epms-tabular" id="kOfflineCount">0</div></div>
 </div>
 
@@ -55,17 +57,13 @@
         $('#kOfflineCount').text(offlineN);
         if (syncBtn) syncBtn.option({ disabled: offlineN === 0, text: offlineN ? ('Sync Offline (' + offlineN + ')') : 'Offline Queue Clear' });
 
-        $.getJSON('/api/data/actuals', { skip: 0, take: 1000 }).done(function (res) {
-            var rows = (res && res.data) ? res.data : [];
-            var appr = 0, pend = 0;
-            rows.forEach(function (r) {
-                var s = String(r.status || '').toUpperCase();
-                if (s === 'APPROVED' || s === 'VERIFIED') appr++;
-                else if (s === 'DRAFT' || s === 'SUBMITTED' || s === 'PENDING') pend++;
-            });
-            $('#kActualTotal').text(res.totalCount != null ? res.totalCount : rows.length);
-            $('#kActualAppr').text(appr);
-            $('#kActualPend').text(pend);
+        $.getJSON('/api/v1/execution-governance/summary').done(function (s) {
+            if (!s) return;
+            $('#kActualTotal').text(s.totalActuals != null ? s.totalActuals : 0);
+            $('#kActualDraft').text(s.draftOrReported != null ? s.draftOrReported : 0);
+            $('#kActualPend').text((s.submitted || 0) + (s.underReview || 0));
+            $('#kActualAppr').text((s.verified || 0) + (s.finalized || 0));
+            $('#kActualRet').text(s.returnedOrRejected != null ? s.returnedOrRejected : 0);
         });
     }
 
@@ -78,10 +76,10 @@
             $('#liveEstBadge').html('');
             return;
         }
-        var raw = Number(act) / Number(tgt) * 100;
-        if (meta && String(meta.direction || '').toUpperCase() === 'LOWER_IS_BETTER') {
-            raw = Number(act) > 0 ? (Number(tgt) / Number(act) * 100) : 100;
-        }
+        var isLower = meta && (String(meta.kpiType || '').toUpperCase() === 'LOWER_IS_BETTER' || String(meta.direction || '').toUpperCase() === 'DOWN');
+        var raw = isLower
+            ? (Number(act) > 0 ? (Number(tgt) / Number(act) * 100) : 100)
+            : (Number(act) / Number(tgt) * 100);
         var floor = (meta && meta.floorPct != null) ? Number(meta.floorPct) : 0;
         var cap = (meta && meta.capPct != null) ? Number(meta.capPct) : 120;
         var est = Math.max(floor, Math.min(cap, raw));
@@ -107,13 +105,18 @@
         filterRow: true,
         columns: [
             { dataField: 'kpiId', caption: 'KPI Reference', visible: false },
-            { dataField: 'subjectType', caption: 'Subject Type', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
-            { dataField: 'targetValue', caption: 'Target', dataType: 'number', format: '#,##0.##', width: 110, alignment: 'right' },
-            { dataField: 'rawActualValue', caption: 'Actual', dataType: 'number', format: '#,##0.##', width: 110, alignment: 'right' },
-            { dataField: 'achievementPct', caption: 'Achievement %', width: 135, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
-            { dataField: 'status', caption: 'Status', width: 130, cellTemplate: function (c, o) { c.html(window.epms.statusBadge(o.value)); } },
-            { dataField: 'submittedBy', caption: 'Submitted By', width: 150 },
-            { dataField: 'serverReceivedAtUtc', caption: 'Recorded At', dataType: 'datetime', width: 165, sortOrder: 'desc' }
+            { dataField: 'subjectType', caption: 'Subject Type', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'targetValue', caption: 'Target', dataType: 'number', format: '#,##0.##', width: 100, alignment: 'right' },
+            { dataField: 'rawActualValue', caption: 'Actual', dataType: 'number', format: '#,##0.##', width: 100, alignment: 'right' },
+            { dataField: 'variance', caption: 'Variance', dataType: 'number', format: '#,##0.##', width: 95, alignment: 'right' },
+            { dataField: 'achievementPct', caption: 'Achievement %', width: 125, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'ragStatus', caption: 'RAG', width: 95, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value || 'UNKNOWN')); } },
+            { dataField: 'verificationLevel', caption: 'Stage', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value || 'SELF')); } },
+            { dataField: 'status', caption: 'Status', width: 125, cellTemplate: function (c, o) { c.html(window.epms.statusBadge(o.value)); } },
+            { dataField: 'isLocked', caption: 'Locked', dataType: 'boolean', width: 78 },
+            { dataField: 'submittedBy', caption: 'Submitted By', width: 140 },
+            { dataField: 'rejectionReason', caption: 'Return / Reject Reason', minWidth: 160 },
+            { dataField: 'serverReceivedAtUtc', caption: 'Recorded At', dataType: 'datetime', width: 160, sortOrder: 'desc' }
         ],
         updateUrl: function (key) {
             var row = grid.getRowByKey(key);
@@ -125,82 +128,105 @@
         onRowDblClick: function (e) { if (e.data) openActualReviewDrawer(e.data); }
     });
 
+    function runActualAction(actualId, action, comment, okMsg, close) {
+        window.epms.postJson('/api/v1/execution-governance/actuals/' + actualId + '/transition', { action: action, comment: comment || null })
+            .done(function () {
+                window.epms.toast(okMsg);
+                grid.refresh();
+                refreshStats();
+                if (close) close();
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
     function openActualReviewDrawer(r) {
         if (!r) return;
         var meta = kpiMeta[r.kpiId] || null;
         var statusUpper = String(r.status || 'DRAFT').toUpperCase();
-        var canSubmit = statusUpper === 'DRAFT' || statusUpper === 'RETURNED' || statusUpper === 'REJECTED';
+        var isLocked = !!r.isLocked;
         var acts = [];
-        if (canSubmit) {
+
+        if (!isLocked && (statusUpper === 'DRAFT' || statusUpper === 'REPORTED' || statusUpper === 'RETURNED' || statusUpper === 'REJECTED')) {
             acts.push({
-                text: 'Submit for Verification',
-                icon: 'check',
-                type: 'success',
-                onClick: function (comment, close) {
-                    window.epms.postJson('/api/v1/actuals/' + r.actualId + '/submit', { comment: comment || undefined })
-                        .done(function () {
-                            window.epms.toast('Actual submitted for verification.');
-                            grid.refresh();
-                            refreshStats();
-                            close();
-                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
-                }
+                text: 'Submit for Verification', icon: 'arrowright', type: 'success',
+                onClick: function (comment, close) { runActualAction(r.actualId, 'SUBMIT', comment, 'Actual submitted for verification.', close); }
             });
         }
-        if (r.workflowInstanceId) {
+        if (!isLocked && statusUpper === 'SUBMITTED') {
             acts.push({
-                text: 'Approve',
-                icon: 'check',
-                type: 'success',
-                onClick: function (comment, close) {
-                    window.epms.postJson('/api/v1/workflows/' + r.workflowInstanceId + '/transition', { action: 'APPROVE', comment: comment || undefined })
-                        .done(function () {
-                            window.epms.toast('Actual approved.');
-                            grid.refresh();
-                            refreshStats();
-                            close();
-                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
-                }
-            });
-            acts.push({
-                text: 'Return',
-                icon: 'undo',
-                requireComment: true,
-                onClick: function (comment, close) {
-                    window.epms.postJson('/api/v1/workflows/' + r.workflowInstanceId + '/transition', { action: 'RETURN', comment: comment })
-                        .done(function () {
-                            window.epms.toast('Actual returned for revision.');
-                            grid.refresh();
-                            refreshStats();
-                            close();
-                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
-                }
+                text: 'Start DQ Review', icon: 'find',
+                onClick: function (comment, close) { runActualAction(r.actualId, 'SUPERVISOR_VERIFY', comment, 'Actual moved to UNDER_REVIEW.', close); }
             });
         }
-        window.epms.openReviewDrawer({
-            kicker: 'KPI Actual Variance & Audit Trail',
-            title: (r.subjectType || 'UNIT') + ' Actual Submission',
-            subtitle: 'Record ID: ' + (r.actualId || '—'),
-            score: r.achievementPct != null ? r.achievementPct : null,
-            badgeHtml: window.epms.statusBadge(r.status || 'DRAFT'),
-            auditEntityId: r.actualId,
-            workflowInstanceId: r.workflowInstanceId || null,
-            varianceMetrics: {
-                baseline: r.baselineValue != null ? r.baselineValue : null,
-                target: r.targetValue != null ? r.targetValue : null,
-                actual: r.rawActualValue != null ? r.rawActualValue : null,
-                unit: (meta && meta.unitOfMeasure) || '',
-                scorePct: r.achievementPct != null ? r.achievementPct : null,
-                direction: (meta && meta.direction) || 'HIGHER_IS_BETTER'
-            },
-            fields: [
-                { label: 'Subject Type', value: r.subjectType || '—' },
-                { label: 'Status', html: window.epms.statusBadge(r.status || 'DRAFT') },
-                { label: 'Submitted By', value: r.submittedBy || '—' },
-                { label: 'Recorded At (UTC)', value: r.serverReceivedAtUtc ? new Date(r.serverReceivedAtUtc).toLocaleString() : '—' }
-            ],
-            varianceSummary: r.varianceNote || 'Inspect target-to-actual variance, select a root cause if off-target, and verify the immutable audit trail before submitting or approving.',
-            actions: acts.length ? acts : undefined
+        if (!isLocked && (statusUpper === 'SUBMITTED' || statusUpper === 'UNDER_REVIEW')) {
+            acts.push({
+                text: 'Verify & Approve', icon: 'check', type: 'success',
+                onClick: function (comment, close) { runActualAction(r.actualId, 'VERIFY', comment, 'Actual verified.', close); }
+            });
+            acts.push({
+                text: 'Return', icon: 'undo', requireComment: true,
+                onClick: function (comment, close) { runActualAction(r.actualId, 'RETURN', comment, 'Actual returned for revision.', close); }
+            });
+            acts.push({
+                text: 'Reject', icon: 'close', type: 'danger', requireComment: true,
+                onClick: function (comment, close) { runActualAction(r.actualId, 'REJECT', comment, 'Actual rejected.', close); }
+            });
+        }
+        if (!isLocked && statusUpper === 'VERIFIED') {
+            acts.push({
+                text: 'Finalize & Lock', icon: 'lock', type: 'default',
+                onClick: function (comment, close) { runActualAction(r.actualId, 'LOCK', comment, 'Actual finalized and locked.', close); }
+            });
+        }
+        if (isLocked || statusUpper === 'VERIFIED' || statusUpper === 'FINALIZED') {
+            acts.push({
+                text: 'Reopen (Justified)', icon: 'refresh', requireComment: true,
+                onClick: function (comment, close) { runActualAction(r.actualId, 'REOPEN', comment, 'Actual reopened for revision.', close); }
+            });
+        }
+
+        $.when(
+            $.getJSON('/api/v1/execution-governance/actuals/' + r.actualId + '/history'),
+            $.getJSON('/api/v1/execution-governance/actuals/' + r.actualId + '/evidence')
+        ).always(function (hRes, eRes) {
+            var hist = (hRes && Array.isArray(hRes[0])) ? hRes[0] : [];
+            var evDocs = (eRes && Array.isArray(eRes[0])) ? eRes[0] : [];
+            var histSummary = hist.length
+                ? hist.slice(0, 6).map(function (h) { return h.action + ' (' + (h.fromStatus || '—') + ' → ' + (h.toStatus || '—') + ') by ' + h.actorUserId + (h.comments ? ': ' + h.comments : ''); }).join(' | ')
+                : 'No verification events recorded yet.';
+            var evSummary = evDocs.length
+                ? evDocs.map(function (d) { return d.originalFileName + ' [' + d.tamperStatus + ']'; }).join(', ')
+                : 'No evidence files attached yet.';
+
+            window.epms.openReviewDrawer({
+                kicker: 'KPI Actual Variance & Verification Trail',
+                title: (r.subjectType || 'UNIT') + ' Actual Submission',
+                subtitle: 'Record ID: ' + (r.actualId || '—'),
+                score: r.achievementPct != null ? r.achievementPct : null,
+                badgeHtml: window.epms.statusBadge(r.status || 'DRAFT'),
+                auditEntityId: r.actualId,
+                varianceMetrics: {
+                    baseline: r.baselineValue != null ? r.baselineValue : null,
+                    target: r.targetValueAtCalc != null ? r.targetValueAtCalc : (r.targetValue != null ? r.targetValue : null),
+                    actual: r.rawActualValue != null ? r.rawActualValue : null,
+                    unit: (meta && meta.unitOfMeasure) || '',
+                    scorePct: r.achievementPct != null ? r.achievementPct : null,
+                    direction: (meta && meta.direction) || 'UP'
+                },
+                fields: [
+                    { label: 'Subject Type', value: r.subjectType || '—' },
+                    { label: 'Verification Stage', html: window.epms.statusBadge(r.verificationLevel || 'SELF') },
+                    { label: 'Status', html: window.epms.statusBadge(r.status || 'DRAFT') },
+                    { label: 'RAG Band', html: window.epms.statusBadge(r.ragStatus || 'UNKNOWN') },
+                    { label: 'Submitted By', value: r.submittedBy || '—' },
+                    { label: 'Verified By', value: r.verifiedBy || '—' },
+                    { label: 'Locked', value: r.isLocked ? 'Yes (Immutable)' : 'No' },
+                    { label: 'Return / Reject Reason', value: r.rejectionReason || '—' },
+                    { label: 'Linked Evidence', value: evSummary },
+                    { label: 'Verification History', value: histSummary }
+                ],
+                varianceSummary: r.rejectionReason || 'Inspect target-to-actual variance, attached evidence integrity, and immutable verification history before advancing status.',
+                actions: acts.length ? acts : undefined
+            });
         });
     }
 

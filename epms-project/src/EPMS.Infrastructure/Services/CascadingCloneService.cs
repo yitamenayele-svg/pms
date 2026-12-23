@@ -130,7 +130,7 @@ public sealed class CascadingCloneService
             CalendarType = source.CalendarType,
             StartDateUtc = targetStart,
             EndDateUtc = targetEnd,
-            Status = req.ResetApprovalsToDraft ? "DRAFT" : "ACTIVE",
+            Status = req.ResetApprovalsToDraft ? "DRAFT" : "SUBMITTED",
             CapPolicyDefaultPct = source.CapPolicyDefaultPct,
             WeightTolerancePct = source.WeightTolerancePct,
             FinalizationCompletenessGatePct = source.FinalizationCompletenessGatePct,
@@ -287,7 +287,7 @@ public sealed class CascadingCloneService
                 EvidenceRequired = k.EvidenceRequired,
                 AllowedFileTypes = k.AllowedFileTypes,
                 MinVerificationLevel = k.MinVerificationLevel,
-                Status = req.ResetApprovalsToDraft ? "DRAFT" : "ACTIVE",
+                Status = req.ResetApprovalsToDraft ? "DRAFT" : "SUBMITTED",
                 CreatedAtUtc = DateTimeOffset.UtcNow,
                 MeasurementFrequency = k.MeasurementFrequency,
                 TargetStartDateUtc = k.TargetStartDateUtc?.Add(shift),
@@ -399,7 +399,7 @@ public sealed class CascadingCloneService
                     ContributionWeightPct = l.ContributionWeightPct,
                     AllocatedTargetValue = l.AllocatedTargetValue.HasValue ? Math.Round(l.AllocatedTargetValue.Value * factor, 4) : null,
                     AllocationSharePct = l.AllocationSharePct,
-                    ApprovalStatus = req.ResetApprovalsToDraft ? "DRAFT" : "APPROVED",
+                    ApprovalStatus = req.ResetApprovalsToDraft ? "DRAFT" : "SUBMITTED",
                     EffectiveFrom = targetStart.UtcDateTime.Date
                 });
                 linksCloned++;

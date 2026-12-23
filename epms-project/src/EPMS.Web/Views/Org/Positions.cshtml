@@ -30,47 +30,67 @@
 @section Scripts {
 <script>
 (function () {
-    var families = [];
+    var families = [], positionsCache = [], tiersCache = [];
 
     function refreshStats() {
         $.when(
-            $.getJSON('/api/data/positions', { skip: 0, take: 300, requireTotalCount: true }),
-            $.getJSON('/api/data/families', { skip: 0, take: 100, requireTotalCount: true })
-        ).done(function (pRes, fRes) {
-            var pRows = (pRes[0] && pRes[0].data) ? pRes[0].data : [];
+            $.getJSON('/api/v1/org-setup/positions'),
+            $.getJSON('/api/data/families', { skip: 0, take: 100, requireTotalCount: true }),
+            $.getJSON('/api/v1/org-setup/tiers')
+        ).done(function (pRes, fRes, tRes) {
+            positionsCache = Array.isArray(pRes[0]) ? pRes[0] : [];
             families = (fRes[0] && fRes[0].data) ? fRes[0].data : [];
-            $('#kPosTotal').text(pRes[0].totalCount != null ? pRes[0].totalCount : pRows.length);
-            $('#kPosMgr').text(pRows.filter(function (p) { return !!p.isManagerial; }).length);
+            tiersCache = Array.isArray(tRes[0]) ? tRes[0] : [];
+            $('#kPosTotal').text(positionsCache.length);
+            $('#kPosMgr').text(positionsCache.filter(function (p) { return !!p.isManagerial; }).length);
             $('#kFamTotal').text(fRes[0].totalCount != null ? fRes[0].totalCount : families.length);
         });
     }
 
     window.epms.crudGrid('#grid', {
-        url: '/api/data/positions',
+        loadData: function () {
+            return $.getJSON('/api/v1/org-setup/positions').done(function (rows) {
+                positionsCache = Array.isArray(rows) ? rows : [];
+            });
+        },
         keyField: 'jobPositionId',
         entityLabel: 'Position',
-        endpoint: '/api/v1/crud/JobPosition',
+        endpoint: '/api/v1/org-setup/positions',
+        deleteEndpoint: function (row) { return '/api/v1/crud/JobPosition/' + encodeURIComponent(row.jobPositionId); },
         exportFileName: 'Job_Positions',
         displayName: function (r) { return r.positionCode + ' — ' + r.titleEn; },
-        defaultData: { isManagerial: false, defaultCompetencyWeightPct: 20, isActive: true },
-        fields: function () {
+        defaultData: { isManagerial: false, defaultCompetencyWeightPct: 20, isActive: true, tierRank: 6 },
+        fields: function (existing) {
+            var parentChoices = positionsCache
+                .filter(function (p) { return !existing || p.jobPositionId !== existing.jobPositionId; })
+                .map(function (p) { return { id: p.jobPositionId, text: p.positionCode + ' — ' + p.titleEn }; });
+            var tierChoices = tiersCache.map(function (t) { return { id: t.tierCode, text: (t.defaultRank != null ? t.defaultRank : '') + ' · ' + (t.displayName || t.tierCode) }; });
             return [
                 { name: 'positionCode', label: 'Position Code', required: true, maxLength: 32 },
                 { name: 'titleEn', label: 'Title (EN)', required: true, maxLength: 160 },
                 { name: 'titleAm', label: 'Title (AM)', maxLength: 160 },
+                { name: 'tierCode', label: 'Hierarchy Tier', type: 'select', items: tierChoices },
+                { name: 'tierRank', label: 'Tier Rank (1–7)', type: 'number', min: 1, max: 10 },
+                { name: 'reportsToPositionId', label: 'Reports To Position', type: 'select', items: parentChoices },
                 { name: 'jobFamilyId', label: 'Job Family', type: 'select', items: families.map(function (f) { return { id: f.jobFamilyId, text: f.familyCode + ' — ' + f.nameEn }; }) },
+                { name: 'maxHeadcount', label: 'Authorized Headcount', type: 'number', min: 1, max: 5000 },
                 { name: 'defaultCompetencyWeightPct', label: 'Default Competency Weight %', type: 'number', min: 0, max: 100 },
                 { name: 'isManagerial', label: 'Managerial Role', type: 'checkbox' },
-                { name: 'isActive', label: 'Active', type: 'checkbox' }
+                { name: 'isActive', label: 'Active', type: 'checkbox' },
+                { name: 'responsibilities', label: 'Key Responsibilities', type: 'textarea', colSpan: 2 }
             ];
         },
         columns: [
-            { dataField: 'positionCode', caption: 'Code', width: 120 },
-            { dataField: 'titleEn', caption: 'Position Title (EN)' },
-            { dataField: 'titleAm', caption: 'Amharic Title', width: 190 },
-            { dataField: 'isManagerial', caption: 'Managerial', width: 110, dataType: 'boolean' },
-            { dataField: 'defaultCompetencyWeightPct', caption: 'Competency Weight %', width: 165, alignment: 'right' },
-            { dataField: 'isActive', caption: 'Active', width: 85, dataType: 'boolean' }
+            { dataField: 'positionCode', caption: 'Code', width: 115 },
+            { dataField: 'titleEn', caption: 'Position Title (EN)', minWidth: 180 },
+            { dataField: 'tierCode', caption: 'Tier', width: 135 },
+            { dataField: 'tierRank', caption: 'Rank', width: 65, alignment: 'right' },
+            { dataField: 'reportsToLabel', caption: 'Reports To', width: 180 },
+            { dataField: 'jobFamilyName', caption: 'Job Family', width: 150 },
+            { dataField: 'maxHeadcount', caption: 'Cap', width: 65, alignment: 'right' },
+            { dataField: 'isManagerial', caption: 'Mgr.', width: 70, dataType: 'boolean' },
+            { dataField: 'defaultCompetencyWeightPct', caption: 'Comp %', width: 85, alignment: 'right' },
+            { dataField: 'isActive', caption: 'Active', width: 75, dataType: 'boolean' }
         ],
         onAfterSave: refreshStats,
         onAfterDelete: refreshStats

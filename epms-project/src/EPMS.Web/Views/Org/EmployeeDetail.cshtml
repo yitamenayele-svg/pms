@@ -8,82 +8,202 @@
 
 <div class="epms-split">
     <div class="epms-card">
-        <div class="epms-toolbar"><div id="fEmp"></div></div>
+        <div class="epms-toolbar" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div id="fEmp" style="flex:1;min-width:220px"></div>
+            <a href="/Org/Employees" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none;padding:7px 12px;border-radius:8px">Directory</a>
+        </div>
         <h3>Employee Profile</h3>
         <div id="empForm"></div>
     </div>
     <div class="epms-card">
         <div class="epms-card-header">
-            <h3>Organizational Assignments</h3>
-            <div id="btnAddAssign"></div>
+            <h3>Organizational Assignments &amp; History</h3>
+            <div class="epms-toolbar" style="margin:0;flex-wrap:wrap">
+                <div id="btnTransfer"></div>
+                <div id="btnActing"></div>
+                <div id="btnEndAssign"></div>
+            </div>
         </div>
         <div id="assignGrid"></div>
     </div>
 </div>
 
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Organizational Change Events Timeline</h3>
+    </div>
+    <div id="eventsGrid"></div>
+</div>
+
 @section Scripts {
 <script>
+(function () {
     var params = new URLSearchParams(location.search);
     var currentEmpId = params.get('id') || null;
-    var assignGrid = null;
+    var currentEmp = null;
+    var selectedAssign = null;
+    var assignGrid = null, eventsGrid = null;
+    var unitsLookup = [], positionsLookup = [], empsLookup = [];
+
+    function toSelect(list) {
+        return (list || []).map(function (x) { return { id: x.id, text: (x.code ? x.code + ' — ' : '') + x.label }; });
+    }
+
+    function loadHistory(eid) {
+        if (!eid) return;
+        $.getJSON('/api/v1/org-setup/employees/' + encodeURIComponent(eid) + '/history').done(function (hist) {
+            var assigns = (hist && hist.assignments) ? hist.assignments : [];
+            var events = (hist && hist.events) ? hist.events : [];
+            selectedAssign = null;
+            if (!assignGrid) {
+                assignGrid = window.epms.grid('#assignGrid', {
+                    data: assigns, keyField: 'assignmentId', exportFileName: 'Employee_Assignment_History',
+                    columns: [
+                        { dataField: 'unitLabel', caption: 'Unit', minWidth: 170 },
+                        { dataField: 'positionLabel', caption: 'Position', width: 150 },
+                        { dataField: 'supervisorName', caption: 'Supervisor', width: 145 },
+                        { dataField: 'assignmentType', caption: 'Type', width: 110, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
+                        { dataField: 'isActing', caption: 'Acting', width: 75, dataType: 'boolean' },
+                        { dataField: 'allocationPct', caption: 'Alloc %', width: 85, alignment: 'right' },
+                        { dataField: 'isPrimaryScorecard', caption: 'Primary', width: 80, dataType: 'boolean' },
+                        { dataField: 'effectiveFrom', caption: 'From', dataType: 'date', width: 105 },
+                        { dataField: 'effectiveTo', caption: 'To', dataType: 'date', width: 105 },
+                        { dataField: 'endedReason', caption: 'Ended Reason', width: 145 }
+                    ],
+                    onSelectionChanged: function (e) { selectedAssign = (e.selectedRowsData || [])[0] || null; }
+                });
+            } else {
+                assignGrid.option('dataSource', assigns);
+            }
+            if (!eventsGrid) {
+                eventsGrid = window.epms.grid('#eventsGrid', {
+                    data: events, keyField: 'eventId', exportFileName: 'Employee_Change_Events',
+                    columns: [
+                        { dataField: 'createdAtUtc', caption: 'Recorded', dataType: 'datetime', width: 150, sortOrder: 'desc' },
+                        { dataField: 'changeType', caption: 'Change Type', width: 150, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
+                        { dataField: 'effectiveAtUtc', caption: 'Effective Date', dataType: 'date', width: 115 },
+                        { dataField: 'oldValue', caption: 'Previous', width: 160 },
+                        { dataField: 'newValue', caption: 'New Value', width: 160 },
+                        { dataField: 'reason', caption: 'Reason / Notes', minWidth: 180 },
+                        { dataField: 'actorUserId', caption: 'Actor', width: 150 }
+                    ]
+                });
+            } else {
+                eventsGrid.option('dataSource', events);
+            }
+        }).fail(function (xhr) { window.epms.toast('Failed to load assignment history: ' + window.epms.apiError(xhr), 'error'); });
+    }
 
     function loadEmployee(eid) {
         currentEmpId = eid;
         if (!eid) return;
-        $.getJSON('/api/v1/employees/' + eid).done(function (emp) {
+        $.getJSON('/api/v1/employees/' + encodeURIComponent(eid)).done(function (emp) {
+            currentEmp = emp;
             $('#empForm').dxForm({
                 formData: emp, readOnly: true, colCount: 1, showColonAfterLabel: false,
                 items: [
                     { dataField: 'hrExternalId', label: { text: 'HR ID' } },
                     { dataField: 'fullNameEn', label: { text: 'Full Name' } },
                     { dataField: 'email', label: { text: 'Email' } },
+                    { dataField: 'gradeCode', label: { text: 'Grade' } },
                     { dataField: 'employmentStatus', label: { text: 'Status' } },
+                    { dataField: 'employmentType', label: { text: 'Employment Type' } },
                     { dataField: 'preferredCalendar', label: { text: 'Preferred Calendar' } },
                     { dataField: 'preferredLanguage', label: { text: 'Preferred Language' } }
                 ]
             });
         });
-        if (!assignGrid) {
-            assignGrid = window.epms.grid('#assignGrid', {
-                url: '/api/data/assignments', keyField: 'assignmentId',
-                columns: [
-                    { dataField: 'assignmentType', caption: 'Type', width: 120 },
-                    { dataField: 'allocationPct', caption: 'Allocation %', width: 115, alignment: 'right' },
-                    { dataField: 'isPrimaryScorecard', caption: 'Primary Scorecard', width: 140, dataType: 'boolean' },
-                    { dataField: 'effectiveFrom', caption: 'Effective From', dataType: 'date', width: 120 },
-                    { dataField: 'effectiveTo', caption: 'Effective To', dataType: 'date', width: 120 }
-                ]
-            });
-        }
-        assignGrid.filter(['employeeId', '=', eid]);
+        loadHistory(eid);
     }
 
-    window.epms.lookupItems('employees').done(function (emps) {
-        if (!currentEmpId && emps.length) currentEmpId = emps[0].id;
+    $.when(
+        window.epms.lookupItems('employees'),
+        window.epms.lookupItems('units'),
+        window.epms.lookupItems('positions')
+    ).done(function (eRes, uRes, pRes) {
+        empsLookup = eRes[0] || [];
+        unitsLookup = uRes[0] || [];
+        positionsLookup = pRes[0] || [];
+        if (!currentEmpId && empsLookup.length) currentEmpId = empsLookup[0].id;
         $('#fEmp').dxSelectBox({
-            dataSource: emps, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: '100%', value: currentEmpId,
+            dataSource: empsLookup, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: '100%', value: currentEmpId,
             onValueChanged: function (e) { loadEmployee(e.value); }
         });
         if (currentEmpId) loadEmployee(currentEmpId);
     });
 
-    $('#btnAddAssign').dxButton({
-        text: 'Add Assignment', icon: 'add', type: 'success', onClick: function () {
-            $.when(window.epms.lookupItems('units'), window.epms.lookupItems('employees')).done(function (uRes, eRes) {
-                window.epms.openCrud({
-                    title: 'New Organizational Assignment', url: '/api/v1/employees/assignments',
-                    data: { employeeId: currentEmpId, assignmentType: 'PRIMARY', allocationPct: 100, isPrimaryScorecard: true },
-                    fields: [
-                        { name: 'unitId', label: 'Unit', type: 'select', required: true, items: (uRes[0] || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
-                        { name: 'supervisorId', label: 'Supervisor', type: 'select', items: (eRes[0] || []).map(function (e) { return { id: e.id, text: e.label }; }) },
-                        { name: 'assignmentType', label: 'Type', type: 'select', items: ['PRIMARY', 'SECONDARY', 'ACTING'].map(function (t) { return { id: t, text: t }; }) },
-                        { name: 'allocationPct', label: 'Allocation %', type: 'number', min: 1, max: 100 },
-                        { name: 'isPrimaryScorecard', label: 'Primary Scorecard', type: 'checkbox' }
-                    ],
-                    onSaved: function () { if (assignGrid) assignGrid.refresh(); }
-                });
+    $('#btnTransfer').dxButton({
+        text: 'Transfer / Promote', icon: 'refresh', type: 'default',
+        onClick: function () {
+            if (!currentEmpId || !currentEmp) { window.epms.toast('Select an employee first.', 'warning'); return; }
+            var supItems = toSelect(empsLookup.filter(function (e) { return e.id !== currentEmpId; }));
+            window.epms.openCrud({
+                title: 'Transfer / Promote — ' + (currentEmp.fullNameEn || ''),
+                url: '/api/v1/org-setup/employees/' + encodeURIComponent(currentEmpId) + '/transfer',
+                data: {
+                    newUnitId: currentEmp.primaryUnitId, newJobPositionId: currentEmp.jobPositionId,
+                    newSupervisorEmployeeId: currentEmp.supervisorEmployeeId, newGradeCode: currentEmp.gradeCode || '',
+                    changeType: 'TRANSFER', effectiveFrom: new Date(), reason: ''
+                },
+                fields: [
+                    { name: 'changeType', label: 'Change Type', type: 'select', required: true, items: ['TRANSFER', 'PROMOTION', 'REASSIGNMENT'].map(function (t) { return { id: t, text: t }; }) },
+                    { name: 'newUnitId', label: 'New Organizational Unit', type: 'select', required: true, items: toSelect(unitsLookup) },
+                    { name: 'newJobPositionId', label: 'New Job Position', type: 'select', items: toSelect(positionsLookup) },
+                    { name: 'newGradeCode', label: 'New Grade Code', maxLength: 20 },
+                    { name: 'newSupervisorEmployeeId', label: 'New Supervisor', type: 'select', items: supItems },
+                    { name: 'effectiveFrom', label: 'Effective Date', type: 'date', required: true },
+                    { name: 'reason', label: 'Reason (History Preserved)', required: true, maxLength: 250 }
+                ],
+                onSaved: function () { window.epms.toast('Transfer/promotion recorded with full assignment history.'); loadEmployee(currentEmpId); }
             });
         }
     });
+
+    $('#btnActing').dxButton({
+        text: 'Assign Acting', icon: 'clock', type: 'success',
+        onClick: function () {
+            if (!currentEmpId || !currentEmp) { window.epms.toast('Select an employee first.', 'warning'); return; }
+            var supItems = toSelect(empsLookup.filter(function (e) { return e.id !== currentEmpId; }));
+            var endDefault = new Date(); endDefault.setMonth(endDefault.getMonth() + 3);
+            window.epms.openCrud({
+                title: 'Assign Acting / Temporary Role — ' + (currentEmp.fullNameEn || ''),
+                url: '/api/v1/org-setup/employees/' + encodeURIComponent(currentEmpId) + '/acting',
+                data: {
+                    assignmentType: 'ACTING', unitId: currentEmp.primaryUnitId, allocationPct: 100,
+                    effectiveFrom: new Date(), effectiveTo: endDefault, isPrimaryScorecard: false, reason: ''
+                },
+                fields: [
+                    { name: 'assignmentType', label: 'Assignment Type', type: 'select', required: true, items: ['ACTING', 'TEMPORARY', 'SECONDARY'].map(function (t) { return { id: t, text: t }; }) },
+                    { name: 'unitId', label: 'Target Unit', type: 'select', required: true, items: toSelect(unitsLookup) },
+                    { name: 'jobPositionId', label: 'Acting Position', type: 'select', items: toSelect(positionsLookup) },
+                    { name: 'supervisorId', label: 'Supervisor', type: 'select', items: supItems },
+                    { name: 'allocationPct', label: 'Allocation %', type: 'number', min: 1, max: 100 },
+                    { name: 'effectiveFrom', label: 'Effective From', type: 'date', required: true },
+                    { name: 'effectiveTo', label: 'Effective To (required)', type: 'date', required: true },
+                    { name: 'reason', label: 'Appointment Reason', required: true, maxLength: 250 }
+                ],
+                onSaved: function () { window.epms.toast('Acting/temporary assignment created; primary assignment preserved.'); loadHistory(currentEmpId); }
+            });
+        }
+    });
+
+    $('#btnEndAssign').dxButton({
+        text: 'End Active', icon: 'close', type: 'danger',
+        onClick: function () {
+            if (!selectedAssign) { window.epms.toast('Select an assignment row first.', 'warning'); return; }
+            if (selectedAssign.effectiveTo) { window.epms.toast('Selected assignment is already closed.', 'info'); return; }
+            window.epms.openCrud({
+                title: 'End Assignment',
+                url: '/api/v1/org-setup/assignments/' + encodeURIComponent(selectedAssign.assignmentId) + '/end',
+                data: { effectiveTo: new Date(), reason: '' },
+                fields: [
+                    { name: 'effectiveTo', label: 'Effective End Date', type: 'date', required: true },
+                    { name: 'reason', label: 'Reason for Ending', required: true, maxLength: 250 }
+                ],
+                onSaved: function () { window.epms.toast('Assignment closed cleanly; history preserved.'); loadHistory(currentEmpId); }
+            });
+        }
+    });
+})();
 </script>
 }

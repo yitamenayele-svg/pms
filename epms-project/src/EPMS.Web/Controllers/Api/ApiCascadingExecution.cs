@@ -24,9 +24,11 @@ public sealed class ApiCascadingExecutionController : ControllerBase
     private readonly ICurrentUser _user;
 
     private readonly SettingsResolver _settings;
+    private readonly CascadingGovernanceService _cascadingGov;
+    private readonly ExecutionGovernanceService _execGov;
 
-    public ApiCascadingExecutionController(EpmsDbContext db, IAuditService audit, IFileStorage storage, IScoringEngine engine, ICurrentUser user, SettingsResolver settings)
-    { _db = db; _audit = audit; _storage = storage; _engine = engine; _user = user; _settings = settings; }
+    public ApiCascadingExecutionController(EpmsDbContext db, IAuditService audit, IFileStorage storage, IScoringEngine engine, ICurrentUser user, SettingsResolver settings, CascadingGovernanceService cascadingGov, ExecutionGovernanceService execGov)
+    { _db = db; _audit = audit; _storage = storage; _engine = engine; _user = user; _settings = settings; _cascadingGov = cascadingGov; _execGov = execGov; }
 
     // ---- v2.0 scoping helpers ----
     private bool Exempt => DataAccessRules.IsScopeExempt(_user.Roles);
@@ -125,11 +127,23 @@ public sealed class ApiCascadingExecutionController : ControllerBase
     [Authorize(Policy = EpmsPolicies.CascadingAllocate)]
     public async Task<IActionResult> Allocate(AllocateRequest req)
     {
-        // Enforce Balanced Scorecard Perspective preservation across parent objective, child objectives, and KPIs
+        if (req.CycleId == Guid.Empty)
+            return BadRequest(new { error = "ERR_CYCLE_REQUIRED", details = "Select a Planning Cycle before allocating targets." });
+
+        var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == req.CycleId);
+        if (cycle is null)
+            return NotFound(new { error = "ERR_CYCLE_NOT_FOUND", details = "Selected Planning Cycle does not exist." });
+        if (string.Equals(cycle.Status, ScoringCodes.CycleClosed, StringComparison.OrdinalIgnoreCase))
+            return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot allocate cascading targets inside a CLOSED planning cycle." });
+
+        // Enforce Balanced Scorecard Perspective & Cycle preservation across parent objective, child objectives, and KPIs
         var parentObj = await _db.StrategicObjectives.AsNoTracking()
             .FirstOrDefaultAsync(o => o.ObjectiveId == req.ParentObjectiveId);
         if (parentObj is null)
             return BadRequest(new { error = "ERR_OBJECTIVE_NOT_FOUND", details = "Parent Strategic Objective does not exist." });
+        if (parentObj.CycleId != req.CycleId)
+            return BadRequest(new { error = "ERR_CROSS_CYCLE_LINK", details = $"Parent Objective '{parentObj.ObjectiveCode}' does not belong to the selected Planning Cycle." });
+
         var targetPerspId = parentObj.PerspectiveId;
         var persp = await _db.Perspectives.AsNoTracking().FirstOrDefaultAsync(p => p.PerspectiveId == targetPerspId);
         var perspLabel = persp?.NameEn ?? "the same perspective";
@@ -137,6 +151,7 @@ public sealed class ApiCascadingExecutionController : ControllerBase
         if (req.PerspectiveId is Guid reqPid && reqPid != Guid.Empty && reqPid != targetPerspId)
             return BadRequest(new { error = "ERR_PERSPECTIVE_MISMATCH", details = $"Selected Parent Objective belongs to '{perspLabel}', which does not match the chosen perspective." });
 
+        decimal? parentAnnualTarget = null;
         if (req.ParentKpiId is Guid parentKpiCheck)
         {
             var pk = await _db.KPIs.AsNoTracking().FirstOrDefaultAsync(k => k.KpiId == parentKpiCheck);
@@ -144,6 +159,7 @@ public sealed class ApiCascadingExecutionController : ControllerBase
                 return BadRequest(new { error = "ERR_KPI_NOT_FOUND", details = "Selected Parent KPI does not exist." });
             if (pk.PerspectiveId is Guid pkp && pkp != targetPerspId)
                 return BadRequest(new { error = "ERR_PERSPECTIVE_MISMATCH", details = $"Parent KPI '{pk.KpiCode}' does not belong to '{perspLabel}'." });
+            parentAnnualTarget = pk.AnnualTargetValue;
         }
 
         var childObjIds = req.Children.Select(c => c.ChildObjectiveId).Where(id => id != Guid.Empty).Distinct().ToList();
@@ -158,6 +174,8 @@ public sealed class ApiCascadingExecutionController : ControllerBase
         {
             if (!childObjs.TryGetValue(c.ChildObjectiveId, out var co))
                 return BadRequest(new { error = "ERR_OBJECTIVE_NOT_FOUND", details = "One or more selected Child Objectives do not exist." });
+            if (co.CycleId != req.CycleId)
+                return BadRequest(new { error = "ERR_CROSS_CYCLE_LINK", details = $"Cross-cycle cascade blocked: Child Objective '{co.ObjectiveCode}' belongs to a different Planning Cycle." });
             if (co.PerspectiveId != targetPerspId)
                 return BadRequest(new { error = "ERR_PERSPECTIVE_MISMATCH", details = $"Cross-perspective cascade blocked: Child Objective '{co.ObjectiveCode}' does not belong to '{perspLabel}'. Both parent and child must share the same Balanced Scorecard Perspective." });
             if (c.ChildKpiId is Guid ckid)
@@ -169,32 +187,26 @@ public sealed class ApiCascadingExecutionController : ControllerBase
             }
         }
 
-        // ALLOCATED_VOLUME reconciliation (Spec §12): children targets must sum to the parent target (± tolerance).
-        if (req.CascadeMode == ScoringCodes.CascadeAllocatedVolume && req.ParentKpiId is Guid pkpi)
-        {
-            var parent = await _db.KPIs.AsNoTracking().FirstOrDefaultAsync(k => k.KpiId == pkpi);
-            if (parent?.AnnualTargetValue is decimal pTarget)
-            {
-                decimal sum = req.Children.Sum(c => c.AllocatedTargetValue);
-                decimal eps = Math.Max(0.01m, Math.Abs(pTarget) * 0.0001m);
-                if (Math.Abs(sum - pTarget) > eps)
-                    return BadRequest(new { error = "ERR_ALLOCATION_RECONCILIATION", details = $"Children sum {sum} != parent target {pTarget} (eps {eps})." });
-            }
-        }
-        // v1.2 (§8): reject self-links, circular cascades and duplicate active links before persisting.
+        // Phase 3 unified validation: mode, non-negative bounds, share overflow, target reconciliation, duplicate & cycle safety.
         var existingEdges = await _db.ObjectiveCascadingLinks.AsNoTracking().Where(l => l.CycleId == req.CycleId)
             .Select(l => new { l.ParentObjectiveId, l.ChildObjectiveId }).ToListAsync();
         var edgeList = existingEdges.Select(e => (e.ParentObjectiveId, e.ChildObjectiveId)).ToList();
-        foreach (var c in req.Children)
-        {
-            if (c.ChildObjectiveId == Guid.Empty || c.ChildObjectiveId == req.ParentObjectiveId)
-                return BadRequest(new { error = "ERR_CASCADE_SELF_LINK", details = "A objective cannot cascade to itself." });
-            if (CascadeGraph.IsDuplicate(edgeList, req.ParentObjectiveId, c.ChildObjectiveId))
-                return BadRequest(new { error = "ERR_CASCADE_DUPLICATE", details = $"Link already exists: {req.ParentObjectiveId} -> {c.ChildObjectiveId}." });
-            if (CascadeGraph.WouldCreateCycle(edgeList, req.ParentObjectiveId, c.ChildObjectiveId))
-                return BadRequest(new { error = "ERR_CASCADE_CYCLE", details = "Cascade would create a circular relationship." });
-            edgeList.Add((req.ParentObjectiveId, c.ChildObjectiveId));
-        }
+
+        var validationErrors = CascadeGovernanceValidator.ValidateBatchAllocation(
+            req.ParentObjectiveId,
+            req.CascadeMode,
+            parentAnnualTarget,
+            req.Children.Select(c => new CascadeGovernanceValidator.AllocationRowInput(
+                c.ChildObjectiveId,
+                c.ChildKpiId,
+                c.ContributionWeightPct,
+                c.AllocatedTargetValue,
+                c.AllocationSharePct > 0m ? c.AllocationSharePct : (decimal?)null)).ToList(),
+            edgeList);
+        if (validationErrors.Count > 0)
+            return BadRequest(new { error = "ERR_ALLOCATION_VALIDATION", details = string.Join(" ", validationErrors), errors = validationErrors });
+
+        var now = DateTimeOffset.UtcNow;
         var created = new List<ObjectiveCascadingLink>();
         foreach (var c in req.Children)
         {
@@ -205,7 +217,8 @@ public sealed class ApiCascadingExecutionController : ControllerBase
                 ParentKpiId = req.ParentKpiId, ChildKpiId = c.ChildKpiId, CascadeMode = req.CascadeMode,
                 ContributionWeightPct = c.ContributionWeightPct, AllocatedTargetValue = c.AllocatedTargetValue,
                 AllocationSharePct = c.AllocationSharePct, SourceResultId = c.SourceResultId, ApprovalStatus = "DRAFT",
-                EffectiveFrom = DateTime.Today
+                EffectiveFrom = DateTime.Today,
+                ModifiedAtUtc = now
             };
             _db.ObjectiveCascadingLinks.Add(link);
             created.Add(link);
@@ -221,25 +234,45 @@ public sealed class ApiCascadingExecutionController : ControllerBase
         var links = await _db.ObjectiveCascadingLinks.AsNoTracking()
             .Where(l => l.CycleId == cycleId)
             .ToListAsync();
-        var parents = links
-            .GroupBy(l => l.ParentKpiId)
-            .Select(g => new
-            {
-                ParentKpiId = g.Key,
-                Children = g.Count(x => x.ApprovalStatus != "DRAFT" && x.ApprovalStatus != "REJECTED"),
-                DraftCount = g.Count(x => x.ApprovalStatus == "DRAFT"),
-                ShareSum = g.Where(x => x.ApprovalStatus != "DRAFT" && x.ApprovalStatus != "REJECTED")
-                    .Sum(x => x.AllocationSharePct ?? 0m)
-            })
-            .ToList();
+        var kpiIds = links.Where(l => l.ParentKpiId.HasValue).Select(l => l.ParentKpiId!.Value).Distinct().ToList();
+        var parentTargets = kpiIds.Count == 0
+            ? new Dictionary<Guid, decimal?>()
+            : await _db.KPIs.AsNoTracking()
+                .Where(k => kpiIds.Contains(k.KpiId))
+                .ToDictionaryAsync(k => k.KpiId, k => k.AnnualTargetValue);
+
+        var snapshots = links.Select(l => new CascadeGovernanceValidator.LinkSnapshot(
+            l.LinkId, l.CycleId, l.ParentObjectiveId, l.ChildObjectiveId,
+            l.ParentKpiId, l.ChildKpiId, l.CascadeMode,
+            l.ContributionWeightPct, l.AllocatedTargetValue, l.AllocationSharePct,
+            l.ApprovalStatus)).ToList();
+
+        var groups = CascadeGovernanceValidator.EvaluateReconciliation(snapshots, parentTargets);
+        var parents = groups.Select(g => new
+        {
+            parentObjectiveId = g.ParentObjectiveId,
+            parentKpiId = g.ParentKpiId,
+            groupLevel = g.GroupLevel,
+            cascadeMode = g.CascadeMode,
+            parentAnnualTargetValue = g.ParentAnnualTargetValue,
+            children = g.CommittedChildrenCount,
+            draftCount = g.DraftChildrenCount,
+            rejectedCount = g.RejectedChildrenCount,
+            shareSum = g.CommittedShareSumPct,
+            shareVariance = g.ShareVariancePct,
+            targetSum = g.CommittedTargetSum,
+            targetVariance = g.TargetVariance,
+            weightSum = g.CommittedWeightSumPct,
+            status = g.Status
+        }).ToList();
         return Ok(parents);
     }
 
     private bool IsApproverRole =>
-        _user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "DirectorGeneral" or "BranchManager");
+        _user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "DirectorGeneral" or "DeputyDG" or "Director" or "BranchManager");
 
     private bool IsDraftAuthorRole =>
-        _user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "DirectorGeneral" or "BranchManager" or "Manager");
+        _user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "DirectorGeneral" or "DeputyDG" or "BranchManager" or "Director" or "DepartmentHead" or "TeamLeader" or "Manager");
 
     private async Task<bool> CanAccessObjectiveUnitAsync(Guid? objectiveId)
     {
@@ -275,7 +308,7 @@ public sealed class ApiCascadingExecutionController : ControllerBase
     [HttpGet("cascading/drafts")]
     public async Task<IActionResult> ListDrafts(Guid? cycleId = null, string? status = null, string? entityType = null, string? search = null)
     {
-        if (!Exempt && !_user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "DirectorGeneral" or "BranchManager" or "Manager" or "Auditor"))
+        if (!Exempt && !_user.Roles.Any(r => r is "SystemAdmin" or "PlanningDirector" or "DirectorGeneral" or "DeputyDG" or "BranchManager" or "Director" or "DepartmentHead" or "TeamLeader" or "Manager" or "Auditor"))
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "You do not have permission to view planning drafts." });
 
         var subtree = Exempt ? new List<Guid>() : await SubtreeUnitIdsAsync();
@@ -342,7 +375,10 @@ public sealed class ApiCascadingExecutionController : ControllerBase
                     canEdit = IsDraftAuthorRole && (l.ApprovalStatus == "DRAFT" || l.ApprovalStatus == "RETURNED"),
                     canDelete = IsDraftAuthorRole && (l.ApprovalStatus == "DRAFT" || l.ApprovalStatus == "RETURNED" || l.ApprovalStatus == "REJECTED"),
                     canApprove = IsApproverRole,
-                    updatedAt = l.EffectiveFrom
+                    returnedReason = l.ReturnedReason,
+                    submittedBy = l.SubmittedBy,
+                    approvedBy = l.ApprovedBy,
+                    updatedAt = l.ModifiedAtUtc ?? (DateTimeOffset)l.EffectiveFrom
                 });
             }
         }
@@ -488,39 +524,48 @@ public sealed class ApiCascadingExecutionController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Your role cannot create cascading drafts." });
         if (req.CycleId == Guid.Empty)
             return BadRequest(new { error = "ERR_CYCLE_REQUIRED", details = "Select a Planning Cycle to save a draft." });
+        var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == req.CycleId);
+        if (cycle is null)
+            return NotFound(new { error = "ERR_CYCLE_NOT_FOUND", details = "Selected Planning Cycle does not exist." });
+        if (string.Equals(cycle.Status, ScoringCodes.CycleClosed, StringComparison.OrdinalIgnoreCase))
+            return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot save cascading drafts inside a CLOSED planning cycle." });
         if (!await CanAccessObjectiveUnitAsync(req.ParentObjectiveId))
             return ScopeForbidden();
+        if (req.ParentObjectiveId is not Guid pid || pid == Guid.Empty || req.ChildObjectiveId is not Guid cid || cid == Guid.Empty)
+            return BadRequest(new { error = "ERR_OBJECTIVES_REQUIRED", details = "Select both a Parent Objective and a Child Objective to save a cascading draft link (required by database foreign keys)." });
 
-        // Preserve perspective integrity when both parent & child objectives are already provided
-        Guid? resolvedPerspId = req.PerspectiveId;
-        if (req.ParentObjectiveId is Guid pid && pid != Guid.Empty)
-        {
-            var po = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == pid);
-            if (po != null) resolvedPerspId ??= po.PerspectiveId;
-            if (po != null && req.ChildObjectiveId is Guid cid && cid != Guid.Empty)
-            {
-                if (cid == pid)
-                    return BadRequest(new { error = "ERR_CASCADE_SELF_LINK", details = "An objective cannot cascade to itself." });
-                var co = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == cid);
-                if (co != null && co.PerspectiveId != po.PerspectiveId)
-                    return BadRequest(new { error = "ERR_PERSPECTIVE_MISMATCH", details = "Parent and Child objectives must share the same BSC Perspective." });
-            }
-        }
+        var po = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == pid);
+        var co = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == cid);
+        if (po is null || co is null)
+            return NotFound(new { error = "ERR_OBJECTIVE_NOT_FOUND", details = "Selected Parent or Child objective does not exist." });
+        if (cid == pid)
+            return BadRequest(new { error = "ERR_CASCADE_SELF_LINK", details = "An objective cannot cascade to itself." });
+        if (po.CycleId != req.CycleId || co.CycleId != req.CycleId)
+            return BadRequest(new { error = "ERR_CROSS_CYCLE_LINK", details = "Parent and Child objectives must belong to the selected Planning Cycle." });
+        if (co.PerspectiveId != po.PerspectiveId)
+            return BadRequest(new { error = "ERR_PERSPECTIVE_MISMATCH", details = "Parent and Child objectives must share the same BSC Perspective." });
+        if (req.ContributionWeightPct is < 0m or > 100m)
+            return BadRequest(new { error = "ERR_WEIGHT_RANGE", details = "Contribution Weight % must be between 0 and 100." });
+        if (req.AllocationSharePct is < 0m or > 100m)
+            return BadRequest(new { error = "ERR_SHARE_RANGE", details = "Allocation Share % must be between 0 and 100." });
+        if (req.AllocatedTargetValue is < 0m)
+            return BadRequest(new { error = "ERR_TARGET_NEGATIVE", details = "Allocated Target Value cannot be negative." });
 
         var draft = new ObjectiveCascadingLink
         {
             CycleId = req.CycleId,
-            PerspectiveId = resolvedPerspId,
-            ParentObjectiveId = req.ParentObjectiveId ?? Guid.Empty,
-            ChildObjectiveId = req.ChildObjectiveId ?? Guid.Empty,
+            PerspectiveId = po.PerspectiveId,
+            ParentObjectiveId = pid,
+            ChildObjectiveId = cid,
             ParentKpiId = req.ParentKpiId,
             ChildKpiId = req.ChildKpiId,
-            CascadeMode = string.IsNullOrWhiteSpace(req.CascadeMode) ? "ALLOCATED_VOLUME" : req.CascadeMode,
+            CascadeMode = string.IsNullOrWhiteSpace(req.CascadeMode) ? ScoringCodes.CascadeAllocatedVolume : req.CascadeMode.Trim().ToUpperInvariant(),
             ContributionWeightPct = req.ContributionWeightPct ?? 0m,
             AllocatedTargetValue = req.AllocatedTargetValue,
             AllocationSharePct = req.AllocationSharePct,
             ApprovalStatus = "DRAFT",
-            EffectiveFrom = DateTime.Today
+            EffectiveFrom = DateTime.Today,
+            ModifiedAtUtc = DateTimeOffset.UtcNow
         };
         _db.ObjectiveCascadingLinks.Add(draft);
         await _db.SaveChangesAsync();
@@ -537,23 +582,43 @@ public sealed class ApiCascadingExecutionController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Your role cannot edit cascading drafts." });
         var link = await _db.ObjectiveCascadingLinks.FirstOrDefaultAsync(l => l.LinkId == linkId);
         if (link is null) return NotFound();
+        var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == link.CycleId);
+        if (cycle != null && string.Equals(cycle.Status, ScoringCodes.CycleClosed, StringComparison.OrdinalIgnoreCase))
+            return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot edit cascading links in a CLOSED planning cycle." });
         if (link.ApprovalStatus is not ("DRAFT" or "RETURNED"))
             return Conflict(new { error = "ERR_DRAFT_LOCKED", details = $"Cannot edit a cascading link in status {link.ApprovalStatus}. Only DRAFT or RETURNED items may be edited." });
         if (!await CanAccessObjectiveUnitAsync(link.ParentObjectiveId))
             return ScopeForbidden();
 
-        if (req.ParentObjectiveId.HasValue) link.ParentObjectiveId = req.ParentObjectiveId.Value;
-        if (req.ChildObjectiveId.HasValue) link.ChildObjectiveId = req.ChildObjectiveId.Value;
+        if (req.ParentObjectiveId.HasValue && req.ParentObjectiveId.Value != Guid.Empty) link.ParentObjectiveId = req.ParentObjectiveId.Value;
+        if (req.ChildObjectiveId.HasValue && req.ChildObjectiveId.Value != Guid.Empty) link.ChildObjectiveId = req.ChildObjectiveId.Value;
         if (req.PerspectiveId.HasValue) link.PerspectiveId = req.PerspectiveId.Value;
         if (req.ParentKpiId.HasValue) link.ParentKpiId = req.ParentKpiId;
         if (req.ChildKpiId.HasValue) link.ChildKpiId = req.ChildKpiId;
-        if (!string.IsNullOrWhiteSpace(req.CascadeMode)) link.CascadeMode = req.CascadeMode;
+        if (!string.IsNullOrWhiteSpace(req.CascadeMode)) link.CascadeMode = req.CascadeMode.Trim().ToUpperInvariant();
         if (req.ContributionWeightPct.HasValue) link.ContributionWeightPct = req.ContributionWeightPct.Value;
         if (req.AllocatedTargetValue.HasValue) link.AllocatedTargetValue = req.AllocatedTargetValue.Value;
         if (req.AllocationSharePct.HasValue) link.AllocationSharePct = req.AllocationSharePct.Value;
 
-        if (link.ParentObjectiveId != Guid.Empty && link.ChildObjectiveId != Guid.Empty && link.ParentObjectiveId == link.ChildObjectiveId)
+        if (link.ParentObjectiveId == link.ChildObjectiveId)
             return BadRequest(new { error = "ERR_CASCADE_SELF_LINK", details = "An objective cannot cascade to itself." });
+        if (link.ContributionWeightPct is < 0m or > 100m)
+            return BadRequest(new { error = "ERR_WEIGHT_RANGE", details = "Contribution Weight % must be between 0 and 100." });
+        if (link.AllocationSharePct is < 0m or > 100m)
+            return BadRequest(new { error = "ERR_SHARE_RANGE", details = "Allocation Share % must be between 0 and 100." });
+        if (link.AllocatedTargetValue is < 0m)
+            return BadRequest(new { error = "ERR_TARGET_NEGATIVE", details = "Allocated Target Value cannot be negative." });
+
+        var po = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == link.ParentObjectiveId);
+        var co = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == link.ChildObjectiveId);
+        if (po is null || co is null)
+            return NotFound(new { error = "ERR_OBJECTIVE_NOT_FOUND", details = "Selected Parent or Child objective does not exist." });
+        if (po.CycleId != link.CycleId || co.CycleId != link.CycleId)
+            return BadRequest(new { error = "ERR_CROSS_CYCLE_LINK", details = "Parent and Child objectives must belong to the link's Planning Cycle." });
+        if (po.PerspectiveId != co.PerspectiveId)
+            return BadRequest(new { error = "ERR_PERSPECTIVE_MISMATCH", details = "Parent and Child objectives must share the same BSC Perspective." });
+        link.PerspectiveId = po.PerspectiveId;
+        link.ModifiedAtUtc = DateTimeOffset.UtcNow;
 
         await _db.SaveChangesAsync();
         await _audit.AppendAsync("ObjectiveCascadingLink", link.LinkId, "DRAFT_UPDATED", _user.UserId, null, link.ApprovalStatus, null);
@@ -584,85 +649,27 @@ public sealed class ApiCascadingExecutionController : ControllerBase
     [HttpPost("cascading/links/{linkId:guid}/transition")]
     public async Task<IActionResult> LinkTransition(Guid linkId, TransitionRequest req)
     {
-        var link = await _db.ObjectiveCascadingLinks.FirstOrDefaultAsync(l => l.LinkId == linkId);
-        if (link is null) return NotFound();
-        string act = (req.Action ?? "").ToUpperInvariant();
-        // Strict lifecycle: DRAFT -> SUBMITTED -> UNDER_REVIEW -> APPROVED | REJECTED | RETURNED
-        var allowed = act switch
-        {
-            "SUBMIT" => new[] { "DRAFT", "RETURNED" },
-            "REVIEW" => new[] { "SUBMITTED" },
-            "APPROVE" => new[] { "SUBMITTED", "UNDER_REVIEW" },
-            "REJECT" => new[] { "SUBMITTED", "UNDER_REVIEW" },
-            "RETURN" => new[] { "SUBMITTED", "UNDER_REVIEW" },
-            _ => Array.Empty<string>()
-        };
-        if (allowed.Length == 0) return BadRequest(new { error = $"Unknown cascading action '{req.Action}'. Use SUBMIT, REVIEW, APPROVE, REJECT or RETURN." });
-        if (!allowed.Contains(link.ApprovalStatus))
-            return Conflict(new { error = "ERR_INVALID_TRANSITION", details = $"Cannot {act} a link in status {link.ApprovalStatus}. Drafts must be formally submitted before review or approval." });
-        if (act is "APPROVE" or "REJECT" or "RETURN" or "REVIEW" && !IsApproverRole)
-            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Reviewing or approving cascading links requires SystemAdmin, PlanningDirector, DirectorGeneral or BranchManager." });
-        if (act == "SUBMIT")
-        {
-            if (!IsDraftAuthorRole)
-                return StatusCode(StatusCodes.Status403Forbidden, new { error = "Your role cannot submit cascading targets." });
-            if (!await CanAccessObjectiveUnitAsync(link.ParentObjectiveId))
-                return ScopeForbidden();
+        var linkCheck = await _db.ObjectiveCascadingLinks.AsNoTracking().FirstOrDefaultAsync(l => l.LinkId == linkId);
+        if (linkCheck is null) return NotFound();
 
-            // Strict validation executed ONLY on Submit (never on Save as Draft)
-            var errors = new List<string>();
-            if (link.ParentObjectiveId == Guid.Empty) errors.Add("Parent Objective is required.");
-            if (link.ChildObjectiveId == Guid.Empty) errors.Add("Child Objective is required.");
-            if (link.ParentObjectiveId != Guid.Empty && link.ParentObjectiveId == link.ChildObjectiveId)
-                errors.Add("Parent and Child objectives must differ.");
-            if (link.ContributionWeightPct <= 0 || link.ContributionWeightPct > 100)
-                errors.Add("Contribution Weight % must be between 1 and 100.");
-            if (string.Equals(link.CascadeMode, ScoringCodes.CascadeAllocatedVolume, StringComparison.OrdinalIgnoreCase) &&
-                (link.AllocatedTargetValue is null || link.AllocatedTargetValue <= 0))
-                errors.Add("Allocated Target Value (> 0) is required for ALLOCATED_VOLUME mode.");
-            if (link.ParentObjectiveId != Guid.Empty && link.ChildObjectiveId != Guid.Empty)
-            {
-                var po = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == link.ParentObjectiveId);
-                var co = await _db.StrategicObjectives.AsNoTracking().FirstOrDefaultAsync(o => o.ObjectiveId == link.ChildObjectiveId);
-                if (po is null || co is null) errors.Add("Selected Parent or Child objective does not exist.");
-                else if (po.PerspectiveId != co.PerspectiveId)
-                    errors.Add("Cross-perspective cascade blocked: Parent and Child objectives must share the same BSC Perspective.");
-            }
-            if (errors.Count > 0)
-                return BadRequest(new { error = "ERR_SUBMIT_VALIDATION", details = string.Join(" ", errors), missingFields = errors });
-        }
+        string act = (req.Action ?? "").Trim().ToUpperInvariant();
+        if (act == "SUBMIT" && !await CanAccessObjectiveUnitAsync(linkCheck.ParentObjectiveId))
+            return ScopeForbidden();
 
-        string prevStatus = link.ApprovalStatus;
-        link.ApprovalStatus = act switch
-        {
-            "SUBMIT" => "SUBMITTED",
-            "REVIEW" => "UNDER_REVIEW",
-            "APPROVE" => "APPROVED",
-            "REJECT" => "REJECTED",
-            "RETURN" => "RETURNED",
-            _ => link.ApprovalStatus
-        };
+        bool isSysAdmin = _user.Roles.Contains("SystemAdmin");
+        var res = await _cascadingGov.TransitionLinkAsync(
+            linkId,
+            act,
+            req.Comment,
+            _user.UserId,
+            isApprover: IsApproverRole,
+            isDraftAuthor: IsDraftAuthorRole,
+            isSystemAdmin: isSysAdmin);
 
-        // Notifications are intentionally emitted ONLY upon formal SUBMIT (never on Save as Draft)
-        if (act == "SUBMIT")
-        {
-            _db.Notifications.Add(new Notification
-            {
-                UserId = "planning-reviewers",
-                Category = "CASCADING",
-                Title = "Cascading target submitted for review",
-                Body = $"Cascade link {link.LinkId} was submitted from {prevStatus} for review and approval. {req.Comment}".Trim(),
-                LinkUrl = "/Cascading/Workbench",
-                IsRead = false,
-                CreatedAtUtc = DateTimeOffset.UtcNow,
-                Channel = "INAPP",
-                Priority = 2
-            });
-        }
+        if (!res.Ok)
+            return StatusCode(res.StatusCode, new { error = res.ErrorCode, details = res.Message, missingFields = res.Details });
 
-        await _db.SaveChangesAsync();
-        await _audit.AppendAsync("ObjectiveCascadingLink", link.LinkId, $"TRANSITION_{act}", _user.UserId, prevStatus, link.ApprovalStatus, null);
-        return Ok(link);
+        return Ok(res.Data);
     }
 
     [HttpGet("org/composition-policies")]
@@ -758,27 +765,16 @@ public sealed class ApiCascadingExecutionController : ControllerBase
         bool isAssigner = _user.EmployeeId != null && t.AssignedByManagerId == _user.EmployeeId;
         if (!Exempt && !isAssignee && !isAssigner)
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Only the assignee or the assigning manager may transition this task." });
-        if (act == "VERIFY" && isAssignee && !Exempt)
-            return StatusCode(StatusCodes.Status403Forbidden, new { error = "The assignee cannot verify their own task (segregation of duties)." });
-        var allowed = act switch
-        {
-            "START" => new[] { ScoringCodes.Draft, "SUBMITTED" },
-            "SUBMIT" => new[] { ScoringCodes.Draft, "IN_PROGRESS" },
-            "VERIFY" => new[] { "SUBMITTED" },
-            "COMPLETE" => new[] { "VERIFIED", "IN_PROGRESS" },
-            "CANCEL" => new[] { ScoringCodes.Draft, "IN_PROGRESS", "SUBMITTED" },
-            _ => Array.Empty<string>()
-        };
-        if (allowed.Length == 0) return BadRequest(new { error = $"Unknown task action '{req.Action}'." });
-        if (!allowed.Contains(t.Status))
-            return Conflict(new { error = "ERR_INVALID_TRANSITION", details = $"Cannot {act} a task in status {t.Status}." });
-        t.Status = act switch
-        {
-            "START" => "IN_PROGRESS", "COMPLETE" => "COMPLETED", "CANCEL" => "CANCELLED",
-            "SUBMIT" => "SUBMITTED", "VERIFY" => "VERIFIED", _ => t.Status
-        };
+        if (act is "VERIFY" or "RETURN" && isAssignee && !Exempt)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "The assignee cannot verify or return their own task (segregation of duties)." });
+        var (ok, nextStatus, err) = ExecutionGovernanceValidator.ValidateTaskTransition(t.Status, act, req.Comment);
+        if (!ok)
+            return BadRequest(new { error = "ERR_INVALID_TRANSITION", details = err });
+        string prev = t.Status;
+        t.Status = nextStatus;
         if (t.Status == "COMPLETED") t.CompletedAtUtc = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync();
+        await _audit.AppendAsync("OperationalTask", t.TaskId, $"TRANSITION_{act}", _user.UserId, prev, t.Status, req.Comment);
         return Ok(t);
     }
 
@@ -864,8 +860,11 @@ public sealed class ApiCascadingExecutionController : ControllerBase
         var sid = subjectId ?? _user.EmployeeId ?? Guid.Empty;
         if (sid == Guid.Empty) return BadRequest(new { error = "ERR_VALIDATION", details = "subjectId is required (or sign in with a linked employee record)." });
         if (!await CanWriteSubjectAsync(subjectType, sid)) return ScopeForbidden();
-        try { var a = await UpsertActual(kpiId, periodId, sid, subjectType, req); return Ok(a); }
-        catch (InvalidOperationException ex) { return Conflict(new { error = "ERR_PERIOD_LOCKED", details = ex.Message }); }
+        var res = await _execGov.SaveActualAsync(new ExecutionGovernanceService.ActualSaveInput(
+            kpiId, periodId, sid, subjectType, req.ActualValue ?? req.RawActualValue, req.TargetValue, req.VolumeWeight, req.QualifierValue), _user.UserId);
+        if (!res.Ok)
+            return StatusCode(res.StatusCode, new { error = res.ErrorCode, details = res.Message });
+        return Ok(res.Data);
     }
 
     public sealed class ActualBatchItem { public Guid KpiId { get; set; } public Guid PeriodId { get; set; } public Guid SubjectId { get; set; } public string SubjectType { get; set; } = "UNIT"; public decimal? ActualValue { get; set; } public decimal? TargetValue { get; set; } public decimal? VolumeWeight { get; set; } }
@@ -878,27 +877,29 @@ public sealed class ApiCascadingExecutionController : ControllerBase
         foreach (var i in req.Items)
             if (!await CanWriteSubjectAsync(i.SubjectType, i.SubjectId)) return ScopeForbidden();
         var saved = new List<PerformanceActual>();
-        try
+        foreach (var i in req.Items)
         {
-            foreach (var i in req.Items)
-                saved.Add(await UpsertActual(i.KpiId, i.PeriodId, i.SubjectId, i.SubjectType,
-                    new ActualUpsertRequest { ActualValue = i.ActualValue, TargetValue = i.TargetValue, VolumeWeight = i.VolumeWeight }));
+            var res = await _execGov.SaveActualAsync(new ExecutionGovernanceService.ActualSaveInput(
+                i.KpiId, i.PeriodId, i.SubjectId, i.SubjectType, i.ActualValue, i.TargetValue, i.VolumeWeight, null), _user.UserId);
+            if (!res.Ok)
+                return StatusCode(res.StatusCode, new { error = res.ErrorCode, details = res.Message });
+            saved.Add(res.Data!);
         }
-        catch (InvalidOperationException ex) { return Conflict(new { error = "ERR_PERIOD_LOCKED", details = ex.Message }); }
         await _audit.AppendAsync("PerformanceActual", null, "BATCH_SAVED", _user.UserId, null, $"{saved.Count} rows", null);
         return Ok(new { saved = saved.Count, items = saved });
     }
 
     [HttpPost("actuals/{actualId:guid}/submit")]
-    public async Task<IActionResult> SubmitActual(Guid actualId)
+    public async Task<IActionResult> SubmitActual(Guid actualId, [FromBody] TransitionRequest? req = null)
     {
-        var a = await _db.PerformanceActuals.FirstOrDefaultAsync(x => x.ActualId == actualId);
-        if (a is null) return NotFound();
-        if (!await CanWriteSubjectAsync(a.SubjectType, a.SubjectId)) return ScopeForbidden();
-        a.Status = ScoringCodes.Submitted; a.SubmittedBy = _user.UserId; a.SubmittedAtUtc = DateTimeOffset.UtcNow;
-        await _db.SaveChangesAsync();
-        await _audit.AppendAsync("PerformanceActual", a.ActualId, "SUBMITTED", _user.UserId, null, a.Status, null);
-        return Ok(a);
+        var existing = await _db.PerformanceActuals.AsNoTracking().FirstOrDefaultAsync(x => x.ActualId == actualId);
+        if (existing is null) return NotFound();
+        if (!await CanWriteSubjectAsync(existing.SubjectType, existing.SubjectId)) return ScopeForbidden();
+        bool isSysAdmin = _user.Roles.Contains("SystemAdmin", StringComparer.OrdinalIgnoreCase);
+        var res = await _execGov.TransitionActualAsync(actualId, "SUBMIT", req?.Comment, _user.UserId, IsApproverRole, isSysAdmin);
+        if (!res.Ok)
+            return StatusCode(res.StatusCode, new { error = res.ErrorCode, details = res.Message, missingFields = res.Details });
+        return Ok(res.Data);
     }
 
     [HttpPost("evidence/upload")]
@@ -906,23 +907,52 @@ public sealed class ApiCascadingExecutionController : ControllerBase
     public async Task<IActionResult> UploadEvidence(IFormFile? file, Guid? actualId, Guid? taskId)
     {
         if (file is null || file.Length == 0) return BadRequest(new { error = "No file uploaded." });
-        // §2.4 upload policy from General Settings (Application.MaxUploadMb / AllowedUploadExtensions) via SettingsResolver.
+
+        string? kpiAllowedCsv = null;
+        if (actualId is Guid aid && aid != Guid.Empty)
+        {
+            var actual = await _db.PerformanceActuals.AsNoTracking().FirstOrDefaultAsync(a => a.ActualId == aid);
+            if (actual is null) return NotFound(new { error = "ERR_ACTUAL_NOT_FOUND", details = "Linked performance actual was not found." });
+            if (!await CanWriteSubjectAsync(actual.SubjectType, actual.SubjectId)) return ScopeForbidden();
+            if (actual.IsLocked) return Conflict(new { error = "ERR_ACTUAL_LOCKED", details = "Cannot attach evidence to a finalized/locked actual." });
+            var period = await _db.FiscalPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.PeriodId == actual.PeriodId);
+            if (period is not null && period.IsLocked)
+                return Conflict(new { error = "ERR_PERIOD_LOCKED", details = "Cannot attach evidence inside a locked fiscal period." });
+            if (period is not null)
+            {
+                var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == period.CycleId);
+                if (cycle is not null && string.Equals(cycle.Status, ScoringCodes.CycleClosed, StringComparison.OrdinalIgnoreCase))
+                    return Conflict(new { error = "ERR_CYCLE_CLOSED", details = "Cannot attach evidence inside a CLOSED planning cycle." });
+            }
+            kpiAllowedCsv = await _db.KPIs.AsNoTracking().Where(k => k.KpiId == actual.KpiId).Select(k => k.AllowedFileTypes).FirstOrDefaultAsync();
+        }
+        else if (taskId is Guid tid && tid != Guid.Empty)
+        {
+            var task = await _db.OperationalTasks.AsNoTracking().FirstOrDefaultAsync(t => t.TaskId == tid);
+            if (task is null) return NotFound(new { error = "ERR_TASK_NOT_FOUND", details = "Linked operational task was not found." });
+            if (!Exempt && task.AssignedToEmployeeId != _user.EmployeeId && !await CanWriteSubjectAsync(ScoringCodes.SubjectUnit, task.UnitId))
+                return ScopeForbidden();
+        }
+
+        // §2.4 upload policy from General Settings + KPI-specific AllowedFileTypes
         int maxMb = await _settings.GetIntAsync("Application.MaxUploadMb", 25);
         long maxBytes = (long)(maxMb > 0 ? maxMb : 25) * 1024L * 1024L;
-        if (file.Length > maxBytes) return BadRequest(new { error = "ERR_FILE_TOO_LARGE", details = $"File exceeds the {maxBytes / 1048576} MB upload limit (General Settings)." });
         var allowedRaw = await _settings.GetAsync("Application.AllowedUploadExtensions");
         var allowed = allowedRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var ext = Path.GetExtension(file.FileName).TrimStart('.').ToLowerInvariant();
-        if (allowed.Length > 0 && !allowed.Contains(ext, StringComparer.OrdinalIgnoreCase))
-            return BadRequest(new { error = "ERR_FILE_TYPE", details = $"File type '.{ext}' is not allowed. Permitted: {string.Join(", ", allowed)}." });
-        string stored = $"{Guid.NewGuid():N}_{Path.GetFileName(file.FileName)}";
+
+        var (ok, errCode, errMsg) = ExecutionGovernanceValidator.ValidateEvidenceUpload(file.FileName, file.Length, maxBytes, allowed, kpiAllowedCsv);
+        if (!ok)
+            return BadRequest(new { error = errCode, details = errMsg });
+
+        string safeName = Path.GetFileName(file.FileName);
+        string stored = $"{Guid.NewGuid():N}_{safeName}";
         await using (var stream = file.OpenReadStream())
             await _storage.SaveAsync(stream, stored);
         string hash = await _storage.ComputeSha256Async(stored);
         var doc = new EvidenceDocument
         {
             EvidenceId = Guid.NewGuid(), ActualId = actualId, TaskId = taskId, StorageBlobUri = stored,
-            Sha256Hash = hash, OriginalFileName = file.FileName, MimeType = file.ContentType,
+            Sha256Hash = hash, OriginalFileName = safeName, MimeType = file.ContentType,
             FileSizeBytes = file.Length, UploadedBy = _user.UserId ?? "system", UploadedAtUtc = DateTimeOffset.UtcNow, TamperStatus = "OK"
         };
         _db.EvidenceDocuments.Add(doc);
@@ -959,27 +989,13 @@ public sealed class ApiCascadingExecutionController : ControllerBase
     }
 
     [HttpPost("evidence/{evidenceId:guid}/verify")]
-    [Authorize(Roles = "SystemAdmin,PlanningDirector,DirectorGeneral,BranchManager,Manager,Auditor")]
+    [Authorize(Roles = "SystemAdmin,PlanningDirector,DirectorGeneral,DeputyDG,Director,BranchManager,Manager,Auditor")]
     public async Task<IActionResult> VerifyEvidence(Guid evidenceId, [FromBody] TransitionRequest? req = null)
     {
-        var doc = await _db.EvidenceDocuments.FirstOrDefaultAsync(d => d.EvidenceId == evidenceId);
-        if (doc is null) return NotFound();
-        if (!_user.Roles.Contains("SystemAdmin", StringComparer.OrdinalIgnoreCase)
-            && string.Equals(doc.UploadedBy, _user.UserId, StringComparison.OrdinalIgnoreCase))
-        {
-            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Segregation of duties: the uploader cannot verify their own evidence." });
-        }
-        string current = await _storage.ComputeSha256Async(doc.StorageBlobUri);
-        bool ok = string.Equals(current, doc.Sha256Hash, StringComparison.OrdinalIgnoreCase);
-        doc.TamperStatus = ok ? "VERIFIED" : "HASH_MISMATCH";
-        _db.EvidenceCustodyLogs.Add(new EvidenceCustodyLog { EvidenceId = doc.EvidenceId, EventType = ok ? "VERIFIED" : "HASH_MISMATCH", ActorUserId = _user.UserId ?? "system", PrincipalUserId = _user.UserId, CorrelationId = Guid.NewGuid(), CreatedAtUtc = DateTimeOffset.UtcNow });
-        if (ok && doc.ActualId is Guid aid)
-        {
-            var actual = await _db.PerformanceActuals.FirstOrDefaultAsync(a => a.ActualId == aid);
-            if (actual is not null) { actual.Status = ScoringCodes.Verified; actual.VerifiedBy = _user.UserId; actual.VerifiedAtUtc = DateTimeOffset.UtcNow; }
-        }
-        await _db.SaveChangesAsync();
-        await _audit.AppendAsync("EvidenceDocument", doc.EvidenceId, ok ? "VERIFIED" : "HASH_MISMATCH", _user.UserId, null, current, null);
-        return Ok(new { doc.EvidenceId, tamperStatus = doc.TamperStatus, hash = current });
+        bool isSysAdmin = _user.Roles.Contains("SystemAdmin", StringComparer.OrdinalIgnoreCase);
+        var res = await _execGov.ReviewEvidenceAsync(evidenceId, "VERIFY", req?.Comment, _user.UserId, isSysAdmin);
+        if (!res.Ok)
+            return StatusCode(res.StatusCode, new { error = res.ErrorCode, details = res.Message });
+        return Ok(res.Data);
     }
 }

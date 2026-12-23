@@ -21,7 +21,10 @@
 <div class="epms-card">
     <div class="epms-card-header">
         <h3>Snapshot Lineage &amp; Restatement Actions</h3>
-        <div class="epms-toolbar" style="margin:0"><div id="btnRestate"></div></div>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnVerify"></div>
+            <div id="btnRestate"></div>
+        </div>
     </div>
     <div id="grid"></div>
 </div>
@@ -98,6 +101,18 @@
     if (window.epms.onGlobalFilterChange) window.epms.onGlobalFilterChange(applyRestateFilter);
     applyRestateFilter();
 
+    $('#btnVerify').dxButton({
+        text: 'Verify Integrity', icon: 'shield', type: 'success',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a snapshot first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/scoring-governance/snapshots/' + r.snapshotId + '/verify-integrity', {}).done(function (d) {
+                var ok = d.payloadHashValid && d.auditChainValid;
+                window.epms.toast(ok ? 'Payload SHA-256 and audit chain VERIFIED.' : ('Integrity issue: ' + d.status), ok ? 'success' : 'error');
+            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
     $('#btnRestate').dxButton({
         text: 'Restate Selected Snapshot', icon: 'refresh', type: 'default',
         onClick: function () {
@@ -107,7 +122,15 @@
                 title: 'Governed Restatement (v' + ((r.snapshotVersion || 1) + 1) + ')',
                 intro: 'Creates a superseding v' + ((r.snapshotVersion || 1) + 1) + ' snapshot linked to ' + r.snapshotId + '. Original history remains sealed.',
                 url: '/api/v1/scorecards/' + r.snapshotId + '/restate',
-                fields: [{ name: 'reason', label: 'Restatement Justification', type: 'textarea', required: true, maxLength: 500 }],
+                data: { reason: '', allowLockedOverride: false },
+                fields: [
+                    { name: 'allowLockedOverride', label: 'Override Locked Period / Closed Cycle', type: 'boolean' },
+                    { name: 'reason', label: 'Restatement Justification', type: 'textarea', required: true, maxLength: 500, colSpan: 2 }
+                ],
+                validate: function (d) {
+                    if (String(d.reason || '').trim().length < 5) return 'Restatement justification must be at least 5 characters.';
+                    return null;
+                },
                 onSaved: function () { grid.refresh(); refreshKpis(); }
             });
         }

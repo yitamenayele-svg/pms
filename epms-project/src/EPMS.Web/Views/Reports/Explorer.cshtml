@@ -34,16 +34,42 @@
 
     window.epms.tabs('#explorerTabs', [
         { title: 'Snapshots & Trend', icon: 'chart', render: function (el) {
-            el.append($('<h3 style="margin-top:0">Average Achievement by BSC Perspective</h3><div id="chart">'));
+            var tb = $('<div class="epms-toolbar">').appendTo(el);
+            var cycBox = $('<div>').appendTo(tb).dxSelectBox({ items: [], displayExpr: 'label', valueExpr: 'id', width: 220, placeholder: 'All Cycles', showClearButton: true }).dxSelectBox('instance');
+            var split = $('<div class="epms-grid-2">').appendTo(el);
+            split.append($('<div><h3 style="margin-top:0">Average Achievement by BSC Perspective</h3><div id="chart"></div></div>'));
+            split.append($('<div><h3 style="margin-top:0">Unit RAG Band Distribution</h3><div id="ragChart"></div></div>'));
             el.append($('<h3>Unit Snapshots</h3><div id="grid">'));
-            $.getJSON('/api/v1/dashboards/executive').done(function (d) {
-                window.epms.chart('#chart', {
-                    dataSource: d.byPerspective || [], height: 300,
-                    commonSeriesSettings: { argumentField: 'perspective', type: 'bar', color: '#16a34a' },
-                    series: [{ valueField: 'avgAchievementPct', name: 'Average Achievement %' }],
-                    valueAxis: { min: 0, max: 120, title: { text: 'Achievement %' } },
-                    legend: { visible: false }, tooltip: { enabled: true }
+
+            function loadCharts(cid) {
+                var qs = cid ? '?cycleId=' + encodeURIComponent(cid) : '';
+                $.getJSON('/api/v1/executive-analytics/scorecard-overview' + qs).done(function (d) {
+                    window.epms.chart('#chart', {
+                        dataSource: d.byPerspective || [], height: 290,
+                        commonSeriesSettings: { argumentField: 'perspectiveName', type: 'bar', color: '#16a34a' },
+                        series: [{ valueField: 'avgAchievementPct', name: 'Average Achievement %' }],
+                        valueAxis: { min: 0, max: 120, title: { text: 'Achievement %' } },
+                        legend: { visible: false }, tooltip: { enabled: true }
+                    });
+                    var rag = (d.ragDistribution || []).filter(function (x) { return x.count > 0; });
+                    if (!rag.length) {
+                        $('#ragChart').html('<div class="epms-empty">No unit snapshot data for selected cycle.</div>');
+                    } else {
+                        $('#ragChart').empty().dxPieChart({
+                            dataSource: rag, type: 'doughnut', height: 290,
+                            palette: ['#16a34a', '#0284c7', '#d97706', '#dc2626', '#94a3b8'],
+                            series: [{ argumentField: 'label', valueField: 'count', label: { visible: true, connector: { visible: true } } }],
+                            legend: { verticalAlignment: 'bottom', horizontalAlignment: 'center' },
+                            tooltip: { enabled: true }
+                        });
+                    }
                 });
+            }
+
+            window.epms.lookupItems('cycles').done(function (cs) {
+                cycBox.option('items', cs || []);
+                cycBox.option('onValueChanged', function (e) { loadCharts(e.value); });
+                loadCharts(null);
             });
             window.epms.grid('#grid', {
                 url: '/api/data/snapshots', keyField: 'snapshotId', filterRow: true, exportFileName: 'Analytics_Snapshots',
@@ -113,19 +139,41 @@
             initFilterBuilder();
         } },
         { title: 'Pivot Analysis', icon: 'pivotgrid', render: function (el) {
+            var tb = $('<div class="epms-toolbar">').appendTo(el);
+            var pCycle = $('<div>').appendTo(tb).dxSelectBox({ items: [], displayExpr: 'label', valueExpr: 'id', width: 220, placeholder: 'All Cycles', showClearButton: true }).dxSelectBox('instance');
+            var pPeriod = $('<div>').appendTo(tb).dxSelectBox({ items: [], displayExpr: 'label', valueExpr: 'id', width: 210, placeholder: 'All Periods', showClearButton: true }).dxSelectBox('instance');
             el.append($('<div class="epms-muted" style="font-size:12.5px;margin-bottom:8px">').text('Drag dimensions between Rows, Columns, and Values to compare KPI performance across units and perspectives.'));
-            el.append($('<div id="pivotGrid">'));
-            $.getJSON('/api/v1/analytics/pivot/performance').done(function (rows) {
-                window.epms.pivot('#pivotGrid', rows, [
-                    { dataField: 'unit', caption: 'Unit', area: 'row' },
-                    { dataField: 'perspective', caption: 'Perspective', area: 'column' },
-                    { dataField: 'kpiCode', caption: 'KPI Code' },
-                    { dataField: 'achievementPct', caption: 'Achievement %', area: 'data', dataType: 'number', summaryType: 'avg', format: '#,##0.0' },
-                    { dataField: 'scored', caption: 'Scored Lines', dataType: 'number', summaryType: 'sum' }
-                ], { title: 'Performance Pivot' });
-            }).fail(function () {
-                $('#pivotGrid').append($('<div class="epms-empty">').text('Pivot analysis requires HR, Planning Director, Executive, or SystemAdmin permissions.'));
+            var pHost = $('<div id="pivotGrid">').appendTo(el);
+
+            function loadPivot() {
+                var qs = [];
+                if (pCycle.option('value')) qs.push('cycleId=' + encodeURIComponent(pCycle.option('value')));
+                if (pPeriod.option('value')) qs.push('periodId=' + encodeURIComponent(pPeriod.option('value')));
+                var url = '/api/v1/analytics/pivot/performance' + (qs.length ? '?' + qs.join('&') : '');
+                $.getJSON(url).done(function (rows) {
+                    pHost.empty();
+                    window.epms.pivot('#pivotGrid', rows || [], [
+                        { dataField: 'unit', caption: 'Unit', area: 'row' },
+                        { dataField: 'perspective', caption: 'Perspective', area: 'column' },
+                        { dataField: 'kpiCode', caption: 'KPI Code' },
+                        { dataField: 'achievementPct', caption: 'Achievement %', area: 'data', dataType: 'number', summaryType: 'avg', format: '#,##0.0' },
+                        { dataField: 'scored', caption: 'Scored Lines', dataType: 'number', summaryType: 'sum' }
+                    ], { title: 'Performance Pivot' });
+                }).fail(function () {
+                    pHost.html('<div class="epms-empty">Pivot analysis requires HR, Planning Director, Executive, or SystemAdmin permissions.</div>');
+                });
+            }
+
+            window.epms.lookupItems('cycles').done(function (cs) { pCycle.option('items', cs || []); });
+            $.getJSON('/api/v1/executive-analytics/periods-by-cycle').done(function (ps) { pPeriod.option('items', ps || []); });
+            pCycle.option('onValueChanged', function (e) {
+                $.getJSON('/api/v1/executive-analytics/periods-by-cycle' + (e.value ? '?cycleId=' + encodeURIComponent(e.value) : '')).done(function (ps) {
+                    pPeriod.option({ items: ps || [], value: null });
+                });
+                loadPivot();
             });
+            pPeriod.option('onValueChanged', loadPivot);
+            loadPivot();
         } }
     ]);
 

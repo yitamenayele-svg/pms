@@ -1,16 +1,17 @@
 @{
     ViewData["Title"] = "Completeness & Allocation Reconciliation Gate";
     ViewData["PageTitle"] = "Completeness & Allocation Reconciliation Gate";
-    ViewData["PageSub"] = "Unified cascading audit hub — verify KPI coverage across objectives, validate child share percentages sum to 100%, and inspect all cascading links.";
-    ViewData["HeaderLinks"] = new (string, string)[] { ("Cascading Workbench", "/Cascading/Workbench") };
+    ViewData["PageSub"] = "Unified cascading audit hub — verify KPI coverage, multi-branch unit coverage, target & share reconciliation by (Objective, KPI), and one-click share balancing.";
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Cascading Workbench", "/Cascading/Workbench"), ("Saved Drafts", "/Cascading/Drafts") };
 }
 
 <partial name="_PageHeader" />
 
 <div class="epms-card">
-    <div class="epms-toolbar">
+    <div class="epms-toolbar" style="flex-wrap:wrap;gap:8px">
         <div id="fCycle"></div>
         <div id="btnCheck"></div>
+        <div id="btnRebalance"></div>
     </div>
     <div id="gateSummary" class="kpi-row"></div>
     <div id="gateTabs"></div>
@@ -20,49 +21,74 @@
 <script>
 (function () {
     var qsTab = (new URLSearchParams(location.search).get('tab') || '').toLowerCase();
-    var initialIndex = qsTab === 'reconciliation' ? 1 : qsTab === 'links' ? 2 : 0;
-    var activeCycleId = null, reconGridInst = null, linksGridInst = null;
+    var initialIndex = qsTab === 'reconciliation' ? 1 : qsTab === 'coverage' ? 2 : qsTab === 'links' ? 3 : 0;
+    var activeCycleId = null;
+    var compGridInst = null, reconGridInst = null, objGapGridInst = null, unitCovGridInst = null, linksGridInst = null;
+    var selectedReconGroup = null;
+    var latestRecon = null, latestCov = null;
+
+    function renderSummary() {
+        var c = latestCov || {};
+        var r = latestRecon || {};
+        var covPct = c.unitCoveragePct != null ? Number(c.unitCoveragePct).toFixed(1) + '%' : '—';
+        var orphanKpi = c.objectivesWithoutKpiCount != null ? c.objectivesWithoutKpiCount : '—';
+        var orphanDown = c.objectivesWithoutDownstreamLinkCount != null ? c.objectivesWithoutDownstreamLinkCount : '—';
+        var varCnt = r.varianceCount != null ? r.varianceCount : '—';
+        var recCnt = r.reconciledCount != null ? r.reconciledCount : 0;
+        var totGrp = r.totalGroups != null ? r.totalGroups : 0;
+        var appr = c.approvedLinksCount != null ? c.approvedLinksCount : 0;
+        var totL = c.totalLinksCount != null ? c.totalLinksCount : 0;
+
+        $('#gateSummary').html(
+            '<div class="kpi-card ' + ((c.unitCoveragePct || 0) >= 90 ? 'green' : 'amber') + '"><div class="label">Unit Coverage</div><div class="value epms-tabular">' + covPct + '</div><div class="delta">' + (c.coveredUnitsCount || 0) + ' / ' + (c.totalUnits || 0) + ' active units</div></div>'
+            + '<div class="kpi-card ' + (orphanKpi > 0 ? 'amber' : 'green') + '"><div class="label">Objectives w/o KPIs</div><div class="value epms-tabular">' + orphanKpi + '</div><div class="delta">' + (orphanKpi === 0 ? 'Full KPI coverage' : 'Needs KPI assignment') + '</div></div>'
+            + '<div class="kpi-card ' + (orphanDown > 0 ? 'amber' : 'green') + '"><div class="label">Uncascaded Objectives</div><div class="value epms-tabular">' + orphanDown + '</div><div class="delta">No downstream links</div></div>'
+            + '<div class="kpi-card ' + (varCnt > 0 ? 'red' : 'green') + '"><div class="label">Reconciled Groups</div><div class="value epms-tabular">' + recCnt + ' / ' + totGrp + '</div><div class="delta">' + varCnt + ' variance group(s)</div></div>'
+            + '<div class="kpi-card"><div class="label">Approved Links</div><div class="value epms-tabular">' + appr + ' / ' + totL + '</div><div class="delta">' + (c.draftLinksCount || 0) + ' draft isolated</div></div>'
+        );
+    }
+
+    function loadCycleLinks(cid) {
+        if (!cid) return;
+        $.getJSON('/api/v1/cascading/tree?cycleId=' + encodeURIComponent(cid)).done(function (res) {
+            var rows = (res && res.links) ? res.links : [];
+            if (compGridInst) compGridInst.option('dataSource', rows);
+            if (linksGridInst) linksGridInst.option('dataSource', rows);
+        }).fail(function (xhr) {
+            window.epms.toast('Failed to load cascading links: ' + window.epms.apiError(xhr), 'error');
+        });
+    }
 
     function runCompleteness(cid) {
         if (!cid) return;
-        $.when(
-            $.getJSON('/api/v1/objectives?cycleId=' + cid + '&pageSize=500'),
-            $.getJSON('/api/v1/kpis?cycleId=' + cid + '&pageSize=500'),
-            $.getJSON('/api/v1/cascading/tree?cycleId=' + cid)
-        ).done(function (oRes, kRes, cRes) {
-            var objs = (oRes[0] && oRes[0].items) || [];
-            var kpis = (kRes[0] && kRes[0].items) || [];
-            var links = (cRes[0] && cRes[0].links) || [];
-            var kpiObjSet = {};
-            kpis.forEach(function (k) { kpiObjSet[k.objectiveId] = true; });
-            var orphanObjs = objs.filter(function (o) { return !kpiObjSet[o.objectiveId]; }).length;
-            var approvedLinks = links.filter(function (l) { return l.approvalStatus === 'APPROVED'; }).length;
-
-            $('#gateSummary').html(
-                '<div class="kpi-card"><div class="label">Objectives</div><div class="value">' + objs.length + '</div><div class="delta">In selected cycle</div></div>'
-                + '<div class="kpi-card"><div class="label">Active KPIs</div><div class="value">' + kpis.length + '</div><div class="delta">Measured indicators</div></div>'
-                + '<div class="kpi-card ' + (orphanObjs > 0 ? 'amber' : 'green') + '"><div class="label">Objectives Without KPIs</div><div class="value">' + orphanObjs + '</div><div class="delta">' + (orphanObjs === 0 ? 'Full KPI coverage' : 'Needs KPI assignment') + '</div></div>'
-                + '<div class="kpi-card"><div class="label">Approved Cascade Links</div><div class="value">' + approvedLinks + ' / ' + links.length + '</div><div class="delta">Alignment links</div></div>'
-            );
+        $.getJSON('/api/v1/cascading-governance/cycles/' + encodeURIComponent(cid) + '/coverage-report').done(function (res) {
+            latestCov = res || {};
+            if (objGapGridInst) objGapGridInst.option('dataSource', latestCov.objectiveGaps || []);
+            if (unitCovGridInst) unitCovGridInst.option('dataSource', latestCov.unitGaps || []);
+            renderSummary();
+        }).fail(function (xhr) {
+            window.epms.toast('Failed to load coverage report: ' + window.epms.apiError(xhr), 'error');
         });
     }
 
     function loadRecon(cid) {
-        if (!cid || !reconGridInst) return;
-        $.when($.getJSON('/api/v1/cascading/reconciliation?cycleId=' + cid), window.epms.lookupItems('kpis')).done(function (rRes, kRes) {
-            var rows = rRes[0] || [];
-            var kMap = {}; (kRes[0] || []).forEach(function (k) { kMap[k.id] = k.code + ' — ' + k.label; });
-            var enriched = rows.map(function (r) {
-                return {
-                    parentKpiId: r.parentKpiId || 'Objective-Level',
-                    parentKpiName: r.parentKpiId ? (kMap[r.parentKpiId] || r.parentKpiId) : 'Objective-Level Link',
-                    children: r.children,
-                    shareSum: Number(r.shareSum || 0),
-                    status: Math.abs(Number(r.shareSum || 0) - 100) <= 0.01 ? 'RECONCILED' : 'VARIANCE'
-                };
-            });
-            reconGridInst.option('dataSource', enriched);
+        if (!cid) return;
+        $.getJSON('/api/v1/cascading-governance/cycles/' + encodeURIComponent(cid) + '/reconciliation-detail').done(function (res) {
+            latestRecon = res || {};
+            var rows = latestRecon.groups || [];
+            if (reconGridInst) reconGridInst.option('dataSource', rows);
+            selectedReconGroup = null;
+            renderSummary();
+        }).fail(function (xhr) {
+            window.epms.toast('Failed to load reconciliation: ' + window.epms.apiError(xhr), 'error');
         });
+    }
+
+    function refreshAll(cid) {
+        if (!cid) return;
+        runCompleteness(cid);
+        loadRecon(cid);
+        loadCycleLinks(cid);
     }
 
     window.epms.tabs('#gateTabs', [
@@ -71,32 +97,48 @@
             icon: 'check',
             render: function (el) {
                 el.append('<div id="gateCompGrid"></div>');
-                window.epms.grid('#gateCompGrid', {
-                    url: '/api/data/links', keyField: 'linkId', exportFileName: 'Cascade_Completeness',
+                compGridInst = window.epms.grid('#gateCompGrid', {
+                    data: [], keyField: 'linkId', exportFileName: 'Cascade_Completeness',
                     columns: [
+                        { dataField: 'perspectiveName', caption: 'Perspective', width: 150 },
+                        { dataField: 'parentObjectiveCode', caption: 'Parent Obj', width: 120 },
+                        { dataField: 'childObjectiveCode', caption: 'Child Obj', width: 120 },
                         { dataField: 'cascadeMode', caption: 'Mode', width: 150, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
-                        { dataField: 'contributionWeightPct', caption: 'Contribution %', width: 125, alignment: 'right' },
-                        { dataField: 'allocatedTargetValue', caption: 'Allocated Target', width: 140, alignment: 'right' },
-                        { dataField: 'allocationSharePct', caption: 'Share %', width: 100, alignment: 'right' },
-                        { dataField: 'approvalStatus', caption: 'Approval Status', width: 135, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
-                        { dataField: 'effectiveFrom', caption: 'Effective From', dataType: 'date', width: 125 }
+                        { dataField: 'contributionWeightPct', caption: 'Weight %', width: 105, alignment: 'right', format: '#,##0.00' },
+                        { dataField: 'allocatedTargetValue', caption: 'Allocated Target', width: 135, alignment: 'right', format: '#,##0.##' },
+                        { dataField: 'allocationSharePct', caption: 'Share %', width: 100, alignment: 'right', format: '#,##0.00' },
+                        { dataField: 'approvalStatus', caption: 'Status', width: 130, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'effectiveFrom', caption: 'Effective From', dataType: 'date', width: 120 }
                     ]
                 });
+                if (activeCycleId) loadCycleLinks(activeCycleId);
             }
         },
         {
             title: 'Allocation Reconciliation',
             icon: 'equal',
             render: function (el) {
+                el.append('<div class="epms-muted" style="font-size:12px;margin-bottom:8px">Grouped by <strong>(Parent Objective, Parent KPI)</strong> so Objective-level cascades are never conflated. Drafts and Rejected links are isolated from committed totals. Select a row and click <strong>Auto-Balance Shares (100%)</strong> to distribute equal shares.</div>');
                 el.append('<div id="gateReconGrid"></div>');
                 reconGridInst = window.epms.grid('#gateReconGrid', {
-                    data: [], keyField: 'parentKpiId', exportFileName: 'Cascade_Reconciliation',
+                    data: [], keyField: 'groupKey', exportFileName: 'Cascade_Reconciliation',
+                    onSelectionChanged: function (e) { selectedReconGroup = (e.selectedRowsData || [])[0] || null; },
                     columns: [
-                        { dataField: 'parentKpiName', caption: 'Parent KPI', minWidth: 240 },
-                        { dataField: 'children', caption: 'Child Links', width: 110, alignment: 'right' },
-                        { dataField: 'shareSum', caption: 'Share Sum %', width: 130, alignment: 'right' },
-                        { dataField: 'status', caption: 'Reconciliation', width: 170, cellTemplate: function (c, info) {
-                            c.html(info.value === 'RECONCILED' ? '<span class="badge green">RECONCILED (100%)</span>' : '<span class="badge amber">CHECK SHARE (' + Number(info.data.shareSum).toFixed(1) + '%)</span>');
+                        { dataField: 'groupLevel', caption: 'Level', width: 125, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'parentObjectiveCode', caption: 'Parent Obj', width: 115 },
+                        { dataField: 'parentKpiName', caption: 'Parent KPI / Group', minWidth: 200 },
+                        { dataField: 'cascadeMode', caption: 'Mode', width: 140, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'parentAnnualTargetValue', caption: 'Parent Target', width: 115, alignment: 'right', format: '#,##0.##' },
+                        { dataField: 'targetSum', caption: 'Allocated Sum', width: 115, alignment: 'right', format: '#,##0.##' },
+                        { dataField: 'targetVariance', caption: 'Target Var', width: 105, alignment: 'right', format: '#,##0.##' },
+                        { dataField: 'children', caption: 'Committed', width: 95, alignment: 'right' },
+                        { dataField: 'draftCount', caption: 'Drafts', width: 80, alignment: 'right' },
+                        { dataField: 'shareSum', caption: 'Share Sum %', width: 110, alignment: 'right', format: '#,##0.00' },
+                        { dataField: 'shareVariance', caption: 'Share Var %', width: 105, alignment: 'right', format: '#,##0.00' },
+                        { dataField: 'status', caption: 'Status', width: 175, cellTemplate: function (c, info) {
+                            var s = info.value || '';
+                            var cls = s === 'RECONCILED' ? 'green' : (s === 'DRAFT_ONLY' || s === 'NO_ACTIVE_LINKS' ? 'blue' : 'red');
+                            c.html('<span class="badge ' + cls + '">' + window.epms.esc(s.replace(/_/g, ' ')) + '</span>');
                         } }
                     ]
                 });
@@ -104,11 +146,58 @@
             }
         },
         {
+            title: 'Multi-Branch / Unit Coverage',
+            icon: 'group',
+            render: function (el) {
+                el.append('<h4 style="margin:4px 0 8px">Active Unit &amp; Branch Coverage</h4><div id="unitCovGrid"></div>');
+                unitCovGridInst = window.epms.grid('#unitCovGrid', {
+                    data: [], keyField: 'unitId', exportFileName: 'Unit_Cascade_Coverage',
+                    columns: [
+                        { dataField: 'unitCode', caption: 'Code', width: 110 },
+                        { dataField: 'unitName', caption: 'Unit / Branch', minWidth: 220 },
+                        { dataField: 'levelCode', caption: 'Tier / Level', width: 140 },
+                        { dataField: 'assignedObjectivesCount', caption: 'Assigned Objs', width: 120, alignment: 'right' },
+                        { dataField: 'incomingCascadeLinksCount', caption: 'Incoming Links', width: 125, alignment: 'right' },
+                        { dataField: 'isCovered', caption: 'Coverage', width: 125, cellTemplate: function (c, i) {
+                            c.html(i.value ? '<span class="badge green">COVERED</span>' : '<span class="badge amber">UNCOVERED</span>');
+                        } }
+                    ]
+                });
+                el.append('<h4 style="margin:16px 0 8px">Objective Coverage Gaps</h4><div id="objGapGrid"></div>');
+                objGapGridInst = window.epms.grid('#objGapGrid', {
+                    data: [], keyField: 'objectiveId', exportFileName: 'Objective_Coverage_Gaps',
+                    columns: [
+                        { dataField: 'objectiveCode', caption: 'Code', width: 120 },
+                        { dataField: 'title', caption: 'Strategic Objective', minWidth: 240 },
+                        { dataField: 'ownerUnitName', caption: 'Owner Unit', width: 180 },
+                        { dataField: 'missingKpi', caption: 'Missing KPI', width: 115, dataType: 'boolean' },
+                        { dataField: 'missingDownstreamLink', caption: 'No Downstream Link', width: 150, dataType: 'boolean' }
+                    ]
+                });
+                if (activeCycleId) runCompleteness(activeCycleId);
+            }
+        },
+        {
             title: 'All Cascading Links',
             icon: 'hierarchy',
             render: function (el) {
                 el.append('<div id="gateLinksGrid"></div>');
-                linksGridInst = window.epms.grid('#gateLinksGrid', { url: '/api/data/links', keyField: 'linkId', filterRow: true, exportFileName: 'All_Cascading_Links' });
+                linksGridInst = window.epms.grid('#gateLinksGrid', {
+                    data: [], keyField: 'linkId', filterRow: true, exportFileName: 'All_Cascading_Links',
+                    columns: [
+                        { dataField: 'perspectiveName', caption: 'Perspective', width: 150 },
+                        { dataField: 'parentObjectiveCode', caption: 'Parent Obj', width: 120 },
+                        { dataField: 'parentObjectiveTitle', caption: 'Parent Title', minWidth: 180 },
+                        { dataField: 'childObjectiveCode', caption: 'Child Obj', width: 120 },
+                        { dataField: 'childObjectiveTitle', caption: 'Child Title', minWidth: 180 },
+                        { dataField: 'cascadeMode', caption: 'Mode', width: 145, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                        { dataField: 'contributionWeightPct', caption: 'Weight %', width: 95, alignment: 'right', format: '#,##0.00' },
+                        { dataField: 'allocatedTargetValue', caption: 'Allocated Target', width: 125, alignment: 'right', format: '#,##0.##' },
+                        { dataField: 'allocationSharePct', caption: 'Share %', width: 90, alignment: 'right', format: '#,##0.00' },
+                        { dataField: 'approvalStatus', caption: 'Status', width: 120, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } }
+                    ]
+                });
+                if (activeCycleId) loadCycleLinks(activeCycleId);
             }
         }
     ], { selectedIndex: initialIndex });
@@ -119,20 +208,39 @@
             dataSource: cycles, displayExpr: 'label', valueExpr: 'id', searchEnabled: true, width: 240, value: activeCycleId,
             onValueChanged: function (e) {
                 activeCycleId = e.value;
-                runCompleteness(activeCycleId);
-                loadRecon(activeCycleId);
+                refreshAll(activeCycleId);
             }
         }).dxSelectBox('instance');
         $('#btnCheck').dxButton({
             text: 'Run Gate & Reconciliation', icon: 'check', type: 'success',
             onClick: function () {
                 activeCycleId = box.option('value');
-                runCompleteness(activeCycleId);
-                loadRecon(activeCycleId);
-                if (linksGridInst) linksGridInst.refresh();
+                refreshAll(activeCycleId);
             }
         });
-        if (activeCycleId) runCompleteness(activeCycleId);
+        $('#btnRebalance').dxButton({
+            text: 'Auto-Balance Shares (100%)', icon: 'percent',
+            onClick: function () {
+                if (!activeCycleId) { window.epms.toast('Select a planning cycle first.', 'warning'); return; }
+                if (!selectedReconGroup) { window.epms.toast('Open the Allocation Reconciliation tab and select a parent group first.', 'warning'); return; }
+                window.epms.confirmAction(
+                    'Auto-Balance Allocation Shares',
+                    'Redistribute equal shares summing to 100.00% across all non-rejected child links for ' + selectedReconGroup.parentObjectiveCode + '?',
+                    function () {
+                        window.epms.postJson('/api/v1/cascading-governance/cycles/' + encodeURIComponent(activeCycleId) + '/rebalance-shares', {
+                            parentObjectiveId: selectedReconGroup.parentObjectiveId,
+                            parentKpiId: selectedReconGroup.parentKpiId || null
+                        }).done(function (res) {
+                            window.epms.toast('Balanced ' + (res.updatedCount || 0) + ' child link(s) to 100%.');
+                            refreshAll(activeCycleId);
+                        }).fail(function (xhr) {
+                            window.epms.toast('Rebalance failed: ' + window.epms.apiError(xhr), 'error');
+                        });
+                    }
+                );
+            }
+        });
+        if (activeCycleId) refreshAll(activeCycleId);
     });
 })();
 </script>

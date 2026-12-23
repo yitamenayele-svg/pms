@@ -1,8 +1,8 @@
 @{
     ViewData["Title"] = "Evidence Verification Queue";
     ViewData["PageTitle"] = "Evidence Verification Queue";
-    ViewData["PageSub"] = "Verify uploaded supporting evidence by re-computing cryptographic SHA-256 file digests and enforcing segregation of duties.";
-    ViewData["ToolbarSlots"] = new[] { "btnVerify", "btnDownload" };
+    ViewData["PageSub"] = "Verify uploaded supporting evidence by re-computing cryptographic SHA-256 file digests, reject invalid files or flag tamper suspects with mandatory reasons, and inspect custody logs.";
+    ViewData["ToolbarSlots"] = new[] { "btnVerify", "btnReject", "btnFlagTamper", "btnDownload", "btnCustody" };
 }
 
 <partial name="_PageHeader" />
@@ -18,16 +18,62 @@
 
 @section Scripts {
 <script>
+    function runEvidenceAction(evidenceId, action, comment, close) {
+        window.epms.postJson('/api/v1/execution-governance/evidence/' + evidenceId + '/review', { action: action, comment: comment || null })
+            .done(function (res) {
+                var ok = res.tamperStatus === 'VERIFIED';
+                window.epms.toast('Evidence status: ' + res.tamperStatus + (res.linkedActualVerified ? ' (linked actual verified)' : ''), ok ? 'success' : 'warning');
+                grid.refresh();
+                if (close) close();
+            })
+            .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    function promptEvidenceReason(evidenceId, action, title, fileName) {
+        var host = $('<div>').appendTo('body');
+        var reasonText = '';
+        var pop = host.dxPopup({
+            title: title,
+            width: 460,
+            height: 'auto',
+            visible: true,
+            showCloseButton: true,
+            onHidden: function () { host.remove(); },
+            contentTemplate: function (ce) {
+                $('<div class="epms-muted" style="font-size:12px;margin-bottom:8px">Provide a clear reason for <strong>' + window.epms.esc(fileName || 'this file') + '</strong>. Logged in the evidence custody trail.</div>').appendTo(ce);
+                var box = $('<div>').appendTo(ce).dxTextArea({
+                    height: 90,
+                    placeholder: 'Enter reason...',
+                    onValueChanged: function (e) { reasonText = e.value || ''; }
+                }).dxTextArea('instance');
+                var bar = $('<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">').appendTo(ce);
+                $('<div>').appendTo(bar).dxButton({ text: 'Cancel', onClick: function () { pop.hide(); } });
+                $('<div>').appendTo(bar).dxButton({
+                    text: 'Confirm ' + action.replace('_', ' '),
+                    type: 'danger',
+                    onClick: function () {
+                        var msg = (box.option('value') || reasonText || '').trim();
+                        if (!msg) { window.epms.toast('Please enter a reason comment.', 'warning'); return; }
+                        pop.hide();
+                        runEvidenceAction(evidenceId, action, msg);
+                    }
+                });
+            }
+        }).dxPopup('instance');
+    }
+
     var grid = window.epms.grid('#grid', {
         url: '/api/data/evidence', keyField: 'evidenceId', exportFileName: 'Evidence_Queue', filterRow: true,
         columns: [
-            { dataField: 'originalFileName', caption: 'File Name' },
-            { dataField: 'mimeType', caption: 'MIME Type', width: 145 },
-            { dataField: 'fileSizeBytes', caption: 'Size (Bytes)', width: 115, alignment: 'right', format: '#,##0' },
-            { dataField: 'tamperStatus', caption: 'Integrity Status', width: 135, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
-            { dataField: 'uploadedBy', caption: 'Uploaded By', width: 150 },
-            { dataField: 'uploadedAtUtc', caption: 'Uploaded At', dataType: 'datetime', width: 165, sortOrder: 'desc' },
-            { dataField: 'sha256Hash', caption: 'SHA-256 Digest', width: 180 }
+            { dataField: 'originalFileName', caption: 'File Name', minWidth: 180 },
+            { dataField: 'mimeType', caption: 'MIME Type', width: 140 },
+            { dataField: 'fileSizeBytes', caption: 'Size (Bytes)', width: 110, alignment: 'right', format: '#,##0' },
+            { dataField: 'tamperStatus', caption: 'Integrity Status', width: 145, cellTemplate: function (el, i) { el.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'uploadedBy', caption: 'Uploaded By', width: 145 },
+            { dataField: 'reviewedBy', caption: 'Reviewed By', width: 145 },
+            { dataField: 'rejectionReason', caption: 'Rejection / Tamper Note', minWidth: 165 },
+            { dataField: 'uploadedAtUtc', caption: 'Uploaded At', dataType: 'datetime', width: 160, sortOrder: 'desc' },
+            { dataField: 'sha256Hash', caption: 'SHA-256 Digest', width: 170 }
         ],
         onRowClick: function (ev) {
             if (!ev.data) return;
@@ -35,23 +81,29 @@
             window.epms.openReviewDrawer({
                 kicker: 'Evidence Integrity Review',
                 title: r.originalFileName || 'Evidence File',
-                badgeHtml: window.epms.statusBadge(r.tamperStatus || 'PENDING'),
+                badgeHtml: window.epms.statusBadge(r.tamperStatus || 'OK'),
+                auditEntityId: r.evidenceId,
                 fields: [
                     { label: 'MIME Type', value: r.mimeType },
                     { label: 'Size (Bytes)', value: r.fileSizeBytes },
                     { label: 'Uploaded By', value: r.uploadedBy },
-                    { label: 'Uploaded At', value: r.uploadedAtUtc ? new Date(r.uploadedAtUtc).toLocaleString() : '—' }
+                    { label: 'Reviewed By', value: r.reviewedBy || '—' },
+                    { label: 'Uploaded At', value: r.uploadedAtUtc ? new Date(r.uploadedAtUtc).toLocaleString() : '—' },
+                    { label: 'Rejection / Tamper Note', value: r.rejectionReason || '—' }
                 ],
                 varianceSummary: 'SHA-256 Digest: ' + (r.sha256Hash || '—'),
                 actions: [
                     {
                         text: 'Verify (Re-Hash)', icon: 'check', type: 'success',
-                        onClick: function (_, close) {
-                            window.epms.postJson('/api/v1/evidence/' + r.evidenceId + '/verify', {}).done(function (res) {
-                                window.epms.toast('Verification result: ' + res.tamperStatus, res.tamperStatus === 'VERIFIED' ? 'success' : 'error');
-                                grid.refresh(); close();
-                            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
-                        }
+                        onClick: function (comment, close) { runEvidenceAction(r.evidenceId, 'VERIFY', comment, close); }
+                    },
+                    {
+                        text: 'Reject Evidence', icon: 'close', type: 'danger', requireComment: true,
+                        onClick: function (comment, close) { runEvidenceAction(r.evidenceId, 'REJECT', comment, close); }
+                    },
+                    {
+                        text: 'Flag Tamper', icon: 'warning', type: 'danger', requireComment: true,
+                        onClick: function (comment, close) { runEvidenceAction(r.evidenceId, 'FLAG_TAMPER', comment, close); }
                     },
                     { text: 'Download', icon: 'download', onClick: function () { location.href = '/api/v1/evidence/' + r.evidenceId + '/download'; } }
                 ]
@@ -73,19 +125,34 @@
     applyEvidenceFilter();
 
     $('#btnVerify').dxButton({
-        text: 'Verify Selected (Re-Hash)', icon: 'check', type: 'success',
+        text: 'Verify (Re-Hash)', icon: 'check', type: 'success',
         onClick: function () {
             var r = grid.getSelectedRowsData()[0];
             if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
-            window.epms.postJson('/api/v1/evidence/' + r.evidenceId + '/verify', {}).done(function (res) {
-                window.epms.toast('Verification result: ' + res.tamperStatus, res.tamperStatus === 'VERIFIED' ? 'success' : 'error');
-                grid.refresh();
-            }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            runEvidenceAction(r.evidenceId, 'VERIFY');
+        }
+    });
+
+    $('#btnReject').dxButton({
+        text: 'Reject', icon: 'close', type: 'danger',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
+            promptEvidenceReason(r.evidenceId, 'REJECT', 'Reject Evidence Document', r.originalFileName);
+        }
+    });
+
+    $('#btnFlagTamper').dxButton({
+        text: 'Flag Tamper', icon: 'warning',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
+            promptEvidenceReason(r.evidenceId, 'FLAG_TAMPER', 'Flag Potential Tampering', r.originalFileName);
         }
     });
 
     $('#btnDownload').dxButton({
-        text: 'Download File', icon: 'download', type: 'normal',
+        text: 'Download', icon: 'download', type: 'normal',
         onClick: function () {
             var r = grid.getSelectedRowsData()[0];
             if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
@@ -94,7 +161,7 @@
     });
 
     $('#btnCustody').dxButton({
-        text: 'View Custody Log', icon: 'info', type: 'normal',
+        text: 'Custody Log', icon: 'info', type: 'normal',
         onClick: function () {
             var r = grid.getSelectedRowsData()[0];
             if (!r) { window.epms.toast('Select an evidence row first.', 'warning'); return; }
@@ -103,6 +170,8 @@
                     { label: 'File Name', value: r.originalFileName },
                     { label: 'SHA-256 Digest', value: r.sha256Hash },
                     { label: 'Tamper Status', html: window.epms.statusBadge(r.tamperStatus) },
+                    { label: 'Reviewed By', value: r.reviewedBy || '—' },
+                    { label: 'Rejection / Tamper Note', value: r.rejectionReason || '—' },
                     { label: 'Custody Events', value: (logs || []).map(function (l) { return l.eventType + ' by ' + l.actorUserId + ' at ' + new Date(l.createdAtUtc).toLocaleString(); }).join(' | ') || 'No custody events' }
                 ]);
             }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });

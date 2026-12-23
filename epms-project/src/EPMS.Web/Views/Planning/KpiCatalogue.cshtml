@@ -18,6 +18,25 @@
 <script>
     var selectedKpi = null, gridInst = null, currentPerspective = null;
     var perspMap = {}, perspList = [];
+    var kpiTypesList = [
+        { id: 'HIGHER_IS_BETTER', text: 'Higher Is Better (HIGHER_IS_BETTER)' },
+        { id: 'LOWER_IS_BETTER', text: 'Lower Is Better (LOWER_IS_BETTER)' },
+        { id: 'EXACT_TARGET', text: 'Exact Target / Band (EXACT_TARGET)' },
+        { id: 'MILESTONE_BASED', text: 'Milestone Based (MILESTONE_BASED)' },
+        { id: 'BINARY_COMPLETION', text: 'Binary Completion (BINARY_COMPLETION)' },
+        { id: 'QUALITATIVE_RUBRIC', text: 'Qualitative Rubric 1–5 (QUALITATIVE_RUBRIC)' }
+    ];
+    var accumList = [
+        { id: 'CUMULATIVE_SUM', text: 'Cumulative Sum (CUMULATIVE_SUM)' },
+        { id: 'PERIOD_RATE', text: 'Period Rate (PERIOD_RATE)' },
+        { id: 'POINT_IN_TIME', text: 'Point In Time (POINT_IN_TIME)' },
+        { id: 'WEIGHTED_AVERAGE', text: 'Weighted Average (WEIGHTED_AVERAGE)' }
+    ];
+
+    $.getJSON('/api/v1/planning-governance/kpis/types').done(function (meta) {
+        if (meta && Array.isArray(meta.kpiTypes) && meta.kpiTypes.length) kpiTypesList = meta.kpiTypes;
+        if (meta && Array.isArray(meta.accumulationMethods) && meta.accumulationMethods.length) accumList = meta.accumulationMethods;
+    });
 
     function canonCat(code) {
         var c = String(code || '').toUpperCase();
@@ -161,8 +180,8 @@
                 { name: 'kpiCode', label: 'KPI Code', required: true, maxLength: 32 },
                 { name: 'category', label: 'Category (Auto-Synced)', type: 'select', readOnly: true, items: ['FINANCIAL', 'CUSTOMER', 'PROCESS', 'LEARNING'].map(function (c) { return { id: c, text: c }; }) },
                 { name: 'nameEn', label: 'KPI Name (EN)', required: true, maxLength: 250, colSpan: 2 },
-                { name: 'kpiType', label: 'Direction', type: 'select', required: true, items: ['HIGHER_IS_BETTER', 'LOWER_IS_BETTER', 'BAND_TOLERANCE', 'BINARY', 'MILESTONE'].map(function (t) { return { id: t, text: t }; }) },
-                { name: 'accumulationMethod', label: 'Accumulation', type: 'select', required: true, items: ['CUMULATIVE_SUM', 'PERIOD_RATE', 'POINT_IN_TIME', 'LATEST_VALUE', 'WEIGHTED_AVERAGE'].map(function (a) { return { id: a, text: a }; }) },
+                { name: 'kpiType', label: 'Direction / Scoring Type', type: 'select', required: true, items: kpiTypesList },
+                { name: 'accumulationMethod', label: 'Accumulation', type: 'select', required: true, items: accumList },
                 { name: 'unitOfMeasure', label: 'Unit', required: true, maxLength: 24 },
                 { name: 'annualTargetValue', label: 'Annual Target', type: 'number' },
                 { name: 'weightPct', label: 'Weight %', type: 'number', required: true, min: 0, max: 100 },
@@ -170,15 +189,16 @@
                 { name: 'evidenceRequired', label: 'Evidence Policy', type: 'select', items: ['OPTIONAL', 'MANDATORY'].map(function (e) { return { id: e, text: e }; }) },
                 { name: 'ownerUnitId', label: 'Owner Unit', type: 'select', items: (uRes[0] || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
                 { name: 'ownerEmployeeId', label: 'Owner Employee', type: 'select', items: (eRes[0] || []).map(function (e) { return { id: e.id, text: e.label }; }) },
-                { name: 'isLeadingIndicator', label: 'Leading Indicator', type: 'checkbox' }
+                { name: 'isLeadingIndicator', label: 'Leading Indicator', type: 'checkbox' },
+                { name: 'saveAsDraft', label: 'Save as Draft (skip submission validation)', type: 'checkbox' }
             ];
             var pSel = allPersps.find(function (x) { return x.id === initPersp; });
             window.epms.openCrud({
                 title: existing ? 'Edit KPI — ' + existing.kpiCode : 'New KPI',
-                intro: 'Select a Balanced Scorecard Perspective first. Only Strategic Objectives belonging to that perspective are listed, and duplicate KPI codes or names within the same perspective are blocked.',
+                intro: 'Select a Balanced Scorecard Perspective first. Only Strategic Objectives belonging to that perspective are listed. Save as Draft lets you persist incomplete KPIs until you are ready to submit.',
                 url: existing ? '/api/v1/kpis/' + existing.kpiId : '/api/v1/kpis',
                 method: existing ? 'PUT' : 'POST',
-                data: existing ? Object.assign({}, existing, { perspectiveId: initPersp }) : { perspectiveId: initPersp, category: canonCat(pSel && pSel.code), kpiType: 'HIGHER_IS_BETTER', accumulationMethod: 'PERIOD_RATE', unitOfMeasure: '%', weightPct: 25, floorPct: 0, capPct: 120, evidenceRequired: 'OPTIONAL' },
+                data: existing ? Object.assign({}, existing, { perspectiveId: initPersp, saveAsDraft: existing.status === 'DRAFT' }) : { perspectiveId: initPersp, category: canonCat(pSel && pSel.code), kpiType: 'HIGHER_IS_BETTER', accumulationMethod: 'PERIOD_RATE', unitOfMeasure: '%', weightPct: 25, floorPct: 0, capPct: 120, evidenceRequired: 'OPTIONAL', saveAsDraft: true },
                 fields: fields,
                 onFieldChanged: function (ev, form, fd, setWarning) {
                     if (ev.dataField === 'perspectiveId') {
@@ -210,6 +230,38 @@
         { text: 'Edit Selected', icon: 'edit', onClick: function () {
             if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }
             openModal(selectedKpi);
+        } },
+        { text: 'Submit', icon: 'arrowright', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a draft KPI first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/kpis/' + encodeURIComponent(selectedKpi.kpiId) + '/transition', { action: 'SUBMIT' })
+                .done(function () { window.epms.toast('KPI submitted for review.'); gridInst.refresh(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Approve', icon: 'check', type: 'success', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a submitted KPI first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/kpis/' + encodeURIComponent(selectedKpi.kpiId) + '/transition', { action: 'APPROVE' })
+                .done(function () { window.epms.toast('KPI approved.'); gridInst.refresh(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Return', icon: 'undo', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a submitted KPI first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Return KPI — ' + selectedKpi.kpiCode,
+                url: '/api/v1/kpis/' + encodeURIComponent(selectedKpi.kpiId) + '/transition',
+                data: { action: 'RETURN', comment: '' },
+                fields: [{ name: 'comment', label: 'Reason for Returning', type: 'textarea', required: true, colSpan: 2, maxLength: 500 }],
+                onSaved: function () { window.epms.toast('KPI returned for revision.'); gridInst.refresh(); }
+            });
+        } },
+        { text: 'Reject', icon: 'close', type: 'danger', onClick: function () {
+            if (!selectedKpi) { window.epms.toast('Select a submitted KPI first.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Reject KPI — ' + selectedKpi.kpiCode,
+                url: '/api/v1/kpis/' + encodeURIComponent(selectedKpi.kpiId) + '/transition',
+                data: { action: 'REJECT', comment: '' },
+                fields: [{ name: 'comment', label: 'Reason for Rejecting', type: 'textarea', required: true, colSpan: 2, maxLength: 500 }],
+                onSaved: function () { window.epms.toast('KPI rejected.'); gridInst.refresh(); }
+            });
         } },
         { text: 'Formula & Measurement Config', icon: 'preferences', onClick: function () {
             if (!selectedKpi) { window.epms.toast('Select a KPI row first.', 'warning'); return; }

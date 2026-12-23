@@ -376,12 +376,24 @@
             if (!selectedRow) { window.epms.toast('Select a perspective row first.', 'warning'); return; }
             openEdit(selectedRow);
         } },
+        { text: 'Seed 4 BSC Perspectives', icon: 'hierarchy', onClick: function () {
+            if (!currentCycle) { window.epms.toast('Select a cycle first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/planning-governance/cycles/' + encodeURIComponent(currentCycle) + '/seed-perspectives', {})
+                .done(function (res) { window.epms.toast('Default BSC perspectives ready (' + (res.count || 0) + ' total).'); loadPerspectives(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
         { text: 'Reconcile & Save Weights (100%)', icon: 'save', onClick: function () {
-            if (!gridInst) return;
+            if (!gridInst || !currentCycle) return;
             var rows = gridInst.getVisibleRows().map(function (r) { return r.data; });
             var items = rows.map(function (r) { return { perspectiveId: r.perspectiveId, weightPct: Number(r.weightPct || 0) }; });
-            window.epms.putJson('/api/v1/perspectives/weights', { items: items })
-                .done(function () { window.epms.toast('Perspective weights verified and saved.'); loadPerspectives(); })
+            window.epms.putJson('/api/v1/perspectives/weights', { cycleId: currentCycle, items: items })
+                .done(function () { window.epms.toast('Perspective weights verified, saved, and audited.'); loadPerspectives(); })
+                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        } },
+        { text: 'Auto-Balance Equally', icon: 'refresh', onClick: function () {
+            if (!currentCycle) { window.epms.toast('Select a cycle first.', 'warning'); return; }
+            window.epms.postJson('/api/v1/planning-governance/cycles/' + encodeURIComponent(currentCycle) + '/rebalance-all', { level: 'PERSPECTIVE' })
+                .done(function () { window.epms.toast('Active perspective weights rebalanced equally to 100%.'); loadPerspectives(); })
                 .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
         } },
         { text: 'Delete Selected', icon: 'trash', type: 'danger', onClick: function () {

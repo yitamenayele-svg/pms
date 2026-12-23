@@ -18,14 +18,15 @@
     var tree = window.epms.tree('#tree', {
         url: '/api/v1/org/units/tree',
         columns: [
-            { dataField: 'unitCode', caption: 'Code', width: 130 },
-            { dataField: 'nameEn', caption: 'Unit Name (EN)' },
-            { dataField: 'nameAm', caption: 'Amharic Name', width: 210 },
-            { dataField: 'levelStage', caption: 'Level', width: 80 },
-            { dataField: 'unitType', caption: 'Type', width: 140 },
-            { dataField: 'regionCode', caption: 'Region', width: 110 },
-            { dataField: 'employeeCount', caption: 'Employees', width: 105, alignment: 'right' },
-            { dataField: 'isActive', caption: 'Active', width: 85, dataType: 'boolean' }
+            { dataField: 'unitCode', caption: 'Code', width: 120 },
+            { dataField: 'nameEn', caption: 'Unit Name (EN)', minWidth: 180 },
+            { dataField: 'unitTier', caption: 'Tier', width: 125, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value || i.data.unitType)); } },
+            { dataField: 'managerName', caption: 'Manager', width: 165 },
+            { dataField: 'levelStage', caption: 'Level', width: 70 },
+            { dataField: 'unitType', caption: 'Type', width: 125 },
+            { dataField: 'regionCode', caption: 'Region', width: 100 },
+            { dataField: 'employeeCount', caption: 'Employees', width: 95, alignment: 'right' },
+            { dataField: 'isActive', caption: 'Active', width: 75, dataType: 'boolean' }
         ],
         onRowDblClick: function (e) { if (e.data) location.href = '/Org/UnitDetail?id=' + e.data.id; }
     });
@@ -38,40 +39,42 @@
         return null;
     }
 
-    function unitFields(units) {
-        return [
-            { name: 'parentUnitId', label: 'Parent Unit', type: 'select', items: (units || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) },
+    function unitFields(units, includeParent) {
+        var list = [];
+        if (includeParent) list.push({ name: 'parentUnitId', label: 'Parent Unit', type: 'select', items: (units || []).map(function (u) { return { id: u.id, text: u.code + ' — ' + u.label }; }) });
+        list.push(
             { name: 'unitCode', label: 'Unit Code', required: true, maxLength: 30 },
             { name: 'nameEn', label: 'Name (EN)', required: true, maxLength: 200 },
             { name: 'nameAm', label: 'Name (AM)', maxLength: 200 },
+            { name: 'unitTier', label: 'Organizational Tier', type: 'select', required: true, items: ['COMPANY', 'DG_OFFICE', 'DDG_SECTOR', 'BRANCH', 'DIRECTORATE', 'DEPARTMENT', 'TEAM'].map(function (t) { return { id: t, text: t }; }) },
             { name: 'levelStage', label: 'Level Stage (1-7)', type: 'number', min: 1, max: 7 },
-            { name: 'unitType', label: 'Unit Type', type: 'select', items: ['ENTERPRISE', 'BRANCH', 'DIRECTORATE', 'DIVISION', 'TEAM', 'SECTION'].map(function (t) { return { id: t, text: t }; }) },
-            { name: 'regionCode', label: 'Region Code', maxLength: 20 }
-        ];
+            { name: 'unitType', label: 'Unit Type', type: 'select', items: ['ENTERPRISE', 'BRANCH', 'DIRECTORATE', 'DIVISION', 'DEPARTMENT', 'TEAM', 'SECTION'].map(function (t) { return { id: t, text: t }; }) },
+            { name: 'regionCode', label: 'Region Code', maxLength: 20 },
+            { name: 'reason', label: 'Change Note', maxLength: 200 }
+        );
+        return list;
     }
 
     function editUnit(unit) {
-        window.epms.lookupItems('units').done(function (units) {
-            var parents = (units || []).filter(function (u) { return u.id !== unit.id; });
-            window.epms.openCrud({
-                title: 'Edit Unit — ' + unit.unitCode,
-                url: '/api/v1/org/units/' + unit.id, method: 'PUT',
-                data: { unitCode: unit.unitCode, nameEn: unit.nameEn, nameAm: unit.nameAm || '', levelStage: unit.levelStage, unitType: unit.unitType || 'SECTION', regionCode: unit.regionCode || '', parentUnitId: unit.parentId || null },
-                fields: unitFields(parents),
-                onSaved: function () { tree.refresh(); }
-            });
+        window.epms.openCrud({
+            title: 'Edit Unit — ' + unit.unitCode,
+            url: '/api/v1/org-setup/units/' + unit.id, method: 'PUT',
+            data: { unitCode: unit.unitCode, nameEn: unit.nameEn, nameAm: unit.nameAm || '', unitTier: unit.unitTier || 'DEPARTMENT', levelStage: unit.levelStage, unitType: unit.unitType || 'DEPARTMENT', regionCode: unit.regionCode || '' },
+            fields: unitFields([], false),
+            onSaved: function () { tree.refresh(); }
         });
     }
 
     window.epms.toolbar('#tbUnits', [
+        { text: 'Setup Wizard', icon: 'preferences', type: 'default', onClick: function () { location.href = '/Org/Setup'; } },
         { text: 'New Unit', icon: 'add', type: 'success', onClick: function () {
             window.epms.lookupItems('units').done(function (units) {
                 var sel = selectedUnit();
                 window.epms.openCrud({
                     title: sel ? 'New Sub-Unit under ' + sel.unitCode : 'New Root Unit',
-                    url: '/api/v1/org/units',
-                    data: sel ? { parentUnitId: sel.id, unitType: 'DIRECTORATE' } : { unitType: 'BRANCH' },
-                    fields: unitFields(units),
+                    url: '/api/v1/org-setup/units',
+                    data: sel ? { parentUnitId: sel.id, unitTier: 'DEPARTMENT', unitType: 'DEPARTMENT' } : { unitTier: 'BRANCH', unitType: 'BRANCH' },
+                    fields: unitFields(units, true),
                     onSaved: function () { tree.refresh(); }
                 });
             });
@@ -81,7 +84,33 @@
             if (!u) { window.epms.toast('Select a unit row first.', 'warning'); return; }
             editUnit(u);
         } },
-        { text: 'Unit Detail & Composition', icon: 'preferences', onClick: function () {
+        { text: 'Reparent (Cycle-Safe)', icon: 'refresh', onClick: function () {
+            var u = selectedUnit();
+            if (!u) { window.epms.toast('Select a unit row first.', 'warning'); return; }
+            window.epms.lookupItems('units').done(function (units) {
+                var parents = (units || []).filter(function (x) { return x.id !== u.id; }).map(function (x) { return { id: x.id, text: x.code + ' — ' + x.label }; });
+                window.epms.openCrud({
+                    title: 'Reparent Unit — ' + u.unitCode,
+                    url: '/api/v1/org-setup/units/' + u.id + '/reparent',
+                    data: { newParentUnitId: u.parentId || null, reason: '' },
+                    fields: [
+                        { name: 'newParentUnitId', label: 'New Parent Unit', type: 'select', items: parents },
+                        { name: 'reason', label: 'Restructuring Reason', required: true, maxLength: 250 }
+                    ],
+                    onSaved: function () { tree.refresh(); }
+                });
+            });
+        } },
+        { text: 'Archive', icon: 'trash', type: 'danger', onClick: function () {
+            var u = selectedUnit();
+            if (!u) { window.epms.toast('Select a unit row first.', 'warning'); return; }
+            window.epms.confirmAction('Archive Unit', 'Archive "' + u.unitCode + ' — ' + u.nameEn + '"? Only units with no active children or employees can be archived.', function () {
+                window.epms.postJson('/api/v1/org-setup/units/' + u.id + '/archive', { reason: 'Archived via UI' })
+                    .done(function () { window.epms.toast('Unit archived.'); tree.refresh(); })
+                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        } },
+        { text: 'Unit Detail', icon: 'info', onClick: function () {
             var u = selectedUnit();
             if (!u) { window.epms.toast('Select a unit row first.', 'warning'); return; }
             location.href = '/Org/UnitDetail?id=' + u.id;

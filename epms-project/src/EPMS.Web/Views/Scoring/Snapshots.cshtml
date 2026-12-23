@@ -19,6 +19,7 @@
         <h3>Scorecard Snapshots</h3>
         <div class="epms-toolbar" style="margin:0">
             <div id="btnChain"></div>
+            <div id="btnRestate"></div>
             <div id="btnCert"></div>
         </div>
     </div>
@@ -59,6 +60,7 @@
             { dataField: 'finalRating', caption: 'Rating', width: 80, alignment: 'right' },
             { dataField: 'completenessPct', caption: 'Completeness %', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.0' },
             { dataField: 'isWaivedCompleteness', caption: 'Waived', dataType: 'boolean', width: 90 },
+            { dataField: 'parentSnapshotId', caption: 'Parent Snapshot', width: 150 },
             { dataField: 'payloadSha256', caption: 'Payload SHA-256', width: 190 },
             { dataField: 'finalizedBy', caption: 'Finalized By', width: 145 },
             { dataField: 'finalizedAtUtc', caption: 'Finalized At', dataType: 'datetime', width: 165, sortOrder: 'desc' }
@@ -72,6 +74,7 @@
             var r = e.data;
             window.epms.openDetail('Snapshot Cryptographic Detail', [
                 { label: 'Snapshot ID', value: r.snapshotId },
+                { label: 'Parent Snapshot', value: r.parentSnapshotId || 'Root v1' },
                 { label: 'Version', value: 'v' + (r.snapshotVersion || 1) },
                 { label: 'Final Score', html: window.epms.ragBadge(r.finalScore) },
                 { label: 'Provisional / Floor', value: (r.provisionalScore != null ? r.provisionalScore.toFixed(2) + '%' : '—') + ' / ' + (r.conservativeFloorScore != null ? r.conservativeFloorScore.toFixed(2) + '%' : '—') },
@@ -101,13 +104,47 @@
     });
 
     $('#btnChain').dxButton({
-        text: 'Verify Audit Chain', icon: 'shield', type: 'success',
+        text: 'Verify Integrity & Chain', icon: 'shield', type: 'success',
         onClick: function () {
             var r = grid.getSelectedRowsData()[0];
-            var sid = r ? r.snapshotId : '00000000-0000-0000-0000-000000000000';
-            window.epms.postJson('/api/v1/snapshots/' + sid + '/verify-chain', {}).done(function (d) {
-                window.epms.toast(d.chainValid ? 'Audit chain integrity VALID.' : 'Audit chain integrity BROKEN.', d.chainValid ? 'success' : 'error');
+            if (!r) { window.epms.toast('Select a scorecard snapshot to verify payload SHA-256 and audit chain.', 'warning'); return; }
+            window.epms.postJson('/api/v1/scoring-governance/snapshots/' + r.snapshotId + '/verify-integrity', {}).done(function (d) {
+                var ok = d.payloadHashValid && d.auditChainValid;
+                window.epms.toast(ok ? 'Snapshot integrity VERIFIED (SHA-256 + audit chain valid).' : ('Integrity check failed: ' + (d.status || 'MISMATCH')), ok ? 'success' : 'error');
+                window.epms.openDetail('Snapshot Integrity Verification', [
+                    { label: 'Snapshot ID', value: d.snapshotId },
+                    { label: 'Version', value: 'v' + (d.snapshotVersion || 1) },
+                    { label: 'Parent Snapshot', value: d.parentSnapshotId || 'Root v1' },
+                    { label: 'Overall Status', html: window.epms.statusBadge(d.status) },
+                    { label: 'Payload Hash Valid', value: d.payloadHashValid ? 'YES (exact SHA-256 match)' : 'NO (mismatch detected)' },
+                    { label: 'Audit Chain Valid', value: d.auditChainValid ? 'YES' : 'NO' },
+                    { label: 'Stored SHA-256', value: d.storedSha256 || '—' },
+                    { label: 'Recomputed SHA-256', value: d.recomputedSha256 || '—' }
+                ]);
             }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    $('#btnRestate').dxButton({
+        text: 'Restate Selected', icon: 'refresh', type: 'default',
+        onClick: function () {
+            var r = grid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a finalized snapshot to restate.', 'warning'); return; }
+            window.epms.openCrud({
+                title: 'Governed Restatement (v' + ((r.snapshotVersion || 1) + 1) + ')',
+                intro: 'Creates a new immutable v' + ((r.snapshotVersion || 1) + 1) + ' snapshot linked to ' + r.snapshotId + '. Original history is never overwritten.',
+                url: '/api/v1/scorecards/' + r.snapshotId + '/restate',
+                data: { reason: '', allowLockedOverride: false },
+                fields: [
+                    { name: 'allowLockedOverride', label: 'Override Locked Period / Closed Cycle (Exception)', type: 'boolean' },
+                    { name: 'reason', label: 'Mandatory Restatement Justification', type: 'textarea', required: true, maxLength: 500, colSpan: 2 }
+                ],
+                validate: function (d) {
+                    if (String(d.reason || '').trim().length < 5) return 'Restatement justification must be at least 5 characters.';
+                    return null;
+                },
+                onSaved: function () { window.epms.toast('Restatement snapshot issued.'); grid.refresh(); }
+            });
         }
     });
 

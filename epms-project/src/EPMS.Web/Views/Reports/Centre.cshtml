@@ -125,17 +125,61 @@
             title: 'Governed Exports (RPT-01..12)',
             icon: 'download',
             render: function (el) {
-                var reportCodes = ['RPT-01','RPT-02','RPT-03','RPT-04','RPT-05','RPT-06','RPT-07','RPT-08','RPT-09','RPT-10','RPT-11','RPT-12'];
                 var tb = $('<div class="epms-toolbar">').appendTo(el);
-                var rptBox = $('<div>').appendTo(tb).dxSelectBox({ items: reportCodes.map(function (c) { return { id: c, text: c }; }), displayExpr: 'text', valueExpr: 'id', value: 'RPT-04', width: 140 }).dxSelectBox('instance');
-                var fmtBox = $('<div>').appendTo(tb).dxSelectBox({ items: ['CSV', 'XLSX', 'HTML'].map(function (c) { return { id: c, text: c }; }), displayExpr: 'text', valueExpr: 'id', value: 'CSV', width: 105 }).dxSelectBox('instance');
-                var paramBox = $('<div style="flex:1;min-width:220px">').appendTo(tb).dxTextBox({ placeholder: 'Parameters JSON (optional), e.g. {"cycleId":"..."}' }).dxTextBox('instance');
+                var rptBox = $('<div>').appendTo(tb).dxSelectBox({ items: [], displayExpr: 'label', valueExpr: 'code', value: 'RPT-04', width: 280, searchEnabled: true, placeholder: 'Select Report' }).dxSelectBox('instance');
+                var cycleSel = $('<div>').appendTo(tb).dxSelectBox({ items: [], displayExpr: 'label', valueExpr: 'id', width: 175, placeholder: 'All Cycles', showClearButton: true }).dxSelectBox('instance');
+                var periodSel = $('<div>').appendTo(tb).dxSelectBox({ items: [], displayExpr: 'label', valueExpr: 'id', width: 175, placeholder: 'All Periods', showClearButton: true }).dxSelectBox('instance');
+                var unitSel = $('<div>').appendTo(tb).dxSelectBox({ items: [], displayExpr: 'label', valueExpr: 'id', width: 185, placeholder: 'All Units', showClearButton: true, searchEnabled: true }).dxSelectBox('instance');
+                var fmtBox = $('<div>').appendTo(tb).dxSelectBox({ items: ['CSV', 'XLSX', 'HTML'].map(function (c) { return { id: c, text: c }; }), displayExpr: 'text', valueExpr: 'id', value: 'CSV', width: 95 }).dxSelectBox('instance');
+
+                var tb2 = $('<div class="epms-toolbar" style="margin-top:6px">').appendTo(el);
+                var paramBox = $('<div style="flex:1;min-width:220px">').appendTo(tb2).dxTextBox({ placeholder: 'Optional JSON override, e.g. {"employeeId":"...","take":500}' }).dxTextBox('instance');
+                var previewWrap = $('<div style="margin:12px 0">').appendTo(el);
                 var expHost = $('<div>').appendTo(el);
+
+                $.getJSON('/api/v1/executive-analytics/reports/catalogue').done(function (rows) {
+                    var items = (rows || []).map(function (r) { return { code: r.code, label: r.code + ' — ' + r.name }; });
+                    rptBox.option({ items: items, value: items.length ? 'RPT-01' : null });
+                });
+                $.when(window.epms.lookupItems('cycles'), window.epms.lookupItems('units')).done(function (cRes, uRes) {
+                    cycleSel.option('items', cRes[0] || []);
+                    unitSel.option('items', uRes[0] || []);
+                });
+                cycleSel.option('onValueChanged', function (e) {
+                    var cid = e.value;
+                    $.getJSON('/api/v1/executive-analytics/periods-by-cycle' + (cid ? '?cycleId=' + encodeURIComponent(cid) : '')).done(function (ps) {
+                        periodSel.option({ items: ps || [], value: null });
+                    });
+                });
+                $.getJSON('/api/v1/executive-analytics/periods-by-cycle').done(function (ps) {
+                    periodSel.option('items', ps || []);
+                });
+
+                function buildParamsObj() {
+                    var obj = {};
+                    if (cycleSel.option('value')) obj.cycleId = cycleSel.option('value');
+                    if (periodSel.option('value')) obj.periodId = periodSel.option('value');
+                    if (unitSel.option('value')) obj.unitId = unitSel.option('value');
+                    var raw = paramBox.option('value');
+                    if (raw) {
+                        var parsed = JSON.parse(raw);
+                        Object.assign(obj, parsed);
+                    }
+                    return obj;
+                }
+
+                function buildQueryString() {
+                    var qs = ['code=' + encodeURIComponent(rptBox.option('value') || 'RPT-01')];
+                    if (cycleSel.option('value')) qs.push('cycleId=' + encodeURIComponent(cycleSel.option('value')));
+                    if (periodSel.option('value')) qs.push('periodId=' + encodeURIComponent(periodSel.option('value')));
+                    if (unitSel.option('value')) qs.push('unitId=' + encodeURIComponent(unitSel.option('value')));
+                    return qs.join('&');
+                }
 
                 function loadExports() {
                     $.getJSON('/api/v1/enterprise/reports/exports?take=100').done(function (rows) {
                         expHost.dxDataGrid({
-                            dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 12 }, keyExpr: 'exportId',
+                            dataSource: rows || [], showBorders: true, rowAlternationEnabled: true, paging: { pageSize: 10 }, keyExpr: 'exportId',
                             columns: [
                                 { dataField: 'reportCode', caption: 'Report', width: 110 },
                                 { dataField: 'format', caption: 'Format', width: 90 },
@@ -151,13 +195,41 @@
                     });
                 }
 
-                $('<div>').appendTo(tb).dxButton({
-                    text: 'Generate Export', icon: 'download', type: 'success',
+                $('<div>').appendTo(tb2).dxButton({
+                    text: 'Preview Report Data', icon: 'search', type: 'default',
                     onClick: function () {
-                        var p = paramBox.option('value');
-                        if (p) { try { JSON.parse(p); } catch (e) { window.epms.toast('Parameters must be valid JSON.', 'warning'); return; } }
+                        $.getJSON('/api/v1/executive-analytics/reports/preview?' + buildQueryString() + '&take=250').done(function (res) {
+                            previewWrap.empty();
+                            previewWrap.append($('<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">')
+                                .append($('<strong>').text(res.code + ' — ' + res.title))
+                                .append($('<span class="badge blue">').text((res.rowCount || 0) + ' row(s) previewed')));
+                            var gridHost = $('<div>').appendTo(previewWrap);
+                            gridHost.dxDataGrid({
+                                dataSource: res.rows || [],
+                                columns: (res.columns || []).map(function (col) { return { dataField: col, caption: col }; }),
+                                showBorders: true, rowAlternationEnabled: true, allowColumnResizing: true,
+                                searchPanel: { visible: true, width: 200 },
+                                paging: { pageSize: 8 }
+                            });
+                        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+                    }
+                });
+                $('<div>').appendTo(tb2).dxButton({
+                    text: 'Quick Download', icon: 'exportselected', stylingMode: 'outlined',
+                    onClick: function () {
+                        location.href = '/api/v1/executive-analytics/reports/download?' + buildQueryString() + '&format=' + encodeURIComponent(fmtBox.option('value') || 'CSV');
+                    }
+                });
+                $('<div>').appendTo(tb2).dxButton({
+                    text: 'Generate Export Job', icon: 'download', type: 'success',
+                    onClick: function () {
+                        var paramsJson = null;
+                        try {
+                            var obj = buildParamsObj();
+                            paramsJson = Object.keys(obj).length ? JSON.stringify(obj) : null;
+                        } catch (e) { window.epms.toast('Parameters override must be valid JSON.', 'warning'); return; }
                         window.epms.postJson('/api/v1/enterprise/reports/exports', {
-                            reportCode: rptBox.option('value'), format: fmtBox.option('value'), parametersJson: p || null
+                            reportCode: rptBox.option('value'), format: fmtBox.option('value'), parametersJson: paramsJson
                         }).done(function (d) {
                             window.epms.toast('Export ' + (d.status || '') + ' — ' + d.reportCode, d.status === 'FAILED' ? 'error' : 'success');
                             loadExports(); refreshExportStats();

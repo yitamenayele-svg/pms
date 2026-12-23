@@ -1,0 +1,128 @@
+@{
+    ViewData["Title"] = "Production Readiness";
+    ViewData["PageTitle"] = "Production Readiness & System Health";
+    ViewData["PageSub"] = "Live operational diagnostics covering SQL connectivity, organizational integrity, evidence custody, messaging outbox, background jobs, and alert governance.";
+}
+
+<partial name="_PageHeader" />
+
+<div style="display:grid;grid-template-columns:280px 1fr;gap:16px;margin-bottom:16px;align-items:stretch">
+    <div class="epms-card" style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px">
+        <div id="gaugeReadiness" style="width:220px;height:180px"></div>
+        <div id="lblOverallStatus" style="margin-top:4px;font-weight:700">—</div>
+        <div id="lblEvaluatedAt" style="font-size:11px;color:var(--epms-muted);margin-top:4px">—</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="kpi-row" style="margin:0">
+            <div class="kpi-card green"><div class="label">Passed Checks</div><div class="value epms-tabular" id="kPass">—</div></div>
+            <div class="kpi-card amber"><div class="label">Warnings</div><div class="value epms-tabular" id="kWarn">—</div></div>
+            <div class="kpi-card red"><div class="label">Failures / Blockers</div><div class="value epms-tabular" id="kFail">—</div></div>
+            <div class="kpi-card"><div class="label">Outbox Dead-Letter</div><div class="value epms-tabular" id="kDead">—</div></div>
+        </div>
+        <div class="epms-card" style="padding:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+            <div id="systemTotals" style="font-size:13px;color:var(--epms-muted)">Loading system snapshot…</div>
+            <div class="epms-toolbar" style="margin:0">
+                <div id="btnRefresh"></div>
+                <div id="btnRetryOutbox"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="epms-card" style="margin-bottom:16px">
+    <div class="epms-card-header">
+        <h3>Readiness Diagnostics Checklist</h3>
+    </div>
+    <div id="checksGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Background Jobs Status (JOB-01..09)</h3>
+    </div>
+    <div id="jobsGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var gauge = $('#gaugeReadiness').dxCircularGauge({
+        scale: { startValue: 0, endValue: 100, tickInterval: 20, label: { customizeText: function (i) { return i.valueText + '%'; } } },
+        rangeContainer: {
+            ranges: [
+                { startValue: 0, endValue: 60, color: '#d9534f' },
+                { startValue: 60, endValue: 85, color: '#f0ad4e' },
+                { startValue: 85, endValue: 100, color: '#2e8540' }
+            ]
+        },
+        value: 0,
+        title: { text: 'Readiness Score', font: { size: 13 } }
+    }).dxCircularGauge('instance');
+
+    var checksGrid = $('#checksGrid').dxDataGrid({
+        dataSource: [],
+        keyExpr: 'checkCode',
+        columnAutoWidth: true,
+        rowAlternationEnabled: true,
+        columns: [
+            { dataField: 'status', caption: 'Status', width: 100, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'category', caption: 'Domain', width: 130 },
+            { dataField: 'title', caption: 'Check', minWidth: 220 },
+            { dataField: 'detail', caption: 'Observed State', minWidth: 260 },
+            { dataField: 'remediation', caption: 'Recommended Action', minWidth: 220, customizeText: function (i) { return i.value || '—'; } }
+        ]
+    }).dxDataGrid('instance');
+
+    var jobsGrid = $('#jobsGrid').dxDataGrid({
+        dataSource: [],
+        keyExpr: 'jobCode',
+        columnAutoWidth: true,
+        rowAlternationEnabled: true,
+        columns: [
+            { dataField: 'jobCode', caption: 'Job', width: 110 },
+            { dataField: 'status', caption: 'Last Status', width: 165, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'lastRunUtc', caption: 'Started', dataType: 'datetime', width: 170 },
+            { dataField: 'completedAtUtc', caption: 'Completed', dataType: 'datetime', width: 170 },
+            { dataField: 'detail', caption: 'Run Summary', minWidth: 240, customizeText: function (i) { return i.value || 'No execution logged yet'; } }
+        ]
+    }).dxDataGrid('instance');
+
+    function loadReadiness() {
+        $.getJSON('/api/v1/operations/readiness').done(function (res) {
+            var s = res.summary || {};
+            var t = res.totals || {};
+            var o = res.outbox || {};
+            gauge.value(s.readinessScorePct || 0);
+            $('#lblOverallStatus').html(window.epms.statusBadge(s.overallStatus || 'UNKNOWN'));
+            $('#lblEvaluatedAt').text('Checked ' + (res.evaluatedAtUtc ? new Date(res.evaluatedAtUtc).toLocaleString() : '—'));
+            $('#kPass').text(s.passedCount != null ? s.passedCount : '—');
+            $('#kWarn').text(s.warningCount != null ? s.warningCount : '—');
+            $('#kFail').text(s.failedCount != null ? s.failedCount : '—');
+            $('#kDead').text(o.deadLetter != null ? o.deadLetter : '—');
+            $('#systemTotals').text(
+                (t.companies || 0) + ' company · ' + (t.branches || 0) + ' branches · ' +
+                (t.units || 0) + ' units · ' + (t.employees || 0) + ' employees · ' +
+                (t.activeKpis || 0) + ' active KPIs · ' + (o.pending || 0) + ' pending outbox'
+            );
+            checksGrid.option('dataSource', s.checks || []);
+            jobsGrid.option('dataSource', res.jobStatuses || []);
+        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    $('#btnRefresh').dxButton({ text: 'Re-run Diagnostics', icon: 'refresh', type: 'default', onClick: loadReadiness });
+    $('#btnRetryOutbox').dxButton({
+        text: 'Retry Failed Outbox', icon: 'repeat',
+        onClick: function () {
+            window.epms.confirmAction('Retry Outbox Events', 'Reset FAILED and DEAD_LETTER outbox items to NEW for immediate JOB-07 redelivery?', function () {
+                window.epms.postJson('/api/v1/operations/outbox/retry-failed', {}).done(function (r) {
+                    window.epms.toast('Requeued ' + (r.requeued || 0) + ' outbox event(s).');
+                    loadReadiness();
+                }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            });
+        }
+    });
+
+    loadReadiness();
+})();
+</script>
+}

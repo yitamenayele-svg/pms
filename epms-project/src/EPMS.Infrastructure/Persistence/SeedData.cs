@@ -15,23 +15,55 @@ public static class SeedData
 {
     public static async Task SeedAsync(EpmsDbContext db, UserManager<IdentityUser> users, RoleManager<IdentityRole> roles, IConfiguration config, CancellationToken ct = default)
     {
-        foreach (var role in new[] { ScoringCodes.RoleSystemAdmin, ScoringCodes.RoleDirectorGeneral, ScoringCodes.RolePlanningDirector,
-                     ScoringCodes.RoleBranchManager, ScoringCodes.RoleManager, ScoringCodes.RoleEmployee, ScoringCodes.RoleAuditor, ScoringCodes.RoleHrOfficer })
+        foreach (var role in new[] {
+                     ScoringCodes.RoleSystemAdmin, ScoringCodes.RoleDirectorGeneral, ScoringCodes.RoleDeputyDirectorGeneral,
+                     ScoringCodes.RolePlanningDirector, ScoringCodes.RoleBranchManager, ScoringCodes.RoleDirector,
+                     ScoringCodes.RoleDepartmentHead, ScoringCodes.RoleTeamLeader, ScoringCodes.RoleManager,
+                     ScoringCodes.RoleEmployee, ScoringCodes.RoleAuditor, ScoringCodes.RoleHrOfficer })
             if (!await roles.RoleExistsAsync(role)) await roles.CreateAsync(new IdentityRole(role));
 
         var now = DateTimeOffset.UtcNow;
         // --- Org skeleton: ENT root + Hawassa & Addis Ababa branches (HR sync is authoritative in production, Spec §16.2) ---
         if (!await db.OrganizationalUnits.AnyAsync(ct))
         {
-            var ent = new OrganizationalUnit { UnitCode = "ENT", NameEn = "Ethiopian Pharmaceutical Supply Service", LevelStage = 1, UnitType = "ENTERPRISE", HierarchyPathText = "ENT/", EffectiveFrom = now.Date, CreatedAtUtc = now, CreatedBy = "seed" };
-            var haw = new OrganizationalUnit { UnitCode = "HAW", NameEn = "Hawassa Branch", LevelStage = 2, UnitType = "BRANCH", ParentUnitId = ent.UnitId, HierarchyPathText = "ENT.HAW/", RegionCode = "SIDAMA", EffectiveFrom = now.Date, CreatedAtUtc = now, CreatedBy = "seed" };
-            var add = new OrganizationalUnit { UnitCode = "ADD", NameEn = "Addis Ababa Central Hub", LevelStage = 2, UnitType = "BRANCH", ParentUnitId = ent.UnitId, HierarchyPathText = "ENT.ADD/", RegionCode = "ADDIS", EffectiveFrom = now.Date, CreatedAtUtc = now, CreatedBy = "seed" };
+            var ent = new OrganizationalUnit { UnitCode = "ENT", NameEn = "Ethiopian Pharmaceutical Supply Service", LevelStage = 1, UnitType = "ENTERPRISE", UnitTier = ScoringCodes.TierCompany, HierarchyPathText = "ENT/", EffectiveFrom = now.Date, CreatedAtUtc = now, CreatedBy = "seed" };
+            var haw = new OrganizationalUnit { UnitCode = "HAW", NameEn = "Hawassa Branch", LevelStage = 2, UnitType = "BRANCH", UnitTier = ScoringCodes.TierBranch, ParentUnitId = ent.UnitId, HierarchyPathText = "ENT.HAW/", RegionCode = "SIDAMA", EffectiveFrom = now.Date, CreatedAtUtc = now, CreatedBy = "seed" };
+            var add = new OrganizationalUnit { UnitCode = "ADD", NameEn = "Addis Ababa Central Hub", LevelStage = 2, UnitType = "BRANCH", UnitTier = ScoringCodes.TierBranch, ParentUnitId = ent.UnitId, HierarchyPathText = "ENT.ADD/", RegionCode = "ADDIS", EffectiveFrom = now.Date, CreatedAtUtc = now, CreatedBy = "seed" };
             db.OrganizationalUnits.AddRange(ent, haw, add);
             await db.SaveChangesAsync(ct);
         }
         var entUnit = await db.OrganizationalUnits.FirstAsync(u => u.UnitCode == "ENT", ct);
         var hawUnit = await db.OrganizationalUnits.FirstAsync(u => u.UnitCode == "HAW", ct);
         var addUnit = await db.OrganizationalUnits.FirstOrDefaultAsync(u => u.UnitCode == "ADD", ct) ?? hawUnit;
+        if (string.IsNullOrWhiteSpace(entUnit.UnitTier)) { entUnit.UnitTier = ScoringCodes.TierCompany; }
+        if (string.IsNullOrWhiteSpace(hawUnit.UnitTier)) { hawUnit.UnitTier = ScoringCodes.TierBranch; }
+        if (string.IsNullOrWhiteSpace(addUnit.UnitTier)) { addUnit.UnitTier = ScoringCodes.TierBranch; }
+
+        if (!await db.LegalEntitys.AnyAsync(ct))
+        {
+            var company = new LegalEntity
+            {
+                EntityCode = "EPSS", NameEn = entUnit.NameEn, CountryCode = "ET",
+                BaseCurrencyCode = "ETB", ReportingCurrencyCode = "ETB", EntityType = "Holding",
+                FiscalYearStartMonth = 1, CalendarType = "GC", DefaultTimeZoneId = "Africa/Addis_Ababa",
+                HeadquartersUnitId = entUnit.UnitId, ValidFrom = now.Date, IsActive = true
+            };
+            db.LegalEntitys.Add(company);
+            await db.SaveChangesAsync(ct);
+            entUnit.LegalEntityId ??= company.LegalEntityId;
+        }
+        var primaryCompany = await db.LegalEntitys.FirstAsync(ct);
+        if (!await db.Branchs.AnyAsync(ct))
+        {
+            var hqBranch = new Branch { BranchCode = "HQ", NameEn = "Headquarters", RegionCode = "ADDIS", LegalEntityId = primaryCompany.LegalEntityId, BranchType = "HQ", TimeZoneId = "Africa/Addis_Ababa", ValidFrom = now.Date, IsActive = true, CreatedAtUtc = now, CreatedBy = "seed" };
+            var hawBranch = new Branch { BranchCode = "HAW", NameEn = hawUnit.NameEn, RegionCode = "SIDAMA", LegalEntityId = primaryCompany.LegalEntityId, BranchType = "REGIONAL", TimeZoneId = "Africa/Addis_Ababa", ValidFrom = now.Date, IsActive = true, CreatedAtUtc = now, CreatedBy = "seed" };
+            var addBranch = new Branch { BranchCode = "ADD", NameEn = addUnit.NameEn, RegionCode = "ADDIS", LegalEntityId = primaryCompany.LegalEntityId, BranchType = "REGIONAL", TimeZoneId = "Africa/Addis_Ababa", ValidFrom = now.Date, IsActive = true, CreatedAtUtc = now, CreatedBy = "seed" };
+            db.Branchs.AddRange(hqBranch, hawBranch, addBranch);
+            await db.SaveChangesAsync(ct);
+            hawUnit.BranchId ??= hawBranch.BranchId;
+            addUnit.BranchId ??= addBranch.BranchId;
+        }
+        await db.SaveChangesAsync(ct);
 
         // --- Job catalog ---
         if (!await db.JobFamilies.AnyAsync(ct))

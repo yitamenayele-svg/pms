@@ -1,7 +1,7 @@
 @{
-    ViewData["Title"] = "Employee Directory";
-    ViewData["PageTitle"] = "Employees Directory";
-    ViewData["PageSub"] = "Server-mode paginated employee directory scoped to your organizational subtree. Add, edit, deactivate, or restore staff records and inspect scorecard assignments.";
+    ViewData["Title"] = "Employee Directory & Lifecycle";
+    ViewData["PageTitle"] = "Employees Directory & Lifecycle";
+    ViewData["PageSub"] = "Server-mode paginated employee directory scoped to your organizational subtree. Register staff, execute history-preserving transfers/promotions, and manage acting assignments with circular reporting protection.";
     ViewData["Kpis"] = new (string Id, string Label, string DeltaId, string Delta, string Tone)[]
     {
         ("kEmpTotal", "Directory Scope", "", "Total records", "mint"),
@@ -16,13 +16,13 @@
 <div class="epms-card">
     <div class="epms-card-header">
         <h3>Employee Master Register</h3>
-        <div class="epms-toolbar" style="margin:0">
+        <div class="epms-toolbar" style="margin:0;flex-wrap:wrap">
             <div id="btnNewEmp"></div>
             <div id="btnEditEmp"></div>
-            <div id="btnDeactEmp"></div>
-            <div id="btnRestEmp"></div>
+            <div id="btnTransferEmp"></div>
+            <div id="btnActingEmp"></div>
             <div id="btnDetail"></div>
-            <a href="/Org/Assignments" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none;padding:7px 14px;border-radius:8px">Assignments &amp; Acting</a>
+            <a href="/Org/Assignments" class="dx-button dx-button-normal dx-button-mode-outlined" style="text-decoration:none;padding:7px 14px;border-radius:8px">Assignments &amp; History</a>
         </div>
     </div>
     <div id="grid"></div>
@@ -31,21 +31,27 @@
 @section Scripts {
 <script>
 (function () {
-    var selectedEmp = null, unitMap = {}, unitsLookup = [], positionsLookup = [];
+    var selectedEmp = null, unitMap = {}, posMap = {}, empMap = {};
+    var unitsLookup = [], positionsLookup = [], empsLookup = [];
 
     function loadLookupsAndStats() {
         $.when(
             $.getJSON('/api/data/employees', { skip: 0, take: 200, requireTotalCount: true }),
             window.epms.lookupItems('units'),
-            window.epms.lookupItems('positions')
-        ).done(function (eRes, uRes, pRes) {
+            window.epms.lookupItems('positions'),
+            window.epms.lookupItems('employees')
+        ).done(function (eRes, uRes, pRes, allEmpsRes) {
             var data = (eRes[0] && eRes[0].data) ? eRes[0].data : [];
             var active = data.filter(function (e) { return String(e.employmentStatus || '').toUpperCase() === 'ACTIVE'; }).length;
             $('#kEmpTotal').text(eRes[0] && eRes[0].totalCount != null ? eRes[0].totalCount : data.length);
             $('#kEmpActive').text(active);
             unitsLookup = uRes[0] || [];
             positionsLookup = pRes[0] || [];
+            empsLookup = allEmpsRes[0] || [];
+            unitMap = {}; posMap = {}; empMap = {};
             unitsLookup.forEach(function (u) { unitMap[u.id] = (u.code ? u.code + ' — ' : '') + u.label; });
+            positionsLookup.forEach(function (p) { posMap[p.id] = (p.code ? p.code + ' — ' : '') + p.label; });
+            empsLookup.forEach(function (e) { empMap[e.id] = (e.code ? e.code + ' — ' : '') + e.label; });
             $('#kEmpUnits').text(unitsLookup.length);
             grid.refresh();
         });
@@ -54,78 +60,115 @@
     var grid = window.epms.grid('#grid', {
         url: '/api/data/employees', keyField: 'employeeId', filterRow: true, exportFileName: 'Employees_Directory', allowGrouping: true,
         columns: [
-            { dataField: 'hrExternalId', caption: 'HR ID', width: 120 },
+            { dataField: 'hrExternalId', caption: 'HR ID', width: 115 },
             { dataField: 'fullNameEn', caption: 'Full Name (EN)', minWidth: 180 },
-            { dataField: 'fullNameAm', caption: 'Amharic Name', width: 190, visible: false },
             { dataField: 'primaryUnitId', caption: 'Primary Unit', minWidth: 180, calculateDisplayValue: function (r) { return unitMap[r.primaryUnitId] || r.primaryUnitId || '—'; } },
-            { dataField: 'email', caption: 'Email', width: 220 },
-            { dataField: 'gradeCode', caption: 'Grade', width: 95 },
-            { dataField: 'employmentStatus', caption: 'Status', width: 115, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
-            { dataField: 'preferredCalendar', caption: 'Calendar', width: 95 },
-            { dataField: 'preferredLanguage', caption: 'Lang', width: 85 }
+            { dataField: 'jobPositionId', caption: 'Position', width: 165, calculateDisplayValue: function (r) { return posMap[r.jobPositionId] || '—'; } },
+            { dataField: 'supervisorEmployeeId', caption: 'Supervisor', width: 165, calculateDisplayValue: function (r) { return empMap[r.supervisorEmployeeId] || '—'; } },
+            { dataField: 'email', caption: 'Email', width: 200 },
+            { dataField: 'gradeCode', caption: 'Grade', width: 85 },
+            { dataField: 'employmentStatus', caption: 'Status', width: 110, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } }
         ],
         onSelectionChanged: function (e) { selectedEmp = (e.selectedRowsData || [])[0] || null; },
         onRowDblClick: function (e) { if (e.data) location.href = '/Org/EmployeeDetail?id=' + e.data.employeeId; }
     });
 
-    function openEmpForm(existing) {
-        var unitItems = unitsLookup.map(function (u) { return { id: u.id, text: (u.code ? u.code + ' — ' : '') + u.label }; });
-        var posItems = positionsLookup.map(function (p) { return { id: p.id, text: (p.code ? p.code + ' — ' : '') + p.label }; });
-        window.epms.openCrud({
-            title: existing ? 'Edit Employee — ' + existing.fullNameEn : 'New Employee Record',
-            url: existing ? '/api/v1/crud/Employee/' + encodeURIComponent(existing.employeeId) : '/api/v1/crud/Employee',
-            method: existing ? 'PUT' : 'POST',
-            data: existing ? Object.assign({}, existing) : { employmentStatus: 'ACTIVE', preferredCalendar: 'GC', preferredLanguage: 'en', employmentType: 'PERMANENT', ftePct: 100 },
-            fields: [
-                { name: 'hrExternalId', label: 'HR External ID', required: true, maxLength: 32 },
-                { name: 'fullNameEn', label: 'Full Name (EN)', required: true, maxLength: 160 },
-                { name: 'fullNameAm', label: 'Full Name (AM)', maxLength: 160 },
-                { name: 'email', label: 'Work Email', email: true, maxLength: 180 },
+    function toSelect(list) { return list.map(function (x) { return { id: x.id, text: (x.code ? x.code + ' — ' : '') + x.label }; }); }
+
+    function openRegisterOrEdit(existing) {
+        var unitItems = toSelect(unitsLookup), posItems = toSelect(positionsLookup);
+        var supItems = toSelect(empsLookup.filter(function (e) { return !existing || e.id !== existing.employeeId; }));
+        var fields = [
+            { name: 'hrExternalId', label: 'HR External ID', required: true, maxLength: 32 },
+            { name: 'fullNameEn', label: 'Full Name (EN)', required: true, maxLength: 160 },
+            { name: 'fullNameAm', label: 'Full Name (AM)', maxLength: 160 },
+            { name: 'email', label: 'Work Email', email: true, maxLength: 180 },
+            { name: 'gradeCode', label: 'Grade Code', maxLength: 20 },
+            { name: 'employmentStatus', label: 'Status', type: 'select', items: ['ACTIVE', 'ON_LEAVE', 'SUSPENDED', 'INACTIVE'].map(function (s) { return { id: s, text: s }; }) },
+            { name: 'employmentType', label: 'Employment Type', type: 'select', items: ['PERMANENT', 'CONTRACT', 'TEMPORARY', 'INTERN'].map(function (s) { return { id: s, text: s }; }) },
+            { name: 'preferredCalendar', label: 'Calendar', type: 'select', items: [{ id: 'GC', text: 'Gregorian (GC)' }, { id: 'ET', text: 'Ethiopian (ET)' }] }
+        ];
+        if (!existing) {
+            fields.splice(4, 0,
                 { name: 'primaryUnitId', label: 'Primary Org Unit', type: 'select', required: true, items: unitItems },
                 { name: 'jobPositionId', label: 'Job Position', type: 'select', items: posItems },
-                { name: 'gradeCode', label: 'Grade Code', maxLength: 20 },
-                { name: 'employmentStatus', label: 'Status', type: 'select', items: ['ACTIVE', 'ON_LEAVE', 'INACTIVE'].map(function (s) { return { id: s, text: s }; }) },
-                { name: 'preferredCalendar', label: 'Calendar', type: 'select', items: [{ id: 'GC', text: 'Gregorian (GC)' }, { id: 'ET', text: 'Ethiopian (ET)' }] },
-                { name: 'preferredLanguage', label: 'Language', type: 'select', items: [{ id: 'en', text: 'English' }, { id: 'am', text: 'Amharic' }] }
-            ],
+                { name: 'supervisorEmployeeId', label: 'Supervisor', type: 'select', items: supItems }
+            );
+            fields.push({ name: 'hireDate', label: 'Hire Date', type: 'date' });
+        }
+        window.epms.openCrud({
+            title: existing ? 'Edit Employee Profile — ' + existing.fullNameEn : 'Register New Employee',
+            url: existing ? '/api/v1/org-setup/employees/' + encodeURIComponent(existing.employeeId) : '/api/v1/org-setup/employees',
+            method: existing ? 'PUT' : 'POST',
+            data: existing ? Object.assign({}, existing) : { employmentStatus: 'ACTIVE', employmentType: 'PERMANENT', preferredCalendar: 'GC', preferredLanguage: 'en', ftePct: 100 },
+            fields: fields,
             onSaved: loadLookupsAndStats
         });
     }
 
-    $('#btnNewEmp').dxButton({ text: 'New Employee', icon: 'add', type: 'success', onClick: function () { openEmpForm(null); } });
+    function openTransferModal(emp) {
+        var supItems = toSelect(empsLookup.filter(function (e) { return e.id !== emp.employeeId; }));
+        window.epms.openCrud({
+            title: 'Transfer / Promote — ' + emp.fullNameEn,
+            url: '/api/v1/org-setup/employees/' + encodeURIComponent(emp.employeeId) + '/transfer',
+            data: {
+                newUnitId: emp.primaryUnitId, newJobPositionId: emp.jobPositionId,
+                newSupervisorEmployeeId: emp.supervisorEmployeeId, newGradeCode: emp.gradeCode || '',
+                changeType: 'TRANSFER', effectiveFrom: new Date(), reason: ''
+            },
+            fields: [
+                { name: 'changeType', label: 'Change Type', type: 'select', required: true, items: ['TRANSFER', 'PROMOTION', 'REASSIGNMENT'].map(function (t) { return { id: t, text: t }; }) },
+                { name: 'newUnitId', label: 'New Organizational Unit', type: 'select', required: true, items: toSelect(unitsLookup) },
+                { name: 'newJobPositionId', label: 'New Job Position', type: 'select', items: toSelect(positionsLookup) },
+                { name: 'newGradeCode', label: 'New Grade Code', maxLength: 20 },
+                { name: 'newSupervisorEmployeeId', label: 'New Supervisor', type: 'select', items: supItems },
+                { name: 'effectiveFrom', label: 'Effective Date', type: 'date', required: true },
+                { name: 'reason', label: 'Reason (History Preserved)', required: true, maxLength: 250 }
+            ],
+            onSaved: function () { window.epms.toast('Transfer/promotion recorded with full assignment history.'); loadLookupsAndStats(); }
+        });
+    }
+
+    function openActingModal(emp) {
+        var supItems = toSelect(empsLookup.filter(function (e) { return e.id !== emp.employeeId; }));
+        var endDefault = new Date(); endDefault.setMonth(endDefault.getMonth() + 3);
+        window.epms.openCrud({
+            title: 'Assign Acting / Temporary Role — ' + emp.fullNameEn,
+            url: '/api/v1/org-setup/employees/' + encodeURIComponent(emp.employeeId) + '/acting',
+            data: {
+                assignmentType: 'ACTING', unitId: emp.primaryUnitId, allocationPct: 100,
+                effectiveFrom: new Date(), effectiveTo: endDefault, isPrimaryScorecard: false, reason: ''
+            },
+            fields: [
+                { name: 'assignmentType', label: 'Assignment Type', type: 'select', required: true, items: ['ACTING', 'TEMPORARY', 'SECONDARY'].map(function (t) { return { id: t, text: t }; }) },
+                { name: 'unitId', label: 'Target Unit', type: 'select', required: true, items: toSelect(unitsLookup) },
+                { name: 'jobPositionId', label: 'Acting Position', type: 'select', items: toSelect(positionsLookup) },
+                { name: 'supervisorId', label: 'Supervisor', type: 'select', items: supItems },
+                { name: 'allocationPct', label: 'Allocation %', type: 'number', min: 1, max: 100 },
+                { name: 'effectiveFrom', label: 'Effective From', type: 'date', required: true },
+                { name: 'effectiveTo', label: 'Effective To (required for Acting)', type: 'date', required: true },
+                { name: 'reason', label: 'Appointment Reason', required: true, maxLength: 250 }
+            ],
+            onSaved: function () { window.epms.toast('Acting/temporary assignment created; primary assignment preserved.'); loadLookupsAndStats(); }
+        });
+    }
+
+    $('#btnNewEmp').dxButton({ text: 'Register Employee', icon: 'add', type: 'success', onClick: function () { openRegisterOrEdit(null); } });
     $('#btnEditEmp').dxButton({
-        text: 'Edit', icon: 'edit',
-        onClick: function () {
-            if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; }
-            openEmpForm(selectedEmp);
-        }
+        text: 'Edit Profile', icon: 'edit',
+        onClick: function () { if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; } openRegisterOrEdit(selectedEmp); }
     });
-    $('#btnDeactEmp').dxButton({
-        text: 'Deactivate', icon: 'trash', type: 'danger',
-        onClick: function () {
-            if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; }
-            window.epms.confirmAction('Deactivate Employee', 'Mark "' + selectedEmp.fullNameEn + '" as INACTIVE?', function () {
-                window.epms.deleteJson('/api/v1/crud/Employee/' + encodeURIComponent(selectedEmp.employeeId))
-                    .done(function () { window.epms.toast('Employee deactivated.'); selectedEmp = null; loadLookupsAndStats(); })
-                    .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
-            });
-        }
+    $('#btnTransferEmp').dxButton({
+        text: 'Transfer / Promote', icon: 'refresh', type: 'default',
+        onClick: function () { if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; } openTransferModal(selectedEmp); }
     });
-    $('#btnRestEmp').dxButton({
-        text: 'Restore', icon: 'refresh',
-        onClick: function () {
-            if (!selectedEmp) { window.epms.toast('Select an inactive employee row first.', 'warning'); return; }
-            window.epms.postJson('/api/v1/crud/Employee/' + encodeURIComponent(selectedEmp.employeeId) + '/restore', {})
-                .done(function () { window.epms.toast('Employee restored to ACTIVE.'); loadLookupsAndStats(); })
-                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
-        }
+    $('#btnActingEmp').dxButton({
+        text: 'Acting / Temp', icon: 'clock',
+        onClick: function () { if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; } openActingModal(selectedEmp); }
     });
     $('#btnDetail').dxButton({
-        text: 'Profile & Assignments', icon: 'user', type: 'default',
-        onClick: function () {
-            if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; }
-            location.href = '/Org/EmployeeDetail?id=' + selectedEmp.employeeId;
-        }
+        text: 'Profile & History', icon: 'user',
+        onClick: function () { if (!selectedEmp) { window.epms.toast('Select an employee row first.', 'warning'); return; } location.href = '/Org/EmployeeDetail?id=' + selectedEmp.employeeId; }
     });
 
     loadLookupsAndStats();

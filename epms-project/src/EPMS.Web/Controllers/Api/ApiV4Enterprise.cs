@@ -152,6 +152,13 @@ public sealed class ApiV4EnterpriseController : ControllerBase
         if (req.EmployeeId == req.ManagerEmployeeId)
             return BadRequest(new { error = "ERR_SELF_REPORTING", details = "An employee cannot report to themselves." });
 
+        var existingLines = await _db.EmployeeReportingLines.AsNoTracking()
+            .Where(l => l.IsActive)
+            .Select(l => new { l.EmployeeId, l.ManagerEmployeeId })
+            .ToListAsync();
+        if (OrgHierarchyValidator.WouldCreateSupervisorCycle(existingLines.Select(l => (l.EmployeeId, (Guid?)l.ManagerEmployeeId)), req.EmployeeId, req.ManagerEmployeeId))
+            return BadRequest(new { error = "ERR_SUPERVISOR_CYCLE", details = "Matrix reporting line would create a circular reporting loop." });
+
         var entity = new EmployeeReportingLine
         {
             EmployeeId = req.EmployeeId,

@@ -133,7 +133,7 @@ public sealed class Job02SlaEscalation : EpmsJobBase, IJob
             }
 
             var breachedWorkflows = await Db.WorkflowInstances
-                .Where(w => w.Status == "IN_PROGRESS" && w.SlaDueAtUtc != null && w.SlaDueAtUtc < now).Take(200).ToListAsync(ct);
+                .Where(w => (w.Status == "RUNNING" || w.Status == "IN_PROGRESS") && w.SlaDueAtUtc != null && w.SlaDueAtUtc < now).Take(200).ToListAsync(ct);
             foreach (var w in breachedWorkflows)
             {
                 w.EscalationLevel++;
@@ -307,26 +307,35 @@ public sealed class Job05AutoPip : EpmsJobBase, IJob
         var run = await BeginRunLogAsync("JOB-05", batch.BatchId, ct);
         try
         {
-            var thresholds = await Db.PlanningCycles.AsNoTracking().Select(c => new { c.CycleId, c.PipTriggerThresholdPct }).ToListAsync(ct);
-            var defaultThreshold = thresholds.Count > 0 ? thresholds.Min(t => t.PipTriggerThresholdPct) : 70m;
-            if (defaultThreshold <= 0) defaultThreshold = 70m;
-            var low = await Db.ScorecardSnapshots.Where(s => s.SubjectType == ScoringCodes.SubjectEmployee && s.FinalScore < defaultThreshold).Take(200).ToListAsync(ct);
+            var cycleThresholds = await Db.PlanningCycles.AsNoTracking()
+                .ToDictionaryAsync(c => c.CycleId, c => c.PipTriggerThresholdPct > 0m ? c.PipTriggerThresholdPct : 70m, ct);
+            var periodCycles = await Db.FiscalPeriods.AsNoTracking()
+                .ToDictionaryAsync(p => p.PeriodId, p => p.CycleId, ct);
+            var maxThreshold = cycleThresholds.Count > 0 ? cycleThresholds.Values.Max() : 70m;
+            var candidates = await Db.ScorecardSnapshots.AsNoTracking()
+                .Where(s => s.SubjectType == ScoringCodes.SubjectEmployee && s.FinalScore < maxThreshold).Take(400).ToListAsync(ct);
             int opened = 0;
-            foreach (var s in low)
+            foreach (var s in candidates)
             {
-                bool exists = await Db.ImprovementPlans.AnyAsync(p => p.EmployeeId == s.SubjectId && p.SnapshotId == s.SnapshotId && p.Status != "CLOSED", ct);
+                decimal cycleThreshold = periodCycles.TryGetValue(s.PeriodId, out var cid) && cycleThresholds.TryGetValue(cid, out var th) ? th : 70m;
+                if (s.FinalScore >= cycleThreshold) continue;
+                bool exists = await Db.ImprovementPlans.AnyAsync(p => p.EmployeeId == s.SubjectId && p.SnapshotId == s.SnapshotId && p.Status != ScoringCodes.PipClosed && p.Status != ScoringCodes.PipCancelled, ct);
                 if (exists) continue;
-                var assignment = await Db.EmployeeAssignments.FirstOrDefaultAsync(a => a.EmployeeId == s.SubjectId && a.IsPrimaryScorecard, ct);
+                var assignment = await Db.EmployeeAssignments.AsNoTracking().FirstOrDefaultAsync(a => a.EmployeeId == s.SubjectId && a.EffectiveTo == null && a.IsPrimaryScorecard, ct);
+                Guid managerId = assignment?.SupervisorId ?? await Db.Employees.AsNoTracking()
+                    .Where(e => e.EmployeeId == s.SubjectId).Select(e => e.SupervisorEmployeeId ?? Guid.Empty).FirstOrDefaultAsync(ct);
+                if (managerId == s.SubjectId) managerId = Guid.Empty;
                 Db.ImprovementPlans.Add(new ImprovementPlan
                 {
                     PipId = Guid.NewGuid(), EmployeeId = s.SubjectId, SnapshotId = s.SnapshotId, TriggerType = "AUTO_LOW_SCORE",
-                    TriggerScore = s.FinalScore, Status = "OPEN", OpenedAtUtc = DateTimeOffset.UtcNow,
-                    DueDateUtc = DateTimeOffset.UtcNow.AddDays(90), ManagerEmployeeId = assignment?.SupervisorId ?? Guid.Empty
+                    TriggerScore = s.FinalScore, Status = ScoringCodes.PipOpen, OpenedAtUtc = DateTimeOffset.UtcNow,
+                    DueDateUtc = DateTimeOffset.UtcNow.AddDays(90), ManagerEmployeeId = managerId, ModifiedAtUtc = DateTimeOffset.UtcNow
                 });
                 opened++;
-                var mgrLink = assignment?.SupervisorId is Guid sup && sup != Guid.Empty ? await UserIdForEmployeeAsync(sup, ct) : null;
+                var mgrLink = managerId != Guid.Empty ? await UserIdForEmployeeAsync(managerId, ct) : null;
                 await EmitAsync("PipTriggered", "ImprovementPlan", null, $"{{\"employeeId\":\"{s.SubjectId}\",\"managerUserId\":\"{mgrLink}\",\"finalScore\":{s.FinalScore}}}", ct);
             }
+            var low = candidates;
             await Db.SaveChangesAsync(ct);
             await EndBatchAsync(batch, low.Count, opened, ct);
             await EndRunLogAsync(run, "COMPLETED", $"opened {opened} PIPs", ct);

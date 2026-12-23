@@ -65,7 +65,8 @@ public sealed class DataController : ControllerBase
         ["validationresults"] = "ValidationResult", ["initiativeprogress"] = "InitiativeProgress",
         ["peergroups"] = "PeerGroup", ["benchmarks"] = "Benchmark", ["userorgaccess"] = "UserOrgAccess",
         ["alertrules"] = "AlertRule", ["translations"] = "Translation",
-        ["cascadesessions"] = "CascadeSession", ["cascadeallocations"] = "CascadeAllocation", ["periodtargets"] = "KpiPeriodTarget"
+        ["cascadesessions"] = "CascadeSession", ["cascadeallocations"] = "CascadeAllocation", ["periodtargets"] = "KpiPeriodTarget",
+        ["branches"] = "Branch", ["legalentities"] = "LegalEntity", ["orgchanges"] = "OrganizationalChangeEvent", ["unitmanagerhistory"] = "UnitManagerHistory"
     };
 
     [HttpGet("{entity}")]
@@ -135,6 +136,20 @@ public sealed class DataController : ControllerBase
             {
                 var inSubtree = Expression.Call(typeof(Enumerable), nameof(Enumerable.Contains),
                     new[] { typeof(Guid?) }, Expression.Constant(subtreeIds.Select(id => (Guid?)id).ToList()), primaryUnit);
+                filter = Expression.OrElse(filter, inSubtree);
+            }
+            return ApplyFilter(query, entityType, param, filter);
+        }
+
+        // EmployeeAssignment scoping: supervisory tiers see their subtree assignments; staff see own rows.
+        if (string.Equals(typeName, "EmployeeAssignment", StringComparison.OrdinalIgnoreCase) && DataAccessRules.IsSupervisoryRole(_current.Roles))
+        {
+            var subtreeIds = await SubtreeUnitIdsAsync();
+            Expression filter = Expression.Equal(EfProp<Guid>(param, "EmployeeId"), Expression.Constant(empId ?? Guid.Empty, typeof(Guid)));
+            if (subtreeIds.Count > 0)
+            {
+                var inSubtree = Expression.Call(typeof(Enumerable), nameof(Enumerable.Contains),
+                    new[] { typeof(Guid) }, Expression.Constant(subtreeIds), EfProp<Guid>(param, "UnitId"));
                 filter = Expression.OrElse(filter, inSubtree);
             }
             return ApplyFilter(query, entityType, param, filter);

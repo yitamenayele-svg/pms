@@ -40,20 +40,23 @@
         var q = cycleId ? '?cycleId=' + encodeURIComponent(cycleId) : '';
         $.getJSON('/api/v1/dashboards/executive' + q).done(function (d) {
             $('#kEmp').text(d.totalEmployees || 0);
-            $('#kUnits').text((d.topUnits || []).length);
-            if ((d.topUnits || []).length) {
-                $('#kTop').text(d.topUnits[0].finalScore.toFixed(2) + '%');
-                $('#kComp').text(d.topUnits[0].completenessPct.toFixed(0) + '%');
+        });
+        $.getJSON('/api/v1/executive-analytics/scorecard-overview' + q).done(function (d) {
+            $('#kUnits').text(d.finalizedUnitsCount || 0);
+            if (d.topUnits && d.topUnits.length) {
+                $('#kTop').text(Number(d.topUnits[0].finalScore).toFixed(2) + '%');
+                $('#kComp').text(Number(d.topUnits[0].completenessPct).toFixed(0) + '%');
             } else {
                 $('#kTop').text('—');
                 $('#kComp').text('—');
             }
             window.epms.chart('#perspChart', {
                 dataSource: d.byPerspective || [], height: 270,
-                commonSeriesSettings: { argumentField: 'perspective', type: 'bar', color: '#16a34a' },
+                commonSeriesSettings: { argumentField: 'perspectiveName', type: 'bar', color: '#16a34a' },
                 series: [{ valueField: 'avgAchievementPct', name: 'Achievement %' }],
                 valueAxis: { min: 0, max: 120, title: { text: 'Achievement %' } },
-                legend: { visible: false }
+                legend: { visible: false },
+                tooltip: { enabled: true }
             });
         });
     }

@@ -2,11 +2,10 @@
     ViewData["Title"] = "Operational Tasks Board";
     ViewData["PageTitle"] = "Operational Tasks Board";
     ViewData["PageSub"] = "Manage daily execution deliverables linked to KPIs, assign owners across organizational units, inspect deadlines, and advance task workflow states.";
-    ViewData["ToolbarSlots"] = new[] { "btnAdd", "btnStart", "btnSubmit", "btnVerify" };
+    ViewData["ToolbarSlots"] = new[] { "btnAdd", "btnStart", "btnSubmit", "btnVerify", "btnReturn", "btnComplete" };
 }
 
 <partial name="_PageHeader" />
-</div>
 
 <div class="epms-card">
     <div id="grid"></div>
@@ -37,13 +36,48 @@
         }
     });
 
-    function transitionSelected(action) {
+    function transitionSelected(action, comment) {
         var r = grid.getSelectedRowsData()[0];
         if (!r) { window.epms.toast('Select a task row first.', 'warning'); return; }
-        window.epms.postJson('/api/v1/tasks/' + r.taskId + '/transition', { action: action }).done(function () {
+        window.epms.postJson('/api/v1/tasks/' + r.taskId + '/transition', { action: action, comment: comment || null }).done(function () {
             window.epms.toast('Task ' + action.toLowerCase() + ' succeeded.');
             grid.refresh();
         }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    function promptTaskReturn() {
+        var r = grid.getSelectedRowsData()[0];
+        if (!r) { window.epms.toast('Select a task row first.', 'warning'); return; }
+        var host = $('<div>').appendTo('body');
+        var reasonText = '';
+        var pop = host.dxPopup({
+            title: 'Return Task for Revision',
+            width: 440,
+            height: 'auto',
+            visible: true,
+            showCloseButton: true,
+            onHidden: function () { host.remove(); },
+            contentTemplate: function (ce) {
+                $('<div class="epms-muted" style="font-size:12px;margin-bottom:8px">Enter a reason for returning <strong>' + window.epms.esc(r.title) + '</strong>.</div>').appendTo(ce);
+                var box = $('<div>').appendTo(ce).dxTextArea({
+                    height: 85,
+                    placeholder: 'Enter review comment...',
+                    onValueChanged: function (e) { reasonText = e.value || ''; }
+                }).dxTextArea('instance');
+                var bar = $('<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">').appendTo(ce);
+                $('<div>').appendTo(bar).dxButton({ text: 'Cancel', onClick: function () { pop.hide(); } });
+                $('<div>').appendTo(bar).dxButton({
+                    text: 'Confirm Return',
+                    type: 'default',
+                    onClick: function () {
+                        var msg = (box.option('value') || reasonText || '').trim();
+                        if (!msg) { window.epms.toast('Please enter a reason comment.', 'warning'); return; }
+                        pop.hide();
+                        transitionSelected('RETURN', msg);
+                    }
+                });
+            }
+        }).dxPopup('instance');
     }
 
     $('#btnAdd').dxButton({
@@ -89,6 +123,7 @@
     $('#btnStart').dxButton({ text: 'Start', icon: 'runner', onClick: function () { transitionSelected('START'); } });
     $('#btnSubmit').dxButton({ text: 'Submit', icon: 'upload', onClick: function () { transitionSelected('SUBMIT'); } });
     $('#btnVerify').dxButton({ text: 'Verify', icon: 'check', type: 'default', onClick: function () { transitionSelected('VERIFY'); } });
+    $('#btnReturn').dxButton({ text: 'Return', icon: 'undo', onClick: promptTaskReturn });
     $('#btnComplete').dxButton({ text: 'Complete', icon: 'todo', type: 'success', onClick: function () { transitionSelected('COMPLETE'); } });
 </script>
 }

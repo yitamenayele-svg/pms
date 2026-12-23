@@ -20,11 +20,13 @@ public sealed class ApiScoringPeopleController : ControllerBase
     private readonly EpmsDbContext _db;
     private readonly IScoringEngine _engine;
     private readonly ConsolidationService _consolidation;
+    private readonly ScoringGovernanceService _governance;
+    private readonly OperationsGovernanceService _ops;
     private readonly IAuditService _audit;
     private readonly ICurrentUser _user;
 
-    public ApiScoringPeopleController(EpmsDbContext db, IScoringEngine engine, ConsolidationService consolidation, IAuditService audit, ICurrentUser user)
-    { _db = db; _engine = engine; _consolidation = consolidation; _audit = audit; _user = user; }
+    public ApiScoringPeopleController(EpmsDbContext db, IScoringEngine engine, ConsolidationService consolidation, ScoringGovernanceService governance, OperationsGovernanceService ops, IAuditService audit, ICurrentUser user)
+    { _db = db; _engine = engine; _consolidation = consolidation; _governance = governance; _ops = ops; _audit = audit; _user = user; }
 
     // ---- v2.0 row-scoping helpers (mirror DataController rules) ----
     private bool Exempt => DataAccessRules.IsScopeExempt(_user.Roles);
@@ -161,6 +163,13 @@ public sealed class ApiScoringPeopleController : ControllerBase
     [Authorize(Policy = EpmsPolicies.ScoringFinalize)]
     public async Task<IActionResult> RunConsolidation(Guid cycleId, Guid periodId)
     {
+        var period = await _db.FiscalPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.PeriodId == periodId);
+        if (period is null) return NotFound(new { error = "Fiscal period not found." });
+        var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == cycleId);
+        if (cycle is null) return NotFound(new { error = "Planning cycle not found." });
+        var align = ScoringGovernanceValidator.ValidateCyclePeriodAlignment(cycleId, period.CycleId, cycle.Status);
+        if (!align.IsValid) return BadRequest(new { error = align.ErrorCode, details = align.ErrorMessage });
+
         var scores = await _consolidation.ConsolidateAsync(cycleId, periodId);
         var jobId = Guid.NewGuid();
         await _audit.AppendAsync("PlanningCycle", cycleId, "CONSOLIDATION_RUN", _user.UserId, null, $"{{\"periodId\":\"{periodId}\",\"units\":{scores.Count}}}", null);
@@ -194,6 +203,13 @@ public sealed class ApiScoringPeopleController : ControllerBase
     [Authorize(Policy = EpmsPolicies.ScoringFinalize)]
     public async Task<IActionResult> ApplyHierarchicalRollup(ApplyRollupRequest req)
     {
+        var period = await _db.FiscalPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.PeriodId == req.PeriodId);
+        if (period is null) return NotFound(new { error = "Fiscal period not found." });
+        var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == req.CycleId);
+        if (cycle is null) return NotFound(new { error = "Planning cycle not found." });
+        var align = ScoringGovernanceValidator.ValidateCyclePeriodAlignment(req.CycleId, period.CycleId, cycle.Status);
+        if (!align.IsValid) return BadRequest(new { error = align.ErrorCode, details = align.ErrorMessage });
+
         var report = await _consolidation.ComputeHierarchicalRollupAsync(req.CycleId, req.PeriodId);
         var defaultPerspId = await _db.Perspectives.AsNoTracking()
             .Where(p => p.CycleId == req.CycleId)
@@ -243,32 +259,57 @@ public sealed class ApiScoringPeopleController : ControllerBase
         return Ok(new { persistedUnits = persisted, computedAtUtc = now, report });
     }
 
+    public sealed class FinalizeRequest { public string? Reason { get; set; } public bool WaiveCompleteness { get; set; } }
+
     [HttpPost("scorecards/{subjectId:guid}/periods/{periodId:guid}/finalize")]
     [Authorize(Policy = EpmsPolicies.ScoringFinalize)]
-    public async Task<IActionResult> Finalize(Guid subjectId, Guid periodId)
+    public async Task<IActionResult> Finalize(Guid subjectId, Guid periodId, [FromBody] FinalizeRequest? req = null)
     {
+        if (!await CanAccessUnitAsync(subjectId)) return ScopeForbidden();
         try
         {
-            var snapshot = await _consolidation.FinalizeUnitAsync(subjectId, periodId, _user.UserId ?? "system");
-            return Ok(new { snapshot.SnapshotId, snapshot.FinalScore, snapshot.FinalRating, snapshot.CompletenessPct, snapshot.SnapshotVersion });
+            var snapshot = await _governance.FinalizeUnitWithGovernanceAsync(
+                subjectId, periodId, _user.UserId ?? "system", req?.Reason, req?.WaiveCompleteness ?? false);
+            return Ok(new
+            {
+                snapshot.SnapshotId,
+                snapshot.FinalScore,
+                snapshot.FinalRating,
+                snapshot.CompletenessPct,
+                snapshot.SnapshotVersion,
+                snapshot.IsWaivedCompleteness,
+                snapshot.PayloadSha256
+            });
         }
+        catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
         catch (InvalidOperationException ex) { return BadRequest(new { error = "ERR_INVALID_TRANSITION", details = ex.Message }); }
     }
 
-    public sealed class RestateRequest { public string Reason { get; set; } = ""; }
+    public sealed class RestateRequest { public string Reason { get; set; } = ""; public bool AllowLockedOverride { get; set; } }
 
     [HttpPost("scorecards/{snapshotId:guid}/restate")]
     [Authorize(Policy = EpmsPolicies.ScoringFinalize)]
     public async Task<IActionResult> Restate(Guid snapshotId, RestateRequest req)
     {
-        var old = await _db.ScorecardSnapshots.FirstOrDefaultAsync(s => s.SnapshotId == snapshotId);
-        if (old is null) return NotFound();
-        old.FinalizationReason = (old.FinalizationReason ?? "") + $" | RESTATED: {req.Reason}";
-        var fresh = await _consolidation.FinalizeUnitAsync(old.SubjectId, old.PeriodId, _user.UserId ?? "system");
-        fresh.ParentSnapshotId = snapshotId;
-        await _db.SaveChangesAsync();
-        await _audit.AppendAsync("ScorecardSnapshot", fresh.SnapshotId, "RESTATED", _user.UserId, null, req.Reason, fresh.FinalScore);
-        return Ok(new { fresh.SnapshotId, fresh.SnapshotVersion, fresh.FinalScore });
+        var existing = await _db.ScorecardSnapshots.AsNoTracking().FirstOrDefaultAsync(s => s.SnapshotId == snapshotId);
+        if (existing is null) return NotFound();
+        if (!await CanAccessSubjectAsync(existing.SubjectType, existing.SubjectId)) return ScopeForbidden();
+        try
+        {
+            var fresh = await _governance.RestateSnapshotAsync(
+                snapshotId, req.Reason, req.AllowLockedOverride, _user.UserId ?? "system");
+            return Ok(new
+            {
+                fresh.SnapshotId,
+                fresh.SnapshotVersion,
+                fresh.ParentSnapshotId,
+                fresh.FinalScore,
+                fresh.FinalRating,
+                fresh.PayloadSha256
+            });
+        }
+        catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = "ERR_INVALID_TRANSITION", details = ex.Message }); }
     }
 
     [HttpGet("snapshots/{snapshotId:guid}")]
@@ -284,8 +325,22 @@ public sealed class ApiScoringPeopleController : ControllerBase
     [HttpPost("snapshots/{snapshotId:guid}/verify-chain")]
     public async Task<IActionResult> VerifyChain(Guid snapshotId)
     {
-        bool ok = await _audit.VerifyChainAsync();
-        return Ok(new { snapshotId, chainValid = ok });
+        var exists = await _db.ScorecardSnapshots.AsNoTracking().AnyAsync(s => s.SnapshotId == snapshotId);
+        if (!exists)
+        {
+            bool ok = await _audit.VerifyChainAsync();
+            return Ok(new { snapshotId, chainValid = ok, payloadHashValid = (bool?)null, status = ok ? "CHAIN_ONLY_VERIFIED" : "AUDIT_CHAIN_BROKEN" });
+        }
+        var report = await _governance.VerifySnapshotIntegrityAsync(snapshotId);
+        return Ok(new
+        {
+            snapshotId,
+            chainValid = report.AuditChainValid,
+            payloadHashValid = report.PayloadHashValid,
+            status = report.Status,
+            storedSha256 = report.StoredSha256,
+            recomputedSha256 = report.RecomputedSha256
+        });
     }
 
     // ---- People (§18.6) ----
@@ -351,13 +406,29 @@ public sealed class ApiScoringPeopleController : ControllerBase
     [Authorize(Policy = EpmsPolicies.CalibrationModerate)]
     public async Task<IActionResult> CreateCalibration(CalibrationSessionRequest req)
     {
+        if (string.IsNullOrWhiteSpace(req.Title))
+            return BadRequest(new { error = "ERR_VALIDATION", details = "Calibration session title is required." });
+
+        var period = await _db.FiscalPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.PeriodId == req.PeriodId);
+        if (period is null) return NotFound(new { error = "Fiscal period not found." });
+
+        var cycle = await _db.PlanningCycles.AsNoTracking().FirstOrDefaultAsync(c => c.CycleId == req.CycleId);
+        if (cycle is null) return NotFound(new { error = "Planning cycle not found." });
+
+        var align = ScoringGovernanceValidator.ValidateCyclePeriodAlignment(req.CycleId, period.CycleId, cycle.Status);
+        if (!align.IsValid) return BadRequest(new { error = align.ErrorCode, details = align.ErrorMessage });
+
+        if (req.ScopeUnitId is Guid su && !await _db.OrganizationalUnits.AsNoTracking().AnyAsync(u => u.UnitId == su))
+            return NotFound(new { error = "Scope organizational unit not found." });
+
         var s = new CalibrationSession
         {
-            CycleId = req.CycleId, PeriodId = req.PeriodId, ScopeUnitId = req.ScopeUnitId, Title = req.Title,
-            Status = "OPEN", ModeratorUserId = _user.UserId
+            CycleId = req.CycleId, PeriodId = req.PeriodId, ScopeUnitId = req.ScopeUnitId, Title = req.Title.Trim(),
+            Status = ScoringCodes.CalibrationOpen, ModeratorUserId = _user.UserId ?? "system"
         };
         _db.CalibrationSessions.Add(s);
         await _db.SaveChangesAsync();
+        await _audit.AppendAsync("CalibrationSession", s.SessionId, "CREATED", _user.UserId, null, s.Title, null);
         return Created($"/api/v1/calibration/sessions/{s.SessionId}", s);
     }
 
@@ -369,30 +440,44 @@ public sealed class ApiScoringPeopleController : ControllerBase
     {
         var s = await _db.CalibrationSessions.FirstOrDefaultAsync(x => x.SessionId == sessionId);
         if (s is null) return NotFound();
-        if (s.Status != "OPEN") return BadRequest(new { error = "ERR_INVALID_TRANSITION", details = "Session is not OPEN." });
-        if (string.IsNullOrWhiteSpace(req.Justification)) return BadRequest(new { error = "ERR_VALIDATION", details = "A justification is required for every calibration adjustment." });
-        if (Math.Abs(req.AdjustmentDeltaPct) > 30m) return BadRequest(new { error = "ERR_VALIDATION", details = "Calibration adjustment delta is bounded to ±30 points." });
+
+        var normalizedType = (req.SubjectType ?? string.Empty).Trim().ToUpperInvariant();
+        bool duplicate = await _db.CalibrationAdjustments.AsNoTracking()
+            .AnyAsync(a => a.SessionId == sessionId && a.SubjectType == normalizedType && a.SubjectId == req.SubjectId);
+
+        var check = ScoringGovernanceValidator.ValidateCalibrationAdjustment(
+            s.Status, normalizedType, req.PreCalibrationScore, req.AdjustmentDeltaPct, req.Justification, duplicate);
+        if (!check.IsValid)
+            return BadRequest(new { error = check.ErrorCode, details = check.ErrorMessage });
+
         var adj = new CalibrationAdjustment
         {
-            SessionId = sessionId, SubjectType = req.SubjectType, SubjectId = req.SubjectId,
+            SessionId = sessionId, SubjectType = normalizedType, SubjectId = req.SubjectId,
             PreCalibrationScore = req.PreCalibrationScore, AdjustmentDeltaPct = req.AdjustmentDeltaPct,
-            PostCalibrationScore = req.PreCalibrationScore + req.AdjustmentDeltaPct, Justification = req.Justification,
+            PostCalibrationScore = req.PreCalibrationScore + req.AdjustmentDeltaPct, Justification = req.Justification!.Trim(),
             AdjustedBy = _user.UserId ?? "system", CreatedAtUtc = DateTimeOffset.UtcNow
         };
         _db.CalibrationAdjustments.Add(adj);
         await _db.SaveChangesAsync();
+        await _audit.AppendAsync("CalibrationAdjustment", adj.AdjustmentId, "RECORDED", _user.UserId, null,
+            $"{{\"sessionId\":\"{sessionId}\",\"subject\":\"{normalizedType}:{req.SubjectId}\",\"delta\":{adj.AdjustmentDeltaPct:0.##}}}", adj.PostCalibrationScore);
         return Created($"/api/v1/calibration/sessions/{sessionId}/adjustments/{adj.AdjustmentId}", adj);
     }
 
+    public sealed class CalibrationLockRequest { public string? Reason { get; set; } }
+
     [HttpPost("calibration/sessions/{sessionId:guid}/lock")]
     [Authorize(Policy = EpmsPolicies.CalibrationModerate)]
-    public async Task<IActionResult> LockCalibration(Guid sessionId)
+    public async Task<IActionResult> LockCalibration(Guid sessionId, [FromBody] CalibrationLockRequest? req = null)
     {
-        var s = await _db.CalibrationSessions.FirstOrDefaultAsync(x => x.SessionId == sessionId);
-        if (s is null) return NotFound();
-        s.Status = "LOCKED"; s.LockedAtUtc = DateTimeOffset.UtcNow;
-        await _db.SaveChangesAsync();
-        return Ok(s);
+        try
+        {
+            var s = await _governance.TransitionCalibrationSessionAsync(
+                sessionId, ScoringCodes.CalibrationLocked, req?.Reason, _user.UserId ?? "system");
+            return Ok(s);
+        }
+        catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = "ERR_INVALID_TRANSITION", details = ex.Message }); }
     }
 
     [HttpGet("pips")]
@@ -416,45 +501,59 @@ public sealed class ApiScoringPeopleController : ControllerBase
         return Ok(new { items, total, page, pageSize });
     }
 
-    public sealed class PipRequest { public Guid EmployeeId { get; set; } public Guid? SnapshotId { get; set; } public Guid? KpiId { get; set; } public decimal? TriggerScore { get; set; } public Guid? ManagerEmployeeId { get; set; } public DateTimeOffset? DueDateUtc { get; set; } }
+    public sealed class PipRequest { public Guid EmployeeId { get; set; } public Guid? SnapshotId { get; set; } public Guid? KpiId { get; set; } public decimal? TriggerScore { get; set; } public Guid? ManagerEmployeeId { get; set; } public DateTimeOffset? DueDateUtc { get; set; } public string? TriggerType { get; set; } public string? Notes { get; set; } }
 
     [HttpPost("pips")]
     public async Task<IActionResult> CreatePip(PipRequest req)
     {
         if (!await IsManagerOfAsync(req.EmployeeId)) return ScopeForbidden();
-        var pip = new ImprovementPlan
+        try
         {
-            EmployeeId = req.EmployeeId, SnapshotId = req.SnapshotId, KpiId = req.KpiId, TriggerType = "MANUAL",
-            TriggerScore = req.TriggerScore ?? 0m, Status = "OPEN", OpenedAtUtc = DateTimeOffset.UtcNow,
-            DueDateUtc = req.DueDateUtc ?? DateTimeOffset.UtcNow.AddDays(90), ManagerEmployeeId = req.ManagerEmployeeId ?? Guid.Empty
-        };
-        _db.ImprovementPlans.Add(pip);
-        await _db.SaveChangesAsync();
-        return Created($"/api/v1/pips/{pip.PipId}", pip);
+            var pip = await _ops.CreatePipAsync(
+                req.EmployeeId, req.ManagerEmployeeId, req.KpiId, req.SnapshotId,
+                req.TriggerType ?? "MANUAL", req.TriggerScore ?? 0m, req.DueDateUtc, req.Notes, _user.UserId ?? "system");
+            return Created($"/api/v1/pips/{pip.PipId}", pip);
+        }
+        catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = "ERR_PIP_CREATE", details = ex.Message }); }
     }
 
-    public sealed class PipActionRequest { public string Title { get; set; } = ""; public string? Description { get; set; } public DateTimeOffset? DueDateUtc { get; set; } }
+    public sealed class PipActionRequest { public string Title { get; set; } = ""; public string? Description { get; set; } public Guid? OwnerEmployeeId { get; set; } public DateTimeOffset? DueDateUtc { get; set; } }
 
     [HttpPost("pips/{pipId:guid}/actions")]
     public async Task<IActionResult> AddPipAction(Guid pipId, PipActionRequest req)
     {
-        var pip = await _db.ImprovementPlans.FirstOrDefaultAsync(p => p.PipId == pipId);
+        var pip = await _db.ImprovementPlans.AsNoTracking().FirstOrDefaultAsync(p => p.PipId == pipId);
         if (pip is null) return NotFound();
         if (!await IsManagerOfAsync(pip.EmployeeId)) return ScopeForbidden();
-        var action = new ImprovementPlanAction { ActionId = Guid.NewGuid(), PipId = pipId, Title = req.Title, DueDateUtc = req.DueDateUtc ?? DateTimeOffset.UtcNow.AddDays(30), Status = "OPEN" };
-        _db.ImprovementPlanActions.Add(action);
-        await _db.SaveChangesAsync();
-        return Created($"/api/v1/pips/{pipId}/actions/{action.ActionId}", action);
+        try
+        {
+            var action = await _ops.AddPipActionAsync(pipId, req.Title, req.Description, req.OwnerEmployeeId, req.DueDateUtc, _user.UserId ?? "system");
+            return Created($"/api/v1/pips/{pipId}/actions/{action.ActionId}", action);
+        }
+        catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = "ERR_PIP_ACTION", details = ex.Message }); }
     }
 
+    public sealed class PipCloseRequest { public string? Reason { get; set; } public string? ClosureOutcome { get; set; } public bool OverrideIncompleteActions { get; set; } }
+
     [HttpPost("pips/{pipId:guid}/close")]
-    public async Task<IActionResult> ClosePip(Guid pipId)
+    public async Task<IActionResult> ClosePip(Guid pipId, [FromBody] PipCloseRequest? req = null)
     {
-        var pip = await _db.ImprovementPlans.FirstOrDefaultAsync(p => p.PipId == pipId);
+        var pip = await _db.ImprovementPlans.AsNoTracking().FirstOrDefaultAsync(p => p.PipId == pipId);
         if (pip is null) return NotFound();
         if (!await IsManagerOfAsync(pip.EmployeeId)) return ScopeForbidden();
-        pip.Status = "CLOSED";
-        await _db.SaveChangesAsync();
-        return Ok(pip);
+        try
+        {
+            var updated = await _ops.TransitionPipAsync(
+                pipId, ScoringCodes.PipClosed,
+                req?.Reason ?? "Remediated and closed via PIP board.",
+                req?.ClosureOutcome ?? ScoringCodes.PipOutcomeRemediated,
+                req?.OverrideIncompleteActions ?? false,
+                _user.UserId ?? "system");
+            return Ok(updated);
+        }
+        catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = "ERR_PIP_CLOSE", details = ex.Message }); }
     }
 }

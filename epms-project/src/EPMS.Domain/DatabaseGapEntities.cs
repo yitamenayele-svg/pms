@@ -19,6 +19,9 @@ public class Branch
     public Guid? ParentBranchId { get; set; }
     public Guid? CurrencyId { get; set; }
     public string? TimeZoneId { get; set; }
+    public Guid? ManagerEmployeeId { get; set; }
+    public Guid? ExecutiveEmployeeId { get; set; }
+    public string? BranchType { get; set; } // HQ|REGIONAL|SATELLITE
     public DateTime? ValidFrom { get; set; }
     public DateTime? ValidTo { get; set; }
     public DateTimeOffset? ArchivedAtUtc { get; set; }

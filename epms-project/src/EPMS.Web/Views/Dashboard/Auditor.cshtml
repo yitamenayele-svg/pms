@@ -98,9 +98,13 @@
         {
             id: 'btnChain', text: 'Verify Hash Chain', icon: 'shield', type: 'success',
             onClick: function () {
-                window.epms.postJson('/api/v1/snapshots/00000000-0000-0000-0000-000000000000/verify-chain', {}).done(function (d) {
+                $.when(
+                    window.epms.postJson('/api/v1/snapshots/00000000-0000-0000-0000-000000000000/verify-chain', {}),
+                    $.getJSON('/api/v1/executive-analytics/governance-health')
+                ).done(function (cRes, hRes) {
+                    var d = cRes[0] || {}, h = hRes[0] || {};
                     $('#kChain').text(d.chainValid ? 'VALID' : 'BROKEN');
-                    $('#kChainSub').text(d.checkedEntries != null ? d.checkedEntries + ' ledger entries verified' : 'SHA-256 verification completed');
+                    $('#kChainSub').text((h.auditEntriesCount || 0) + ' ledger entries (seq #' + (h.latestAuditSeq || 0) + ')');
                     window.epms.toast(d.chainValid ? 'Audit chain integrity verified (SHA-256 continuous).' : 'Chain integrity break detected.', d.chainValid ? 'success' : 'error');
                 }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
             }

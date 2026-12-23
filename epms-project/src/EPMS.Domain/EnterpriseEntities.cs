@@ -488,6 +488,12 @@ public class LegalEntity
     public string? RegistrationNo { get; set; }
     public string? TaxId { get; set; }
     public Guid? ReportingCurrencyId { get; set; }
+    public string? ReportingCurrencyCode { get; set; }
+    public byte? FiscalYearStartMonth { get; set; }
+    public string? CalendarType { get; set; } // GC|ET
+    public Guid? HeadquartersUnitId { get; set; }
+    public Guid? ChiefExecutiveEmployeeId { get; set; }
+    public string? Description { get; set; }
     public string? DefaultTimeZoneId { get; set; }
     public DateTime? ValidFrom { get; set; }
     public DateTime? ValidTo { get; set; }

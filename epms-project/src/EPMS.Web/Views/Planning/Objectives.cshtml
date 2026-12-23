@@ -173,15 +173,23 @@
         } },
         { text: 'Return', icon: 'undo', onClick: function () {
             if (!selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; }
-            window.epms.postJson('/api/v1/objectives/' + selectedObj.objectiveId + '/transition', { action: 'RETURN' })
-                .done(function () { window.epms.toast('Objective returned for revision.'); reloadGrid(); })
-                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            window.epms.openCrud({
+                title: 'Return Objective — ' + selectedObj.objectiveCode,
+                url: '/api/v1/objectives/' + encodeURIComponent(selectedObj.objectiveId) + '/transition',
+                data: { action: 'RETURN', comment: '' },
+                fields: [{ name: 'comment', label: 'Reason for Returning', type: 'textarea', required: true, colSpan: 2, maxLength: 500 }],
+                onSaved: function () { window.epms.toast('Objective returned for revision.'); reloadGrid(); }
+            });
         } },
         { text: 'Reject', icon: 'close', type: 'danger', onClick: function () {
             if (!selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; }
-            window.epms.postJson('/api/v1/objectives/' + selectedObj.objectiveId + '/transition', { action: 'REJECT' })
-                .done(function () { window.epms.toast('Objective rejected.'); reloadGrid(); })
-                .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+            window.epms.openCrud({
+                title: 'Reject Objective — ' + selectedObj.objectiveCode,
+                url: '/api/v1/objectives/' + encodeURIComponent(selectedObj.objectiveId) + '/transition',
+                data: { action: 'REJECT', comment: '' },
+                fields: [{ name: 'comment', label: 'Reason for Rejecting', type: 'textarea', required: true, colSpan: 2, maxLength: 500 }],
+                onSaved: function () { window.epms.toast('Objective rejected.'); reloadGrid(); }
+            });
         } },
         { text: 'Delete Selected', icon: 'trash', type: 'danger', onClick: function () {
             if (!selectedObj) { window.epms.toast('Select an objective first.', 'warning'); return; }

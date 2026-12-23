@@ -1,0 +1,294 @@
+@{
+    ViewData["Title"] = "KPI Variance Alerts";
+    ViewData["PageTitle"] = "KPI Variance Alerts & Escalation Console";
+    ViewData["PageSub"] = "Evaluate active KPIs against governed tolerance thresholds, inspect period-over-period regressions, dispatch notifications, and escalate breaches into coaching PIPs.";
+}
+
+<partial name="_PageHeader" />
+
+<div class="epms-card" style="margin-bottom:16px">
+    <div class="epms-toolbar" style="margin:0;flex-wrap:wrap;gap:10px">
+        <div id="selCycle" style="min-width:220px"></div>
+        <div id="selPeriod" style="min-width:190px"></div>
+        <div id="btnScan"></div>
+        <div id="btnDispatch"></div>
+        <div id="btnPolicy"></div>
+        <div id="btnEscalatePip"></div>
+    </div>
+</div>
+
+<div class="kpi-row">
+    <div class="kpi-card"><div class="label">KPIs Evaluated</div><div class="value epms-tabular" id="kEval">—</div></div>
+    <div class="kpi-card red"><div class="label">Critical Floor Breaches</div><div class="value epms-tabular" id="kCrit">—</div></div>
+    <div class="kpi-card amber"><div class="label">Watch &amp; Regression Warnings</div><div class="value epms-tabular" id="kWarn">—</div></div>
+    <div class="kpi-card green"><div class="label">Last Dispatch (In-App / Outbox)</div><div class="value epms-tabular" id="kDisp">—</div></div>
+</div>
+
+<div class="epms-card" style="margin-bottom:16px">
+    <div class="epms-card-header">
+        <h3>Live Tolerance Breaches</h3>
+        <span id="policySummary" style="font-size:12px;color:var(--epms-muted)"></span>
+    </div>
+    <div id="breachGrid"></div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Configured Alert Rules</h3>
+        <div class="epms-toolbar" style="margin:0">
+            <div id="btnAddRule"></div>
+            <div id="btnToggleRule"></div>
+        </div>
+    </div>
+    <div id="rulesGrid"></div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var selectedCycleId = null;
+    var selectedPeriodId = null;
+    var currentPolicy = null;
+    var breachRows = [];
+    var ruleRows = [];
+
+    function renderPolicySummary(p) {
+        if (!p) return;
+        $('#policySummary').text(
+            'Critical < ' + p.criticalFloorPct + '% | Watch < ' + p.watchFloorPct +
+            '% | Max Drop <= ' + p.maxPeriodDropPts + ' pts | Auto-Email: ' + (p.autoEmailEnabled ? 'ON' : 'OFF')
+        );
+    }
+
+    var breachGrid = $('#breachGrid').dxDataGrid({
+        dataSource: [],
+        keyExpr: 'kpiId',
+        selection: { mode: 'single' },
+        columnAutoWidth: true,
+        rowAlternationEnabled: true,
+        filterRow: { visible: true },
+        searchPanel: { visible: true },
+        paging: { pageSize: 15 },
+        export: { enabled: true },
+        columns: [
+            { dataField: 'severity', caption: 'Severity', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'ruleCode', caption: 'Rule', width: 150 },
+            { dataField: 'kpiCode', caption: 'KPI Code', width: 120 },
+            { dataField: 'kpiName', caption: 'KPI Name', minWidth: 220 },
+            { dataField: 'perspectiveCode', caption: 'Perspective', width: 110 },
+            { dataField: 'scorePct', caption: 'Score %', width: 105, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+            { dataField: 'periodDeltaPts', caption: 'Period Delta', width: 115, alignment: 'right', customizeText: function (i) { return i.value == null ? '—' : ((i.value >= 0 ? '+' : '') + Number(i.value).toFixed(1) + ' pts'); } },
+            { dataField: 'ownerName', caption: 'Owner', width: 160, customizeText: function (i) { return i.value || 'Unassigned'; } },
+            { dataField: 'summary', caption: 'Evaluation Detail', minWidth: 260 }
+        ],
+        onRowDblClick: function (e) {
+            if (!e.data) return;
+            var r = e.data;
+            window.epms.openDetail('Alert Breach Detail — ' + r.kpiCode, [
+                { label: 'KPI', value: r.kpiCode + ' — ' + r.kpiName },
+                { label: 'Perspective', value: r.perspectiveName + ' (' + r.perspectiveCode + ')' },
+                { label: 'Severity', html: window.epms.statusBadge(r.severity) },
+                { label: 'Rule Triggered', value: r.ruleCode },
+                { label: 'Current Score', html: window.epms.ragBadge(r.scorePct) },
+                { label: 'Prior Period Score', value: r.previousScorePct == null ? 'No prior period' : Number(r.previousScorePct).toFixed(1) + '%' },
+                { label: 'Actual / Target', value: (r.actualValue == null ? '—' : r.actualValue) + ' / ' + (r.targetValue == null ? '—' : r.targetValue) + ' ' + (r.unitOfMeasure || '') },
+                { label: 'Owner', value: (r.ownerName || 'Unassigned') + (r.ownerEmail ? ' (' + r.ownerEmail + ')' : '') },
+                { label: 'Unit', value: r.ownerUnitName || '—' },
+                { label: 'Summary', value: r.summary }
+            ]);
+        }
+    }).dxDataGrid('instance');
+
+    var rulesGrid = $('#rulesGrid').dxDataGrid({
+        dataSource: [],
+        keyExpr: 'alertRuleId',
+        selection: { mode: 'single' },
+        columnAutoWidth: true,
+        rowAlternationEnabled: true,
+        columns: [
+            { dataField: 'ruleName', caption: 'Rule Name', minWidth: 200 },
+            { dataField: 'entityType', caption: 'Entity', width: 110 },
+            { dataField: 'severity', caption: 'Severity', width: 110, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+            { dataField: 'criticalFloorPct', caption: 'Critical < %', width: 115, alignment: 'right' },
+            { dataField: 'watchFloorPct', caption: 'Watch < %', width: 110, alignment: 'right' },
+            { dataField: 'maxRegressionDropPts', caption: 'Max Drop pts', width: 120, alignment: 'right' },
+            { dataField: 'isActive', caption: 'Active', dataType: 'boolean', width: 90 },
+            { dataField: 'lastEvaluatedAtUtc', caption: 'Last Evaluated', dataType: 'datetime', width: 165 }
+        ]
+    }).dxDataGrid('instance');
+
+    function runScan(persist) {
+        var qs = [];
+        if (selectedCycleId) qs.push('cycleId=' + encodeURIComponent(selectedCycleId));
+        if (selectedPeriodId) qs.push('periodId=' + encodeURIComponent(selectedPeriodId));
+        qs.push('persistNotifications=' + (persist ? 'true' : 'false'));
+        $.getJSON('/api/v1/operations/alerts/scan?' + qs.join('&')).done(function (res) {
+            currentPolicy = res.policy;
+            renderPolicySummary(currentPolicy);
+            breachRows = res.breaches || [];
+            breachGrid.option('dataSource', breachRows);
+            $('#kEval').text(res.evaluatedKpiCount != null ? res.evaluatedKpiCount : 0);
+            $('#kCrit').text(res.criticalCount != null ? res.criticalCount : 0);
+            $('#kWarn').text(res.warningCount != null ? res.warningCount : 0);
+            if (persist) {
+                $('#kDisp').text((res.dispatchedNotifications || 0) + ' / ' + (res.queuedOutboxEvents || 0));
+                window.epms.toast('Dispatched ' + (res.dispatchedNotifications || 0) + ' in-app alert(s) and queued ' + (res.queuedOutboxEvents || 0) + ' outbox event(s).');
+                window.epms.refreshNotifications(false);
+                loadRules();
+            } else {
+                $('#kDisp').text('Dry run');
+            }
+        }).fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    function loadRules() {
+        $.getJSON('/api/v1/operations/alerts/rules').done(function (rows) {
+            ruleRows = rows || [];
+            rulesGrid.option('dataSource', ruleRows);
+        });
+    }
+
+    var selCycle = $('#selCycle').dxSelectBox({
+        placeholder: 'Active Cycle',
+        valueExpr: 'id',
+        displayExpr: 'text',
+        searchEnabled: true,
+        onValueChanged: function (e) {
+            selectedCycleId = e.value || null;
+            selectedPeriodId = null;
+            loadPeriods(selectedCycleId);
+        }
+    }).dxSelectBox('instance');
+
+    var selPeriod = $('#selPeriod').dxSelectBox({
+        placeholder: 'Latest Period',
+        valueExpr: 'periodId',
+        displayExpr: 'label',
+        showClearButton: true,
+        onValueChanged: function (e) {
+            selectedPeriodId = e.value || null;
+            runScan(false);
+        }
+    }).dxSelectBox('instance');
+
+    function loadPeriods(cycleId) {
+        if (!cycleId) { selPeriod.option({ items: [], value: null }); runScan(false); return; }
+        $.getJSON('/api/v1/executive-analytics/periods-by-cycle?cycleId=' + encodeURIComponent(cycleId)).done(function (items) {
+            var list = (items || []).map(function (p) { return { periodId: p.periodId, label: p.periodCode + ' (' + p.periodType + ')' }; });
+            selPeriod.option({ items: list, value: list.length ? list[list.length - 1].periodId : null });
+            if (!list.length) runScan(false);
+        }).fail(function () { runScan(false); });
+    }
+
+    $('#btnScan').dxButton({ text: 'Scan Breaches', icon: 'find', type: 'default', onClick: function () { runScan(false); } });
+    $('#btnDispatch').dxButton({
+        text: 'Dispatch Alerts', icon: 'bell', type: 'danger',
+        onClick: function () {
+            window.epms.confirmAction('Dispatch KPI Breach Alerts', 'Send in-app notifications (deduplicated within 24h) and queue outbound emails for all current breaches?', function () {
+                runScan(true);
+            });
+        }
+    });
+
+    $('#btnPolicy').dxButton({
+        text: 'Tolerance Policy', icon: 'preferences',
+        onClick: function () {
+            $.getJSON('/api/v1/operations/alerts/policy').done(function (pol) {
+                window.epms.openCrud({
+                    title: 'KPI Alert Tolerance Policy',
+                    url: '/api/v1/operations/alerts/policy',
+                    method: 'PUT',
+                    data: pol,
+                    fields: [
+                        { name: 'criticalFloorPct', label: 'Critical Floor (%)', type: 'number', required: true, min: 0, max: 100 },
+                        { name: 'watchFloorPct', label: 'Watch Floor (%)', type: 'number', required: true, min: 0, max: 100 },
+                        { name: 'maxPeriodDropPts', label: 'Max Period Drop (pts, <= 0)', type: 'number', required: true, min: -100, max: 0 },
+                        { name: 'ccExecutiveEmail', label: 'Executive CC Email', maxLength: 200 },
+                        { name: 'autoEmailEnabled', label: 'Queue Auto-Email via Outbox', type: 'boolean' },
+                        { name: 'liveMonitorEnabled', label: 'Live Monitor Enabled', type: 'boolean' }
+                    ],
+                    onSaved: function () { runScan(false); }
+                });
+            });
+        }
+    });
+
+    $('#btnEscalatePip').dxButton({
+        text: 'Escalate to PIP', icon: 'warning',
+        onClick: function () {
+            var r = breachGrid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select a breached KPI row first.', 'warning'); return; }
+            window.epms.lookupItems('employees').done(function (emps) {
+                var items = (emps || []).map(function (e) { return { id: e.id, text: (e.code ? e.code + ' — ' : '') + e.label }; });
+                window.epms.openCrud({
+                    title: 'Escalate ' + r.kpiCode + ' Breach to PIP',
+                    url: '/api/v1/operations/alerts/escalate-to-pip',
+                    fields: [
+                        { name: 'employeeId', label: 'Responsible Employee', type: 'select', required: true, items: items },
+                        { name: 'triggerScore', label: 'Trigger Score %', type: 'number', required: true, min: 0, max: 200 },
+                        { name: 'dueDateUtc', label: 'Target Closure Date', type: 'date' },
+                        { name: 'notes', label: 'Escalation Context', type: 'textarea' }
+                    ],
+                    data: {
+                        kpiId: r.kpiId,
+                        employeeId: r.ownerEmployeeId || null,
+                        triggerScore: r.scorePct,
+                        notes: r.summary
+                    },
+                    onSaved: function () { window.epms.toast('PIP opened from KPI breach.'); }
+                });
+            });
+        }
+    });
+
+    $('#btnAddRule').dxButton({
+        text: 'Add Alert Rule', icon: 'add', type: 'success',
+        onClick: function () {
+            window.epms.openCrud({
+                title: 'Create Alert Rule',
+                url: '/api/v1/operations/alerts/rules',
+                fields: [
+                    { name: 'ruleName', label: 'Rule Name', required: true, maxLength: 160 },
+                    { name: 'entityType', label: 'Entity Type', type: 'select', required: true, items: [{ id: 'KPI', text: 'KPI' }, { id: 'Scorecard', text: 'Scorecard' }, { id: 'Initiative', text: 'Initiative' }] },
+                    { name: 'severity', label: 'Severity', type: 'select', required: true, items: [{ id: 'INFO', text: 'INFO' }, { id: 'WARNING', text: 'WARNING' }, { id: 'CRITICAL', text: 'CRITICAL' }] },
+                    { name: 'criticalFloorPct', label: 'Critical Floor (%)', type: 'number', min: 0, max: 100 },
+                    { name: 'watchFloorPct', label: 'Watch Floor (%)', type: 'number', min: 0, max: 100 },
+                    { name: 'maxRegressionDropPts', label: 'Max Regression Drop (pts)', type: 'number', min: -100, max: 0 },
+                    { name: 'conditionExpression', label: 'Condition Expression', type: 'textarea' },
+                    { name: 'isActive', label: 'Active', type: 'boolean' }
+                ],
+                data: { entityType: 'KPI', severity: 'WARNING', isActive: true, criticalFloorPct: 70, watchFloorPct: 80, maxRegressionDropPts: -2 },
+                onSaved: loadRules
+            });
+        }
+    });
+
+    $('#btnToggleRule').dxButton({
+        text: 'Toggle Active', icon: 'refresh',
+        onClick: function () {
+            var r = rulesGrid.getSelectedRowsData()[0];
+            if (!r) { window.epms.toast('Select an alert rule first.', 'warning'); return; }
+            var payload = {
+                ruleName: r.ruleName, entityType: r.entityType, conditionExpression: r.conditionExpression,
+                severity: r.severity, isActive: !r.isActive, watchFloorPct: r.watchFloorPct,
+                criticalFloorPct: r.criticalFloorPct, maxRegressionDropPts: r.maxRegressionDropPts
+            };
+            $.ajax({
+                url: '/api/v1/operations/alerts/rules/' + r.alertRuleId,
+                type: 'PUT', contentType: 'application/json', data: JSON.stringify(payload)
+            }).done(function () { window.epms.toast('Rule updated.'); loadRules(); })
+              .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+        }
+    });
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        var items = (cycles || []).map(function (c) { return { id: c.id, text: (c.code ? c.code + ' — ' : '') + c.label }; });
+        selCycle.option('items', items);
+        if (items.length) selCycle.option('value', items[0].id);
+        else runScan(false);
+    }).fail(function () { runScan(false); });
+
+    loadRules();
+})();
+</script>
+}

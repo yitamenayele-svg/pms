@@ -1,0 +1,357 @@
+@{
+    ViewData["Title"] = "Executive Scorecards & Analytics";
+    ViewData["PageTitle"] = "Executive Scorecards & Analytics Hub";
+    ViewData["PageSub"] = "Live database-backed DevExpress charts, circular gauges, balanced scorecard perspectives, tie-aware branch rankings, and period-close governance health.";
+    ViewData["ToolbarSlots"] = new[] { "fCycle", "fPeriod", "btnRefresh", "btnBoardCsv", "btnBoardPdf" };
+    ViewData["HeaderLinks"] = new (string, string)[] { ("Reports Centre", "/Reports/Centre"), ("Analytics Explorer", "/Reports/Explorer") };
+    ViewData["Kpis"] = new (string, string, string, string, string)[]
+    {
+        ("kOverall", "Overall Unit Score", "kOverallSub", "Latest finalized snapshots", "green"),
+        ("kCompleteness", "Avg Completeness", "kCompSub", "Finalized unit scorecards", "blue"),
+        ("kUnitsScored", "Units Finalized", "kUnitsSub", "Active vs. unscored", "amber"),
+        ("kEmpScored", "Employees Finalized", "kEmpSub", "Personal scorecards", ""),
+        ("kWatchlist", "Watchlist (<80%)", "kWatchSub", "Units needing attention", "rose"),
+        ("kOpenBlockers", "Governance Blockers", "kBlockSub", "Unverified / Open sessions", "lavender")
+    };
+}
+
+<partial name="_PageHeader" />
+<partial name="_KpiRow" />
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Overall Score &amp; Completeness Gauges</h3>
+            <span class="badge blue" id="scCycleBadge">Loading…</span>
+        </div>
+        <div class="epms-gauge-row">
+            <div id="gaugeOverallScore" class="epms-gauge-cell"></div>
+            <div id="gaugeCompleteness" class="epms-gauge-cell"></div>
+        </div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Unit RAG Distribution</h3>
+            <span class="epms-muted" style="font-size:12px">Includes unscored active units</span>
+        </div>
+        <div id="ragPieChart"></div>
+    </div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Balanced Scorecard Perspective Attainment</h3>
+            <span class="epms-muted" style="font-size:12px">Real snapshot KPI lines</span>
+        </div>
+        <div id="perspBarChart"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Period-by-Period Score &amp; Completeness Trend</h3>
+            <span class="epms-muted" style="font-size:12px">Cycle progression</span>
+        </div>
+        <div id="trendComboChart"></div>
+    </div>
+</div>
+
+<div class="epms-card">
+    <div class="epms-card-header">
+        <h3>Live Organizational Unit Scorecard Ranking</h3>
+        <span class="epms-muted" style="font-size:12px">Click any unit row to inspect completeness, variance vs. mean, and prior-period delta</span>
+    </div>
+    <div id="branchRankingChart" style="margin-bottom:14px"></div>
+    <div id="branchRankingGrid"></div>
+</div>
+
+<div class="epms-grid-2">
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Governance &amp; Period-Close Health</h3>
+            <a href="/Scoring/UnitScorecard" style="font-size:12.5px;color:var(--epms-teal);font-weight:600;text-decoration:none">Period Close &rarr;</a>
+        </div>
+        <div id="govHealthChart"></div>
+    </div>
+    <div class="epms-card">
+        <div class="epms-card-header">
+            <h3>Watchlist Units (&lt;80%)</h3>
+            <a href="/Scoring/Snapshots" style="font-size:12.5px;color:var(--epms-teal);font-weight:600;text-decoration:none">Snapshots &rarr;</a>
+        </div>
+        <div id="watchlistGrid"></div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+(function () {
+    var cycleBox, periodBox;
+    var selectedCycleId = null, selectedPeriodId = null;
+    var latestOverview = null, latestRanking = [], latestHealth = null;
+
+    function fmtPct(v, digits) {
+        return (v == null || isNaN(Number(v))) ? '—' : Number(v).toFixed(digits == null ? 1 : digits) + '%';
+    }
+
+    function fmtSigned(v) {
+        if (v == null || isNaN(Number(v))) return '—';
+        var n = Number(v);
+        return (n >= 0 ? '+' : '') + n.toFixed(2) + ' pts';
+    }
+
+    function renderOverview(d) {
+        latestOverview = d;
+        $('#scCycleBadge').text((d.cycleLabel || 'No Cycle') + ' · ' + (d.periodLabel || 'All Periods'));
+        $('#kOverall').text(fmtPct(d.overallScorePct, 2));
+        $('#kOverallSub').text(d.priorPeriodDelta != null ? ('vs prior: ' + fmtSigned(d.priorPeriodDelta)) : 'No prior period comparison');
+        $('#kCompleteness').text(fmtPct(d.avgCompletenessPct, 1));
+        $('#kCompSub').text((d.waivedSnapshotsCount || 0) + ' waived · ' + (d.restatedSnapshotsCount || 0) + ' restated');
+        $('#kUnitsScored').text((d.finalizedUnitsCount || 0) + ' / ' + (d.totalActiveUnits || 0));
+        $('#kUnitsSub').text((d.unscoredUnitsCount || 0) + ' unscored active unit(s)');
+        $('#kEmpScored').text(d.finalizedEmployeesCount || 0);
+        $('#kWatchlist').text((d.watchlistUnits || []).length);
+
+        window.epms.gauge('#gaugeOverallScore', d.overallScorePct, {
+            title: 'Mean Finalized Unit Score',
+            subtitle: d.overallScorePct == null ? 'No finalized data' : fmtPct(d.overallScorePct, 2),
+            max: 120
+        });
+        window.epms.gauge('#gaugeCompleteness', d.avgCompletenessPct, {
+            title: 'Mean Completeness %',
+            subtitle: d.avgCompletenessPct == null ? 'No finalized data' : fmtPct(d.avgCompletenessPct, 1),
+            max: 100
+        });
+
+        var ragData = (d.ragDistribution || []).filter(function (x) { return x.count > 0; });
+        if (ragData.length === 0) {
+            $('#ragPieChart').html('<div class="epms-empty">No unit data available for the selected cycle/period.</div>');
+        } else {
+            $('#ragPieChart').empty().dxPieChart({
+                dataSource: ragData,
+                type: 'doughnut',
+                height: 260,
+                palette: ['#16a34a', '#0284c7', '#d97706', '#dc2626', '#94a3b8'],
+                series: [{
+                    argumentField: 'label',
+                    valueField: 'count',
+                    label: { visible: true, connector: { visible: true }, customizeText: function (pt) { return pt.argumentText + ': ' + pt.valueText; } }
+                }],
+                legend: { verticalAlignment: 'bottom', horizontalAlignment: 'center' },
+                tooltip: { enabled: true }
+            });
+        }
+
+        var perspRows = d.byPerspective || [];
+        if (!perspRows.length) {
+            $('#perspBarChart').html('<div class="epms-empty">No active perspectives configured for this cycle.</div>');
+        } else {
+            window.epms.chart('#perspBarChart', {
+                dataSource: perspRows,
+                height: 280,
+                commonSeriesSettings: { argumentField: 'perspectiveName', type: 'bar' },
+                series: [
+                    { valueField: 'avgAchievementPct', name: 'Avg Achievement %', color: '#16a34a' },
+                    { valueField: 'weightPct', name: 'Target Weight %', color: '#94a3b8' }
+                ],
+                valueAxis: { min: 0, max: 120, title: { text: '%' } },
+                legend: { verticalAlignment: 'bottom', horizontalAlignment: 'center' },
+                tooltip: { enabled: true, shared: true }
+            });
+        }
+
+        $('#watchlistGrid').dxDataGrid({
+            dataSource: d.watchlistUnits || [],
+            keyExpr: 'unitId',
+            showBorders: true,
+            rowAlternationEnabled: true,
+            noDataText: 'No finalized units are currently below the 80% threshold.',
+            paging: { pageSize: 6 },
+            columns: [
+                { dataField: 'rank', caption: '#', width: 55, alignment: 'right' },
+                { dataField: 'unitName', caption: 'Unit', minWidth: 160 },
+                { dataField: 'finalScore', caption: 'Score', width: 105, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                { dataField: 'varianceVsMean', caption: 'vs Mean', width: 95, alignment: 'right', customizeText: function (i) { return fmtSigned(i.value); } },
+                { dataField: 'completenessPct', caption: 'Complete %', width: 105, alignment: 'right', format: '#,##0.0' }
+            ]
+        });
+    }
+
+    function renderRanking(rows) {
+        latestRanking = rows || [];
+        if (!latestRanking.length) {
+            $('#branchRankingChart').html('<div class="epms-empty">No finalized unit scorecards found for this cycle/period.</div>');
+        } else {
+            window.epms.chart('#branchRankingChart', {
+                dataSource: latestRanking.slice(0, 15),
+                height: 270,
+                commonSeriesSettings: { argumentField: 'unitName', type: 'bar', color: '#2563eb' },
+                series: [{ valueField: 'finalScore', name: 'Final Score %' }],
+                argumentAxis: { label: { rotationAngle: -22, overlappingBehavior: 'rotate' } },
+                valueAxis: { min: 0, max: 120, title: { text: 'Score %' } },
+                legend: { visible: false },
+                tooltip: { enabled: true }
+            });
+        }
+
+        $('#branchRankingGrid').dxDataGrid({
+            dataSource: latestRanking,
+            keyExpr: 'unitId',
+            showBorders: true,
+            rowAlternationEnabled: true,
+            filterRow: { visible: true },
+            searchPanel: { visible: true, width: 220 },
+            paging: { pageSize: 10 },
+            columns: [
+                { dataField: 'rank', caption: 'Rank', width: 70, alignment: 'right' },
+                { dataField: 'unitCode', caption: 'Code', width: 110 },
+                { dataField: 'unitName', caption: 'Organizational Unit', minWidth: 200 },
+                { dataField: 'finalScore', caption: 'Final Score', width: 120, alignment: 'right', cellTemplate: function (c, i) { c.html(window.epms.ragBadge(i.value)); } },
+                { dataField: 'finalRating', caption: 'Rating', width: 80, alignment: 'right' },
+                { dataField: 'varianceVsMean', caption: 'vs Mean', width: 110, alignment: 'right', customizeText: function (i) { return fmtSigned(i.value); } },
+                { dataField: 'priorPeriodDelta', caption: 'Prior Delta', width: 115, alignment: 'right', customizeText: function (i) { return fmtSigned(i.value); } },
+                { dataField: 'completenessPct', caption: 'Complete %', width: 115, alignment: 'right', dataType: 'number', format: '#,##0.0' },
+                { dataField: 'band', caption: 'Band', width: 115, cellTemplate: function (c, i) { c.html(window.epms.statusBadge(i.value)); } },
+                { dataField: 'isWaivedCompleteness', caption: 'Waived', dataType: 'boolean', width: 85 }
+            ],
+            onRowClick: function (ev) {
+                if (!ev.data) return;
+                var r = ev.data;
+                window.epms.openReviewDrawer({
+                    kicker: 'Ranked Unit Scorecard · #' + r.rank,
+                    title: r.unitCode + ' — ' + r.unitName,
+                    score: r.finalScore,
+                    badgeHtml: window.epms.statusBadge(r.band),
+                    deltaText: 'vs Mean: ' + fmtSigned(r.varianceVsMean),
+                    fields: [
+                        { label: 'Final Rating', value: r.finalRating + ' / 5' },
+                        { label: 'Completeness', value: fmtPct(r.completenessPct, 1) },
+                        { label: 'Prior Period Delta', value: fmtSigned(r.priorPeriodDelta) },
+                        { label: 'Snapshot Version', value: 'v' + r.snapshotVersion }
+                    ],
+                    actions: [{ text: 'Open Unit Scorecard', icon: 'chart', type: 'default', onClick: function () { location.href = '/Scoring/UnitScorecard'; } }]
+                });
+            }
+        });
+    }
+
+    function renderTrend(points) {
+        var rows = points || [];
+        if (!rows.length) {
+            $('#trendComboChart').html('<div class="epms-empty">No fiscal periods available for trend plotting.</div>');
+            return;
+        }
+        window.epms.chart('#trendComboChart', {
+            dataSource: rows,
+            height: 280,
+            commonSeriesSettings: { argumentField: 'label' },
+            series: [
+                { valueField: 'avgScore', name: 'Avg Final Score %', type: 'spline', color: '#16a34a', point: { visible: true, size: 6 } },
+                { valueField: 'completenessPct', name: 'Completeness %', type: 'line', color: '#0284c7', dashStyle: 'dash', point: { visible: false } }
+            ],
+            valueAxis: { min: 0, max: 120, title: { text: '%' } },
+            legend: { verticalAlignment: 'bottom', horizontalAlignment: 'center' },
+            tooltip: { enabled: true, shared: true }
+        });
+    }
+
+    function renderGovernanceHealth(h) {
+        latestHealth = h;
+        var blockers = (h.submittedUnverifiedActualsCount || 0) + (h.openCalibrationSessionsCount || 0) + (h.tamperedEvidenceCount || 0) + (h.overdueTasksCount || 0);
+        $('#kOpenBlockers').text(blockers);
+        $('#kBlockSub').text((h.auditEntriesCount || 0) + ' audit entries · seq #' + (h.latestAuditSeq || 0));
+
+        var metrics = [
+            { item: 'Draft/Returned Actuals', count: h.draftActualsCount || 0 },
+            { item: 'Unverified Actuals', count: h.submittedUnverifiedActualsCount || 0 },
+            { item: 'Open Calibration', count: h.openCalibrationSessionsCount || 0 },
+            { item: 'Overdue Tasks', count: h.overdueTasksCount || 0 },
+            { item: 'Tampered Evidence', count: h.tamperedEvidenceCount || 0 },
+            { item: 'Critical Risks', count: h.criticalRisksCount || 0 },
+            { item: 'Active PIPs', count: h.activePipsCount || 0 }
+        ];
+        window.epms.chart('#govHealthChart', {
+            dataSource: metrics,
+            height: 265,
+            rotated: true,
+            commonSeriesSettings: { argumentField: 'item', type: 'bar', color: '#d97706' },
+            series: [{ valueField: 'count', name: 'Items' }],
+            legend: { visible: false },
+            tooltip: { enabled: true }
+        });
+    }
+
+    function loadAll() {
+        var qs = [];
+        if (selectedCycleId) qs.push('cycleId=' + encodeURIComponent(selectedCycleId));
+        if (selectedPeriodId) qs.push('periodId=' + encodeURIComponent(selectedPeriodId));
+        var q = qs.length ? '?' + qs.join('&') : '';
+
+        $.getJSON('/api/v1/executive-analytics/scorecard-overview' + q).done(renderOverview);
+        $.getJSON('/api/v1/executive-analytics/branch-ranking' + q).done(renderRanking);
+        $.getJSON('/api/v1/executive-analytics/trend-series' + (selectedCycleId ? '?cycleId=' + encodeURIComponent(selectedCycleId) : '')).done(renderTrend);
+        $.getJSON('/api/v1/executive-analytics/governance-health' + q).done(renderGovernanceHealth);
+    }
+
+    function loadPeriodsForCycle(cycleId, thenLoad) {
+        $.getJSON('/api/v1/executive-analytics/periods-by-cycle' + (cycleId ? '?cycleId=' + encodeURIComponent(cycleId) : '')).done(function (ps) {
+            var list = [{ id: null, label: 'All Periods in Cycle' }].concat(ps || []);
+            periodBox.option('dataSource', list);
+            selectedPeriodId = null;
+            periodBox.option('value', null);
+            if (thenLoad) loadAll();
+        });
+    }
+
+    function exportPack(format) {
+        var rows = latestRanking.map(function (r) {
+            return { Rank: r.rank, Code: r.unitCode, Unit: r.unitName, FinalScore: r.finalScore, Rating: r.finalRating, CompletenessPct: r.completenessPct, VarianceVsMean: r.varianceVsMean, Band: r.band };
+        });
+        window.epms.exportBoardPack({
+            format: format,
+            title: 'EPMS Executive Scorecards & Analytics Pack',
+            subtitle: (latestOverview ? latestOverview.cycleLabel + ' · ' + latestOverview.periodLabel : 'Active Scope'),
+            filename: 'EPMS_Executive_Scorecards_Pack',
+            badgeSub: 'SCORECARDS',
+            summaryCards: [
+                { label: 'Overall Score', value: latestOverview ? fmtPct(latestOverview.overallScorePct, 2) : '—' },
+                { label: 'Completeness', value: latestOverview ? fmtPct(latestOverview.avgCompletenessPct, 1) : '—' },
+                { label: 'Units Finalized', value: latestOverview ? (latestOverview.finalizedUnitsCount + '/' + latestOverview.totalActiveUnits) : '0/0' },
+                { label: 'Blockers', value: $('#kOpenBlockers').text() }
+            ],
+            sections: [{ heading: '1. Ranked Unit Scorecards', columns: ['Rank', 'Code', 'Unit', 'FinalScore', 'Rating', 'CompletenessPct', 'VarianceVsMean', 'Band'], rows: rows }],
+            csvRows: rows
+        });
+    }
+
+    cycleBox = $('#fCycle').dxSelectBox({
+        dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 210, placeholder: 'Select Cycle', searchEnabled: true,
+        onValueChanged: function (e) {
+            selectedCycleId = e.value;
+            loadPeriodsForCycle(selectedCycleId, true);
+        }
+    }).dxSelectBox('instance');
+
+    periodBox = $('#fPeriod').dxSelectBox({
+        dataSource: [], valueExpr: 'id', displayExpr: 'label', width: 210, placeholder: 'All Periods', searchEnabled: true,
+        onValueChanged: function (e) {
+            selectedPeriodId = e.value;
+            loadAll();
+        }
+    }).dxSelectBox('instance');
+
+    $('#btnRefresh').dxButton({ text: 'Refresh', icon: 'refresh', type: 'default', onClick: loadAll });
+    $('#btnBoardCsv').dxButton({ text: 'Board CSV', icon: 'exportxlsx', stylingMode: 'outlined', onClick: function () { exportPack('csv'); } });
+    $('#btnBoardPdf').dxButton({ text: 'Board PDF', icon: 'exportpdf', type: 'success', onClick: function () { exportPack('pdf'); } });
+
+    window.epms.lookupItems('cycles').done(function (cycles) {
+        var list = cycles || [];
+        cycleBox.option('dataSource', list);
+        if (list.length) {
+            selectedCycleId = list[0].id;
+            cycleBox.option('value', selectedCycleId);
+        } else {
+            loadAll();
+        }
+    });
+})();
+</script>
+}

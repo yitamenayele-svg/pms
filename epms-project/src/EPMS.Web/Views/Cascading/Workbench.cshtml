@@ -150,7 +150,8 @@
             { dataField: 'contributionWeightPct', caption: 'Weight %', width: 100, alignment: 'right', dataType: 'number', format: '#,##0.00' },
             { dataField: 'allocatedTargetValue', caption: 'Allocated Target', width: 130, alignment: 'right', dataType: 'number', format: '#,##0.##' },
             { dataField: 'allocationSharePct', caption: 'Share %', width: 100, alignment: 'right', dataType: 'number', format: '#,##0.00' },
-            { dataField: 'approvalStatus', caption: 'Status', width: 115, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } }
+            { dataField: 'approvalStatus', caption: 'Status', width: 115, cellTemplate: function (el, info) { el.html(window.epms.statusBadge(info.value)); } },
+            { dataField: 'returnedReason', caption: 'Return / Reject Reason', minWidth: 160 }
         ],
         onSelectionChanged: function (e) { selectedLink = (e.selectedRowsData || [])[0] || null; },
         onRowDblClick: function (e) {
@@ -166,7 +167,10 @@
                 { label: 'Contribution Weight %', value: r.contributionWeightPct != null ? r.contributionWeightPct + '%' : '—' },
                 { label: 'Allocated Target', value: r.allocatedTargetValue },
                 { label: 'Allocation Share %', value: r.allocationSharePct != null ? r.allocationSharePct + '%' : '—' },
-                { label: 'Approval Status', html: window.epms.statusBadge(r.approvalStatus) }
+                { label: 'Approval Status', html: window.epms.statusBadge(r.approvalStatus) },
+                { label: 'Submitted By', value: r.submittedBy || '—' },
+                { label: 'Approved By', value: r.approvedBy || '—' },
+                { label: 'Return / Reject Reason', value: r.returnedReason || '—' }
             ]);
         }
     });
@@ -190,23 +194,30 @@
         }
     }).dxSelectBox('instance');
 
+    var parentKpiLookup = [];
     var parentObjBox = $('#fParentObj').dxSelectBox({
         dataSource: [], displayExpr: 'label', valueExpr: 'id', searchEnabled: true, placeholder: 'Parent objective', width: 290,
         onValueChanged: function (e) {
-            if (!e.value) { parentKpiBox.option({ dataSource: [], value: null }); return; }
+            if (!e.value) { parentKpiLookup = []; parentKpiBox.option({ dataSource: [], value: null }); updateSummary(); return; }
             window.epms.lookupItems('kpis', e.value, currentCascadePersp).done(function (kpis) {
-                parentKpiBox.option({ dataSource: (kpis || []).map(function (k) { return { id: k.id, code: k.code, label: k.code + ' — ' + k.label, perspectiveId: k.perspectiveId }; }), value: null });
+                parentKpiLookup = (kpis || []).map(function (k) {
+                    return { id: k.id, code: k.code, label: k.code + ' — ' + k.label, perspectiveId: k.perspectiveId, annualTargetValue: k.annualTargetValue, unitOfMeasure: k.unitOfMeasure };
+                });
+                parentKpiBox.option({ dataSource: parentKpiLookup, value: null });
+                updateSummary();
             });
             updateSummary();
         }
     }).dxSelectBox('instance');
 
     var parentKpiBox = $('#fParentKpi').dxSelectBox({
-        dataSource: [], displayExpr: 'label', valueExpr: 'id', searchEnabled: true, showClearButton: true, placeholder: 'Parent KPI (optional)', width: 250
+        dataSource: [], displayExpr: 'label', valueExpr: 'id', searchEnabled: true, showClearButton: true, placeholder: 'Parent KPI (optional)', width: 250,
+        onValueChanged: function () { updateSummary(); }
     }).dxSelectBox('instance');
 
     var modeBox = $('#fMode').dxSelectBox({
-        dataSource: ['ALLOCATED_VOLUME', 'SCORE_CONTRIBUTION', 'SHARED_JOINT'], value: 'ALLOCATED_VOLUME', width: 195
+        dataSource: ['ALLOCATED_VOLUME', 'SCORE_CONTRIBUTION', 'SHARED_JOINT'], value: 'ALLOCATED_VOLUME', width: 195,
+        onValueChanged: function () { updateSummary(); }
     }).dxSelectBox('instance');
 
     function applyPerspectiveFilterToCascade() {
@@ -288,8 +299,11 @@
 
     function updateSummary() {
         var pObj = parentObjBox ? parentObjBox.option('value') : null;
+        var pKpiId = parentKpiBox ? parentKpiBox.option('value') : null;
+        var mode = modeBox ? modeBox.option('value') : 'ALLOCATED_VOLUME';
+        var pKpi = pKpiId ? parentKpiLookup.find(function (k) { return k.id === pKpiId; }) : null;
         var ch = collectChildren();
-        if (!ch.length) { $('#allocSummary').text('Add at least one child objective row.'); return; }
+        if (!ch.length) { $('#allocSummary').text('Add at least one child objective row. Incomplete entries can be saved with Save as Draft.'); return; }
         var w = ch.reduce(function (a, c) { return a + c.contributionWeightPct; }, 0);
         var t = ch.reduce(function (a, c) { return a + c.allocatedTargetValue; }, 0);
         var s = ch.reduce(function (a, c) { return a + c.allocationSharePct; }, 0);
@@ -300,7 +314,22 @@
             if (seen[c.childObjectiveId]) warn.push('Duplicate child objective.');
             seen[c.childObjectiveId] = true;
         });
+        if (s > 100.01) warn.push('Share sum (' + s.toFixed(2) + '%) exceeds 100%.');
         var summary = 'Children: ' + ch.length + ' · Sum Contribution Weight: ' + w.toFixed(2) + '% · Sum Allocated Target: ' + t.toFixed(2) + ' · Sum Share: ' + s.toFixed(2) + '%';
+        if (pKpi && pKpi.annualTargetValue != null) {
+            var pVal = Number(pKpi.annualTargetValue);
+            var diff = t - pVal;
+            var uom = pKpi.unitOfMeasure ? (' ' + pKpi.unitOfMeasure) : '';
+            summary += ' · Parent Target: ' + pVal.toFixed(2) + uom;
+            if (mode === 'ALLOCATED_VOLUME') {
+                var eps = Math.max(0.01, Math.abs(pVal) * 0.0001);
+                if (Math.abs(diff) <= eps) {
+                    summary += ' (Reconciled)';
+                } else {
+                    warn.push('Target variance ' + (diff > 0 ? '+' : '') + diff.toFixed(2) + uom + ' vs parent KPI.');
+                }
+            }
+        }
         if (warn.length) summary += ' — Warning: ' + warn.join(' ');
         $('#allocSummary').text(summary);
     }
@@ -309,32 +338,38 @@
     addChildRow();
 
     $('#btnSaveDraft').dxButton({
-        text: 'Save as Draft', icon: 'save', onClick: function () {
+        text: 'Save All as Draft', icon: 'save', onClick: function () {
             var cycleId = cycleBox.option('value');
-            if (!cycleId) { window.epms.toast('Select a planning cycle to save a draft.', 'warning'); return; }
+            if (!cycleId) { window.epms.toast('Select a planning cycle to save drafts.', 'warning'); return; }
             var parentObjectiveId = parentObjBox.option('value') || null;
+            if (!parentObjectiveId) { window.epms.toast('Select a Parent Objective to save draft rows.', 'warning'); return; }
             var parentKpiId = parentKpiBox.option('value') || null;
             var cascadeMode = modeBox.option('value') || 'ALLOCATED_VOLUME';
             var children = collectChildren();
-            var first = children.length ? children[0] : {};
+            if (!children.length) { window.epms.toast('Select at least one Child Objective row to save as draft.', 'warning'); return; }
             var payload = {
                 cycleId: cycleId,
                 perspectiveId: currentCascadePersp || null,
                 parentObjectiveId: parentObjectiveId,
-                childObjectiveId: first.childObjectiveId || null,
                 parentKpiId: parentKpiId,
-                childKpiId: first.childKpiId || null,
                 cascadeMode: cascadeMode,
-                contributionWeightPct: first.contributionWeightPct != null ? first.contributionWeightPct : null,
-                allocatedTargetValue: first.allocatedTargetValue != null ? first.allocatedTargetValue : null,
-                allocationSharePct: first.allocationSharePct != null ? first.allocationSharePct : null
+                rows: children.map(function (c) {
+                    return {
+                        childObjectiveId: c.childObjectiveId,
+                        childKpiId: c.childKpiId || null,
+                        contributionWeightPct: c.contributionWeightPct != null ? c.contributionWeightPct : null,
+                        allocatedTargetValue: c.allocatedTargetValue != null ? c.allocatedTargetValue : null,
+                        allocationSharePct: c.allocationSharePct != null ? c.allocationSharePct : null
+                    };
+                })
             };
-            window.epms.postJson('/api/v1/cascading/drafts', payload).done(function () {
-                window.epms.toast('Saved as Draft. No notifications or weight roll-ups were triggered.');
+            window.epms.postJson('/api/v1/cascading-governance/drafts/batch', payload).done(function (res) {
+                var cnt = (res && res.count) || children.length;
+                window.epms.toast('Saved ' + cnt + ' draft row(s) atomically. No notifications or weight roll-ups were triggered.');
                 grid.refresh();
                 refreshKpis();
             }).fail(function (xhr) {
-                window.epms.toast('Could not save draft: ' + window.epms.apiError(xhr), 'error');
+                window.epms.toast('Could not save drafts: ' + window.epms.apiError(xhr), 'error');
             });
         }
     });
@@ -374,11 +409,45 @@
         }
     });
 
-    function transitionSelectedLink(action, successMsg) {
+    function transitionSelectedLink(action, successMsg, comment) {
         if (!selectedLink) { window.epms.toast('Select a link row first.', 'warning'); return; }
-        window.epms.postJson('/api/v1/cascading/links/' + selectedLink.linkId + '/transition', { action: action })
+        window.epms.postJson('/api/v1/cascading/links/' + selectedLink.linkId + '/transition', { action: action, comment: comment || null })
             .done(function () { window.epms.toast(successMsg); grid.refresh(); refreshKpis(); })
             .fail(function (xhr) { window.epms.toast(window.epms.apiError(xhr), 'error'); });
+    }
+
+    function promptLinkReason(action, title, successMsg) {
+        if (!selectedLink) { window.epms.toast('Select a link row first.', 'warning'); return; }
+        var host = $('<div>').appendTo('body');
+        var reasonText = '';
+        var pop = host.dxPopup({
+            title: title,
+            width: 460,
+            height: 'auto',
+            visible: true,
+            showCloseButton: true,
+            onHidden: function () { host.remove(); },
+            contentTemplate: function (ce) {
+                $('<div class="epms-muted" style="font-size:12px;margin-bottom:8px">A review reason is required and recorded in the immutable audit trail.</div>').appendTo(ce);
+                var box = $('<div>').appendTo(ce).dxTextArea({
+                    height: 90,
+                    placeholder: 'Enter clear review reason for ' + action.toLowerCase() + '...',
+                    onValueChanged: function (e) { reasonText = e.value || ''; }
+                }).dxTextArea('instance');
+                var bar = $('<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">').appendTo(ce);
+                $('<div>').appendTo(bar).dxButton({ text: 'Cancel', onClick: function () { pop.hide(); } });
+                $('<div>').appendTo(bar).dxButton({
+                    text: 'Confirm ' + action,
+                    type: action === 'REJECT' ? 'danger' : 'default',
+                    onClick: function () {
+                        var msg = (box.option('value') || reasonText || '').trim();
+                        if (!msg) { window.epms.toast('Please enter a reason comment before continuing.', 'warning'); return; }
+                        pop.hide();
+                        transitionSelectedLink(action, successMsg, msg);
+                    }
+                });
+            }
+        }).dxPopup('instance');
     }
 
     window.epms.toolbar('#tbLinks', [
@@ -398,8 +467,8 @@
                 transitionSelectedLink('APPROVE', 'Link approved.');
             });
         } },
-        { text: 'Return', icon: 'undo', onClick: function () { transitionSelectedLink('RETURN', 'Link returned for revision.'); } },
-        { text: 'Reject', icon: 'close', type: 'danger', onClick: function () { transitionSelectedLink('REJECT', 'Link rejected.'); } },
+        { text: 'Return', icon: 'undo', onClick: function () { promptLinkReason('RETURN', 'Return Cascade Link for Revision', 'Link returned for revision.'); } },
+        { text: 'Reject', icon: 'close', type: 'danger', onClick: function () { promptLinkReason('REJECT', 'Reject Cascade Link', 'Link rejected.'); } },
         { text: 'Delete Draft', icon: 'trash', type: 'danger', onClick: function () {
             if (!selectedLink) { window.epms.toast('Select a draft link first.', 'warning'); return; }
             window.epms.confirmAction('Delete Draft Link', 'Permanently remove this unsubmitted cascading draft?', function () {

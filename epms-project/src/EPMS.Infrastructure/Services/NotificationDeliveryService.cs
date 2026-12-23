@@ -192,15 +192,16 @@ public sealed class NotificationDeliveryService(
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, url);
-            req.Content = new StringContent(JsonSerializer.Serialize(new
+            string bodyJson = JsonSerializer.Serialize(new
             {
                 channel = "WEBHOOK", userId = msg.UserId, title = msg.Title, body = msg.Body,
                 category = msg.Category, linkUrl = msg.LinkUrl, occurredAtUtc = DateTimeOffset.UtcNow
-            }), Encoding.UTF8, "application/json");
+            });
+            req.Content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
             string? secret = await Settings.GetPolicyRawAsync("Notifications.WebhookSecret", ct);
             if (!string.IsNullOrEmpty(secret)) req.Headers.Add("X-Epms-Signature", Convert.ToHexString(
                 System.Security.Cryptography.HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret),
-                Encoding.UTF8.GetBytes(req.Content.ReadAsStringAsync(ct).GetAwaiter().GetResult()))).ToLowerInvariant());
+                Encoding.UTF8.GetBytes(bodyJson))).ToLowerInvariant());
             using var resp = await httpFactory.CreateClient("EpmsIntegrations").SendAsync(req, ct);
             if (resp.IsSuccessStatusCode) return "SENT";
             errors.Add($"Webhook returned {(int)resp.StatusCode}.");

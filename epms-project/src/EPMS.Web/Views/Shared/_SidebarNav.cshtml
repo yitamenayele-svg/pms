@@ -73,6 +73,7 @@
         }),
         ("org", UiStrings.Get("nav.organisation"), "globe", true, new[]
         {
+            ("/Org/Setup", "Setup Wizard & Integrity", "preferences", true),
             ("/Org/Units", "Organizational Units", "hierarchy", true),
             ("/Org/Employees", "Employees", "user", true),
             ("/Org/Assignments", "Assignments", "link", true),
@@ -82,13 +83,16 @@
         {
             ("/Workflow/Inbox", "Approvals Inbox", "check", true),
             ("/Workflow/Delegations", "Delegations", "group", true),
+            ("/Workflow/Alerts", "KPI Variance Alerts", "warning", true),
             ("/Workflow/Notifications", "Notifications", "bell", true),
+            ("/Reports/ExecutiveScorecards", "Executive Scorecards", "chart", true),
             ("/Reports/Centre", "Reports Centre", "print", true),
             ("/Reports/Explorer", "Analytics Explorer", "chart", true),
             ("/Audit/ScoreTrail", "Score Audit Trail", "key", isAuditor)
         }),
-        ("admin", UiStrings.Get("nav.admin"), "preferences", isAdmin || isHr || isPlanner, new[]
+        ("admin", UiStrings.Get("nav.admin"), "preferences", isAdmin || isHr || isPlanner || isAuditor, new[]
         {
+            ("/Admin/Readiness", "Production Readiness", "check", isAdmin || isPlanner || isAuditor),
             ("/Admin/Settings", "General Settings", "preferences", isAdmin),
             ("/Admin/Roles", "Roles & Permissions", "key", isAdmin),
             ("/Admin/Policies", "Scoring Policies", "lock", isAdmin),
