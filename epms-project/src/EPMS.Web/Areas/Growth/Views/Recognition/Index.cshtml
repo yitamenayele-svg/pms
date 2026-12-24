@@ -2,12 +2,10 @@
     ViewData["Title"] = "Recognition & Awards";
     ViewData["PageTitle"] = "Peer Recognition & Merit Awards";
     ViewData["PageSub"] = "Recognize colleague contributions aligned with institutional values and track cumulative merit points across the leaderboard.";
-    ViewData["ToolbarSlots"] = new[] { "btnRefresh" };
+    ViewData["ToolbarSlots"] = new[] {"btnRefresh", "btnAdd" };
 }
 
 <partial name="_PageHeader" />
-</div>
-
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Total Awards</div><div class="value" id="kAwards">—</div><div class="delta">Peer recognitions</div></div>
     <div class="kpi-card green"><div class="label">Total Points Awarded</div><div class="value" id="kPoints">—</div><div class="delta">Leaderboard cumulative</div></div>

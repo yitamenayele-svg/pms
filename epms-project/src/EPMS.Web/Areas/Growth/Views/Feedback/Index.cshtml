@@ -2,12 +2,10 @@
     ViewData["Title"] = "Continuous Feedback";
     ViewData["PageTitle"] = "Continuous Feedback & Coaching";
     ViewData["PageSub"] = "Share structured praise, peer review observations, and coaching guidance across teams with optional anonymity.";
-    ViewData["ToolbarSlots"] = new[] { "btnRefresh" };
+    ViewData["ToolbarSlots"] = new[] {"btnRefresh", "btnAdd" };
 }
 
 <partial name="_PageHeader" />
-</div>
-
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Total Feedback Entries</div><div class="value" id="kTotal">—</div><div class="delta">All visible logs</div></div>
     <div class="kpi-card green"><div class="label">Praise</div><div class="value" id="kPraise">—</div><div class="delta">Positive recognition</div></div>

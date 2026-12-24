@@ -2,12 +2,10 @@
     ViewData["Title"] = "Probation Reviews";
     ViewData["PageTitle"] = "Probation Reviews";
     ViewData["PageSub"] = "Day-90 and month-6 probation evaluations with automated review generation, overdue tracking, and PASS / EXTEND / FAIL outcomes.";
-    ViewData["ToolbarSlots"] = new[] { "btnRefresh", "btnComplete" };
+    ViewData["ToolbarSlots"] = new[] {"btnRefresh", "btnComplete", "btnGen" };
 }
 
 <partial name="_PageHeader" />
-</div>
-
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Visible Reviews</div><div class="value" id="kTotal">—</div><div class="delta">Current page / filter</div></div>
     <div class="kpi-card amber"><div class="label">Open Due</div><div class="value" id="kOpen">—</div><div class="delta">Awaiting manager evaluation</div></div>

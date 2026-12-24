@@ -2,12 +2,10 @@
     ViewData["Title"] = "Risk Register, Matrix & Assumptions";
     ViewData["PageTitle"] = "Strategic Risks, 5×5 Matrix & Assumptions";
     ViewData["PageSub"] = "Manage enterprise risks with server-computed exposure scores (Likelihood × Impact), link risks to strategic KPIs, validate assumptions, and govern cause-effect hypotheses.";
-    ViewData["ToolbarSlots"] = new[] { "fCycle" };
+    ViewData["ToolbarSlots"] = new[] {"fCycle", "btnRefresh" };
 }
 
 <partial name="_PageHeader" />
-</div>
-
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Open Risks</div><div class="value" id="kOpen">—</div><div class="delta">Active risk register</div></div>
     <div class="kpi-card red"><div class="label">Critical (&ge; 15)</div><div class="value" id="kCrit">—</div><div class="delta">Immediate executive mitigation</div></div>

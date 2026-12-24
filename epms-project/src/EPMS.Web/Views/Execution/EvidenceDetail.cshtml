@@ -2,12 +2,10 @@
     ViewData["Title"] = "Evidence Custody & Legal Holds";
     ViewData["PageTitle"] = "Evidence Custody & Legal Holds";
     ViewData["PageSub"] = "Inspect cryptographic custody events, download archived artifacts, and monitor active legal holds protecting audit evidence.";
-    ViewData["ToolbarSlots"] = new[] { "btnDl" };
+    ViewData["ToolbarSlots"] = new[] {"btnDl", "btnHold" };
 }
 
 <partial name="_PageHeader" />
-</div>
-
 <div class="epms-card">
     <div class="epms-card-header"><h3>Evidence Documents</h3></div>
     <div id="grid"></div>

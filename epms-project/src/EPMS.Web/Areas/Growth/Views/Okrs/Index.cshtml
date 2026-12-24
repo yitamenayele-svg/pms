@@ -2,12 +2,10 @@
     ViewData["Title"] = "OKRs & Key Results";
     ViewData["PageTitle"] = "OKRs & Key Results";
     ViewData["PageSub"] = "Track Objectives & Key Results with confidence check-ins, linked KPIs, and strategic objective alignment.";
-    ViewData["ToolbarSlots"] = new[] { "btnRefresh", "btnCheckIn", "btnHistory" };
+    ViewData["ToolbarSlots"] = new[] {"btnRefresh", "btnCheckIn", "btnHistory", "btnAdd" };
 }
 
 <partial name="_PageHeader" />
-</div>
-
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Total OKRs</div><div class="value" id="kOkrs">—</div><div class="delta">Active alignment</div></div>
     <div class="kpi-card green"><div class="label">Avg Confidence</div><div class="value" id="kConf">—</div><div class="delta">Self-assessed %</div></div>

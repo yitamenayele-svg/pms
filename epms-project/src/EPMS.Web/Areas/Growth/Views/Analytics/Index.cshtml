@@ -2,12 +2,10 @@
     ViewData["Title"] = "People Analytics — Attrition & Equity";
     ViewData["PageTitle"] = "People Analytics — Attrition & Equity";
     ViewData["PageSub"] = "Transparent rule-based attrition risk signals, finalized scorecard equity distribution, and multi-dimensional workforce pivot.";
-    ViewData["ToolbarSlots"] = new[] { "btnRefresh" };
+    ViewData["ToolbarSlots"] = new[] {"btnRefresh", "btnRunAttr" };
 }
 
 <partial name="_PageHeader" />
-</div>
-
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Overall Average Score</div><div class="value" id="kDei">—</div><div class="delta">Employee snapshots</div></div>
     <div class="kpi-card green"><div class="label">Employees Evaluated</div><div class="value" id="kDeiCount">—</div><div class="delta">Equity baseline</div></div>

@@ -2,12 +2,10 @@
     ViewData["Title"] = "Engagement Surveys";
     ViewData["PageTitle"] = "Engagement & Pulse Surveys";
     ViewData["PageSub"] = "Manage organization pulse surveys, submit anonymous responses, inspect aggregated question scores, and close completed campaigns.";
-    ViewData["ToolbarSlots"] = new[] { "btnRefresh", "btnRespond", "btnResults", "btnCloseSurvey" };
+    ViewData["ToolbarSlots"] = new[] {"btnRefresh", "btnRespond", "btnResults", "btnCloseSurvey", "btnAdd" };
 }
 
 <partial name="_PageHeader" />
-</div>
-
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Surveys</div><div class="value" id="kTotal">—</div><div class="delta">All campaigns</div></div>
     <div class="kpi-card green"><div class="label">Open Surveys</div><div class="value" id="kOpen">—</div><div class="delta">Accepting responses</div></div>

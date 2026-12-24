@@ -2,12 +2,10 @@
     ViewData["Title"] = "Succession Planning";
     ViewData["PageTitle"] = "Leadership & Key Role Succession Planning";
     ViewData["PageSub"] = "Identify successor readiness horizons for critical organizational roles and govern targeted leadership development plans.";
-    ViewData["ToolbarSlots"] = new[] { "btnRefresh" };
+    ViewData["ToolbarSlots"] = new[] {"btnRefresh", "btnAdd" };
 }
 
 <partial name="_PageHeader" />
-</div>
-
 <div class="kpi-row">
     <div class="kpi-card"><div class="label">Succession Plans</div><div class="value" id="kTotal">—</div><div class="delta">Key roles tracked</div></div>
     <div class="kpi-card green"><div class="label">Ready Now</div><div class="value" id="kReady">—</div><div class="delta">Immediate bench strength</div></div>
